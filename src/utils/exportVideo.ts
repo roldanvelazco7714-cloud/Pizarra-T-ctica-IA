@@ -1,0 +1,1171 @@
+import {
+  AnimationFrame,
+  BoardState,
+  PitchArrow,
+  PitchBall,
+  PitchEquipment,
+  PitchMode,
+  PitchPlayer,
+  PitchZone,
+  TeamAppearance,
+} from '../types/tactical';
+import {
+  VIEW_W,
+  clampNormSize,
+  computeArrowGeometry,
+  getDisplayPlayerName,
+  normToViewX,
+  normToViewY,
+} from './coordinates';
+
+const CANVAS_W = 1600;
+const CANVAS_H = 1040;
+const SCALE = CANVAS_W / VIEW_W; // 1.6
+
+function sx(normX: number, fallback = 50): number {
+  return normToViewX(normX, fallback) * SCALE;
+}
+
+function sy(normY: number, fallback = 50): number {
+  return normToViewY(normY, fallback) * SCALE;
+}
+
+function sv(units: number): number {
+  return units * SCALE;
+}
+
+/**
+ * Smooth ease matching CSS cubic-bezier(0.22, 1, 0.36, 1) approximation
+ */
+function easeOutQuintic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3.2);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function pickSupportedVideoMimeType(): { mimeType: string; extension: 'mp4' | 'webm' } {
+  const candidates: Array<{ mime: string; ext: 'mp4' | 'webm' }> = [
+    { mime: 'video/mp4;codecs=avc1.42E01E', ext: 'mp4' },
+    { mime: 'video/mp4;codecs=avc1', ext: 'mp4' },
+    { mime: 'video/mp4', ext: 'mp4' },
+    { mime: 'video/webm;codecs=vp9', ext: 'webm' },
+    { mime: 'video/webm;codecs=vp8', ext: 'webm' },
+    { mime: 'video/webm', ext: 'webm' },
+  ];
+
+  for (const c of candidates) {
+    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(c.mime)) {
+      return { mimeType: c.mime, extension: c.ext };
+    }
+  }
+  return { mimeType: '', extension: 'mp4' };
+}
+
+/**
+ * Fully resets all Canvas 2D state before rendering a frame or compositing layer
+ * so no stroke dash, lineCap, alpha, filter, shadow, or composite mode leaks.
+ */
+function resetCanvasState(ctx: CanvasRenderingContext2D, fillBackdrop: string | null = '#020617') {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  if ('filter' in ctx) {
+    ctx.filter = 'none';
+  }
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  ctx.miterLimit = 10;
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.font = `600 ${sv(12)}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'start';
+  ctx.textBaseline = 'alphabetic';
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
+  if (fillBackdrop) {
+    // Solid opaque backdrop prevents alpha macroblock ghosting in MP4/WebM encoders
+    ctx.fillStyle = fillBackdrop;
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+  }
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const safeW = Math.max(0, w);
+  const safeH = Math.max(0, h);
+  const radius = Math.max(0, Math.min(r, safeW / 2, safeH / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + safeW - radius, y);
+  ctx.quadraticCurveTo(x + safeW, y, x + safeW, y + radius);
+  ctx.lineTo(x + safeW, y + safeH - radius);
+  ctx.quadraticCurveTo(x + safeW, y + safeH, x + safeW - radius, y + safeH);
+  ctx.lineTo(x + radius, y + safeH);
+  ctx.quadraticCurveTo(x, y + safeH, x, y + safeH - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
+function drawGoalNetPattern(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  frameColor = '#e2e8f0',
+  frameLineWidth = sv(2.6),
+  cornerRadius = 0
+) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  if (cornerRadius > 0) {
+    drawRoundedRect(ctx, x, y, w, h, cornerRadius);
+    ctx.fill();
+  } else {
+    ctx.fillRect(x, y, w, h);
+  }
+
+  ctx.strokeStyle = 'rgba(203, 213, 225, 0.45)';
+  ctx.lineWidth = sv(0.8);
+  const step = sv(8);
+  ctx.beginPath();
+  for (let gx = x + step; gx < x + w; gx += step) {
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + h);
+  }
+  for (let gy = y + step; gy < y + h; gy += step) {
+    ctx.moveTo(x, gy);
+    ctx.lineTo(x + w, gy);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = frameColor;
+  ctx.lineWidth = frameLineWidth;
+  if (cornerRadius > 0) {
+    drawRoundedRect(ctx, x, y, w, h, cornerRadius);
+    ctx.stroke();
+  } else {
+    ctx.strokeRect(x, y, w, h);
+  }
+  ctx.restore();
+}
+
+function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode) {
+  const stripeW = sv(50);
+  for (let i = 0; i < 20; i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#0d663f' : '#0b5b38';
+    ctx.fillRect(i * stripeW, 0, stripeW + 0.5, CANVAS_H);
+  }
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(5, 46, 22, 0.35)';
+  ctx.lineWidth = sv(18);
+  ctx.strokeRect(0, 0, CANVAS_W, CANVAS_H);
+  ctx.restore();
+
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+  ctx.lineCap = 'butt';
+  ctx.lineJoin = 'miter';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = sv(2.5);
+
+  if (pitchMode === 'f11') {
+    ctx.lineWidth = sv(2.8);
+    ctx.strokeRect(sv(35), sv(30), sv(930), sv(590));
+    ctx.lineWidth = sv(2.5);
+
+    ctx.beginPath();
+    ctx.moveTo(sv(500), sv(30));
+    ctx.lineTo(sv(500), sv(620));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sv(500), sv(325), sv(80), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sv(500), sv(325), sv(4), 0, Math.PI * 2);
+    ctx.fill();
+
+    const f11ArcAngle = Math.acos(49 / 78);
+
+    ctx.strokeRect(sv(35), sv(150), sv(148), sv(350));
+    ctx.strokeRect(sv(35), sv(242), sv(52), sv(166));
+    ctx.beginPath();
+    ctx.arc(sv(134), sv(325), sv(3.8), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sv(134), sv(325), sv(78), -f11ArcAngle, f11ArcAngle);
+    ctx.stroke();
+    drawGoalNetPattern(ctx, sv(15), sv(287), sv(20), sv(76), '#e2e8f0', sv(2.5));
+
+    ctx.strokeRect(sv(817), sv(150), sv(148), sv(350));
+    ctx.strokeRect(sv(913), sv(242), sv(52), sv(166));
+    ctx.beginPath();
+    ctx.arc(sv(866), sv(325), sv(3.8), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sv(866), sv(325), sv(78), Math.PI - f11ArcAngle, Math.PI + f11ArcAngle);
+    ctx.stroke();
+    drawGoalNetPattern(ctx, sv(965), sv(287), sv(20), sv(76), '#e2e8f0', sv(2.5));
+
+    ctx.lineWidth = sv(2);
+    ctx.beginPath();
+    ctx.arc(sv(35), sv(30), sv(16), 0, Math.PI / 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(35), sv(620), sv(16), -Math.PI / 2, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(965), sv(30), sv(16), Math.PI / 2, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(965), sv(620), sv(16), Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+  } else if (pitchMode === 'f9') {
+    ctx.lineWidth = sv(2.8);
+    ctx.strokeRect(sv(55), sv(55), sv(890), sv(540));
+    ctx.lineWidth = sv(2.5);
+
+    ctx.beginPath();
+    ctx.moveTo(sv(500), sv(55));
+    ctx.lineTo(sv(500), sv(595));
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sv(500), sv(325), sv(66), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(sv(500), sv(325), sv(4), 0, Math.PI * 2);
+    ctx.fill();
+
+    const f9ArcAngle = Math.acos(34 / 56);
+
+    ctx.strokeRect(sv(55), sv(185), sv(115), sv(280));
+    ctx.strokeRect(sv(55), sv(255), sv(42), sv(140));
+    ctx.beginPath();
+    ctx.arc(sv(136), sv(325), sv(3.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sv(136), sv(325), sv(56), -f9ArcAngle, f9ArcAngle);
+    ctx.stroke();
+    drawGoalNetPattern(ctx, sv(35), sv(290), sv(20), sv(70), '#e2e8f0', sv(2.5));
+
+    ctx.strokeRect(sv(830), sv(185), sv(115), sv(280));
+    ctx.strokeRect(sv(903), sv(255), sv(42), sv(140));
+    ctx.beginPath();
+    ctx.arc(sv(864), sv(325), sv(3.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sv(864), sv(325), sv(56), Math.PI - f9ArcAngle, Math.PI + f9ArcAngle);
+    ctx.stroke();
+    drawGoalNetPattern(ctx, sv(945), sv(290), sv(20), sv(70), '#e2e8f0', sv(2.5));
+
+    ctx.lineWidth = sv(2);
+    ctx.beginPath();
+    ctx.arc(sv(55), sv(55), sv(15), 0, Math.PI / 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(55), sv(595), sv(15), -Math.PI / 2, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(945), sv(55), sv(15), Math.PI / 2, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(945), sv(595), sv(15), Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    ctx.font = `700 ${sv(13)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('FÚTBOL 9 — CAMPO ADAPTADO', sv(500), sv(43));
+  } else if (pitchMode === 'media') {
+    ctx.lineWidth = sv(3);
+    ctx.strokeRect(sv(40), sv(30), sv(915), sv(590));
+    ctx.lineWidth = sv(2.8);
+
+    ctx.beginPath();
+    ctx.arc(sv(40), sv(325), sv(110), -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(40), sv(325), sv(4.5), 0, Math.PI * 2);
+    ctx.fill();
+
+    const mediaArcAngle = Math.acos(92 / 122);
+
+    ctx.strokeRect(sv(680), sv(120), sv(275), sv(410));
+    ctx.strokeRect(sv(855), sv(218), sv(100), sv(214));
+    ctx.beginPath();
+    ctx.arc(sv(772), sv(325), sv(4.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(sv(772), sv(325), sv(122), Math.PI - mediaArcAngle, Math.PI + mediaArcAngle);
+    ctx.stroke();
+    drawGoalNetPattern(ctx, sv(955), sv(275), sv(26), sv(100), '#e2e8f0', sv(3));
+
+    ctx.lineWidth = sv(2.2);
+    ctx.beginPath();
+    ctx.arc(sv(955), sv(30), sv(18), Math.PI / 2, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(955), sv(620), sv(18), Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+  } else {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = sv(2.2);
+    ctx.setLineDash([sv(10), sv(6)]);
+    ctx.strokeRect(sv(35), sv(30), sv(930), sv(590));
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+    ctx.lineWidth = sv(1);
+    ctx.setLineDash([sv(4), sv(6)]);
+    [250, 500, 750].forEach((gx) => {
+      ctx.beginPath();
+      ctx.moveTo(sv(gx), sv(30));
+      ctx.lineTo(sv(gx), sv(620));
+      ctx.stroke();
+    });
+    [177, 325, 473].forEach((gy) => {
+      ctx.beginPath();
+      ctx.moveTo(sv(35), sv(gy));
+      ctx.lineTo(sv(965), sv(gy));
+      ctx.stroke();
+    });
+  }
+
+  ctx.restore();
+}
+
+function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
+  for (const zone of zones) {
+    ctx.save();
+    ctx.strokeStyle = zone.color;
+    ctx.fillStyle = zone.color;
+    ctx.lineWidth = sv(2.5);
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.setLineDash([sv(7), sv(5)]);
+    ctx.lineDashOffset = 0;
+
+    if (zone.forma === 'rect') {
+      const w = sx(clampNormSize(zone.width), 0);
+      const h = sy(clampNormSize(zone.height), 0);
+      if (w < 1 || h < 1) {
+        ctx.restore();
+        continue;
+      }
+      drawRoundedRect(ctx, sx(zone.x), sy(zone.y), w, h, sv(8));
+    } else if (zone.points && zone.points.length >= 3) {
+      ctx.beginPath();
+      zone.points.forEach((pt, idx) => {
+        if (idx === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
+        else ctx.lineTo(sx(pt.x), sy(pt.y));
+      });
+      ctx.closePath();
+    } else {
+      ctx.restore();
+      continue;
+    }
+
+    ctx.globalAlpha = 0.24;
+    ctx.fill();
+    ctx.globalAlpha = 0.85;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/**
+ * Composites semi-transparent zone fades via an isolated scratch canvas so
+ * the fill and dashed outline never double-blend at the border seam.
+ */
+function drawZonesWithAlpha(
+  ctx: CanvasRenderingContext2D,
+  zones: PitchZone[],
+  alphaMultiplier: number,
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+) {
+  if (zones.length === 0 || alphaMultiplier <= 0.01) return;
+  if (alphaMultiplier >= 0.99 || !scratch) {
+    drawZonesDirect(ctx, zones);
+    return;
+  }
+
+  resetCanvasState(scratch.ctx, null);
+  drawZonesDirect(scratch.ctx, zones);
+
+  ctx.save();
+  ctx.globalAlpha = alphaMultiplier;
+  ctx.drawImage(scratch.canvas, 0, 0);
+  ctx.restore();
+}
+
+function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[]) {
+  for (const eq of equipment) {
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
+    ctx.translate(sx(eq.x), sy(eq.y));
+    ctx.rotate(((eq.rotation || 0) * Math.PI) / 180);
+
+    if (eq.tipo === 'cono') {
+      const col = eq.color || '#f97316';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, sv(11.5), sv(12), sv(4.5), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = col;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = sv(1.2);
+      ctx.beginPath();
+      ctx.ellipse(0, sv(9), sv(12), sv(4.5), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(sv(-9), sv(8));
+      ctx.lineTo(sv(-2), sv(-11));
+      ctx.lineTo(sv(2), sv(-11));
+      ctx.lineTo(sv(9), sv(8));
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.moveTo(sv(-5), 0);
+      ctx.lineTo(sv(-3), sv(-5));
+      ctx.lineTo(sv(3), sv(-5));
+      ctx.lineTo(sv(5), 0);
+      ctx.closePath();
+      ctx.fill();
+    } else if (eq.tipo === 'plato') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, sv(4.5), sv(13), sv(6), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = eq.color || '#facc15';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = sv(1.3);
+      ctx.beginPath();
+      ctx.ellipse(0, sv(2), sv(13), sv(6), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, sv(5), sv(2.5), 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (eq.tipo === 'valla') {
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = sv(2.5);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sv(-15), sv(8));
+      ctx.lineTo(sv(-12), sv(-8));
+      ctx.moveTo(sv(15), sv(8));
+      ctx.lineTo(sv(12), sv(-8));
+      ctx.stroke();
+
+      ctx.strokeStyle = eq.color || '#38bdf8';
+      ctx.lineWidth = sv(4);
+      ctx.beginPath();
+      ctx.moveTo(sv(-14), sv(-8));
+      ctx.lineTo(sv(14), sv(-8));
+      ctx.stroke();
+    } else if (eq.tipo === 'escalera') {
+      ctx.strokeStyle = eq.color || '#facc15';
+      ctx.lineWidth = sv(2.2);
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(sv(-26), sv(-8));
+      ctx.lineTo(sv(26), sv(-8));
+      ctx.moveTo(sv(-26), sv(8));
+      ctx.lineTo(sv(26), sv(8));
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.beginPath();
+      [-22, -11, 0, 11, 22].forEach((rx) => {
+        ctx.moveTo(sv(rx), sv(-8));
+        ctx.lineTo(sv(rx), sv(8));
+      });
+      ctx.stroke();
+    } else if (eq.tipo === 'arco') {
+      drawGoalNetPattern(
+        ctx,
+        sv(-20),
+        sv(-14),
+        sv(40),
+        sv(24),
+        eq.color || '#ffffff',
+        sv(3),
+        sv(2)
+      );
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawArrowsDirect(ctx: CanvasRenderingContext2D, arrows: PitchArrow[]) {
+  for (const arrow of arrows) {
+    const x1 = sx(arrow.x1);
+    const y1 = sy(arrow.y1);
+    const x2 = sx(arrow.x2);
+    const y2 = sy(arrow.y2);
+    const geom = computeArrowGeometry(x1, y1, x2, y2, SCALE);
+    if (!geom) continue;
+
+    ctx.save();
+    ctx.strokeStyle = arrow.color;
+    ctx.fillStyle = arrow.color;
+    ctx.lineWidth = sv(3.6);
+    ctx.lineDashOffset = 0;
+
+    if (geom.hasShaft) {
+      if (arrow.tipo === 'movimiento') {
+        ctx.lineCap = 'butt';
+        ctx.setLineDash([sv(10), sv(7)]);
+      } else {
+        ctx.lineCap = 'round';
+        ctx.setLineDash([]);
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(geom.lineEndX, geom.lineEndY);
+      ctx.stroke();
+    }
+
+    ctx.setLineDash([]);
+    ctx.lineJoin = 'miter';
+    ctx.beginPath();
+    ctx.moveTo(geom.tipX, geom.tipY);
+    ctx.lineTo(geom.wing1X, geom.wing1Y);
+    ctx.lineTo(geom.wing2X, geom.wing2Y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawArrowsWithAlpha(
+  ctx: CanvasRenderingContext2D,
+  arrows: PitchArrow[],
+  alphaMultiplier: number,
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+) {
+  if (arrows.length === 0 || alphaMultiplier <= 0.01) return;
+  if (alphaMultiplier >= 0.99 || !scratch) {
+    drawArrowsDirect(ctx, arrows);
+    return;
+  }
+
+  resetCanvasState(scratch.ctx, null);
+  drawArrowsDirect(scratch.ctx, arrows);
+
+  ctx.save();
+  ctx.globalAlpha = alphaMultiplier;
+  ctx.drawImage(scratch.canvas, 0, 0);
+  ctx.restore();
+}
+
+function drawPlayers(
+  ctx: CanvasRenderingContext2D,
+  players: Array<PitchPlayer & { alpha?: number }>,
+  teamAppearance: TeamAppearance
+) {
+  for (const player of players) {
+    const alpha = player.alpha ?? 1;
+    if (alpha <= 0.01) continue;
+
+    const px = sx(player.x);
+    const py = sy(player.y);
+    const fill = player.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
+    const textCol =
+      player.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.translate(px, py);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.beginPath();
+    ctx.arc(0, sv(3), sv(18), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = sv(2.4);
+    ctx.beginPath();
+    ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = textCol;
+    ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(player.dorsal), 0, sv(1));
+
+    const shortName = getDisplayPlayerName(player.nombre);
+    if (shortName) {
+      ctx.font = `600 ${sv(10.5)}px system-ui, -apple-system, sans-serif`;
+      const measuredW = ctx.measureText(shortName).width;
+      const pillW = Math.max(sv(48), measuredW + sv(16));
+      const pillH = sv(16);
+      const pillY = sv(26);
+
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = sv(0.8);
+      drawRoundedRect(ctx, -pillW / 2, pillY - pillH / 2, pillW, pillH, sv(5));
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(shortName, 0, pillY + sv(0.5));
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawBalls(ctx: CanvasRenderingContext2D, balls: Array<PitchBall & { alpha?: number }>) {
+  for (const ball of balls) {
+    const alpha = ball.alpha ?? 1;
+    if (alpha <= 0.01) continue;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.translate(sx(ball.x), sy(ball.y));
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+    ctx.beginPath();
+    ctx.arc(0, sv(2.5), sv(11.5), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = sv(1.8);
+    ctx.beginPath();
+    ctx.arc(0, 0, sv(11.5), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    const pts: Array<[number, number]> = [
+      [0, -5],
+      [4.7, -1.5],
+      [2.9, 4],
+      [-2.9, 4],
+      [-4.7, -1.5],
+    ];
+    pts.forEach(([x, y], idx) => {
+      if (idx === 0) ctx.moveTo(sv(x), sv(y));
+      else ctx.lineTo(sv(x), sv(y));
+    });
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = sv(1.2);
+    ctx.beginPath();
+    ctx.moveTo(0, sv(-5));
+    ctx.lineTo(0, sv(-11));
+    ctx.moveTo(sv(4.7), sv(-1.5));
+    ctx.lineTo(sv(10.5), sv(-3.5));
+    ctx.moveTo(sv(-4.7), sv(-1.5));
+    ctx.lineTo(sv(-10.5), sv(-3.5));
+    ctx.moveTo(sv(2.9), sv(4));
+    ctx.lineTo(sv(6.8), sv(9.2));
+    ctx.moveTo(sv(-2.9), sv(4));
+    ctx.lineTo(sv(-6.8), sv(9.2));
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+function drawStepBadge(ctx: CanvasRenderingContext2D, step: number, total: number) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.lineDashOffset = 0;
+  const text = `Paso ${step} / ${total}`;
+  ctx.font = `700 ${sv(12)}px system-ui, -apple-system, sans-serif`;
+  const w = ctx.measureText(text).width + sv(22);
+  const h = sv(24);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.55)';
+  ctx.lineWidth = sv(1.2);
+  drawRoundedRect(ctx, sv(14), sv(12), w, h, sv(12));
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, sv(14) + w / 2, sv(12) + h / 2);
+  ctx.restore();
+}
+
+function interpolatePlayers(
+  fromList: PitchPlayer[],
+  toList: PitchPlayer[],
+  t: number
+): Array<PitchPlayer & { alpha: number }> {
+  const fromMap = new Map(fromList.map((p) => [p.id, p]));
+  const toMap = new Map(toList.map((p) => [p.id, p]));
+  const result: Array<PitchPlayer & { alpha: number }> = [];
+
+  for (const [id, pFrom] of fromMap.entries()) {
+    const pTo = toMap.get(id);
+    if (pTo) {
+      result.push({
+        ...pTo,
+        x: lerp(pFrom.x, pTo.x, t),
+        y: lerp(pFrom.y, pTo.y, t),
+        alpha: 1,
+      });
+    } else {
+      result.push({ ...pFrom, alpha: 1 - t });
+    }
+  }
+
+  for (const [id, pTo] of toMap.entries()) {
+    if (!fromMap.has(id)) {
+      result.push({ ...pTo, alpha: t });
+    }
+  }
+
+  return result;
+}
+
+function interpolateBalls(
+  fromList: PitchBall[],
+  toList: PitchBall[],
+  t: number
+): Array<PitchBall & { alpha: number }> {
+  const maxLen = Math.max(fromList.length, toList.length);
+  const result: Array<PitchBall & { alpha: number }> = [];
+  for (let i = 0; i < maxLen; i++) {
+    const bFrom = fromList[i];
+    const bTo = toList[i];
+    if (bFrom && bTo) {
+      result.push({
+        ...bTo,
+        x: lerp(bFrom.x, bTo.x, t),
+        y: lerp(bFrom.y, bTo.y, t),
+        alpha: 1,
+      });
+    } else if (bFrom) {
+      result.push({ ...bFrom, alpha: 1 - t });
+    } else if (bTo) {
+      result.push({ ...bTo, alpha: t });
+    }
+  }
+  return result;
+}
+
+function zoneSignature(z: PitchZone): string {
+  const pts = z.points ? z.points.map((p) => `${p.x},${p.y}`).join(';') : '';
+  return `${z.forma}|${z.color}|${z.x}|${z.y}|${z.width}|${z.height}|${pts}`;
+}
+
+function arrowSignature(a: PitchArrow): string {
+  return `${a.tipo}|${a.color}|${a.x1}|${a.y1}|${a.x2}|${a.y2}`;
+}
+
+/**
+ * Renders shared zones/arrows ONCE at alpha = 1 and fades added/removed items
+ * through an isolated scratch canvas to avoid semi-transparent seam artifacts.
+ */
+function drawTransitionZonesAndArrows(
+  ctx: CanvasRenderingContext2D,
+  equipment: PitchEquipment[],
+  fromFrame: AnimationFrame,
+  toFrame: AnimationFrame,
+  tEased: number,
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+) {
+  if (fromFrame.id === toFrame.id || tEased <= 0) {
+    drawZonesDirect(ctx, fromFrame.zonas);
+    drawEquipment(ctx, equipment);
+    drawArrowsDirect(ctx, fromFrame.flechas);
+    return;
+  }
+
+  if (tEased >= 1) {
+    drawZonesDirect(ctx, toFrame.zonas);
+    drawEquipment(ctx, equipment);
+    drawArrowsDirect(ctx, toFrame.flechas);
+    return;
+  }
+
+  const toZoneSigs = new Set(toFrame.zonas.map(zoneSignature));
+  const fromZoneSigs = new Set(fromFrame.zonas.map(zoneSignature));
+  const sharedZones = toFrame.zonas.filter((z) => fromZoneSigs.has(zoneSignature(z)));
+  const leavingZones = fromFrame.zonas.filter((z) => !toZoneSigs.has(zoneSignature(z)));
+  const enteringZones = toFrame.zonas.filter((z) => !fromZoneSigs.has(zoneSignature(z)));
+
+  drawZonesDirect(ctx, sharedZones);
+  drawZonesWithAlpha(ctx, leavingZones, 1 - tEased, scratch);
+  drawZonesWithAlpha(ctx, enteringZones, tEased, scratch);
+
+  drawEquipment(ctx, equipment);
+
+  const toArrowSigs = new Set(toFrame.flechas.map(arrowSignature));
+  const fromArrowSigs = new Set(fromFrame.flechas.map(arrowSignature));
+  const sharedArrows = toFrame.flechas.filter((a) => fromArrowSigs.has(arrowSignature(a)));
+  const leavingArrows = fromFrame.flechas.filter((a) => !toArrowSigs.has(arrowSignature(a)));
+  const enteringArrows = toFrame.flechas.filter((a) => !fromArrowSigs.has(arrowSignature(a)));
+
+  drawArrowsDirect(ctx, sharedArrows);
+  drawArrowsWithAlpha(ctx, leavingArrows, 1 - tEased, scratch);
+  drawArrowsWithAlpha(ctx, enteringArrows, tEased, scratch);
+}
+
+function renderInterpolatedBoard(
+  ctx: CanvasRenderingContext2D,
+  boardState: BoardState,
+  fromFrame: AnimationFrame,
+  toFrame: AnimationFrame,
+  tRaw: number,
+  displayStep: number,
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+) {
+  resetCanvasState(ctx, '#020617');
+  const t = easeOutQuintic(tRaw);
+
+  drawPitchBackground(ctx, boardState.pitchMode);
+  drawTransitionZonesAndArrows(ctx, boardState.equipment, fromFrame, toFrame, t, scratch);
+
+  const players =
+    fromFrame.id === toFrame.id
+      ? fromFrame.jugadores.map((p) => ({ ...p, alpha: 1 }))
+      : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, t);
+  const balls =
+    fromFrame.id === toFrame.id
+      ? fromFrame.pelotas.map((b) => ({ ...b, alpha: 1 }))
+      : interpolateBalls(fromFrame.pelotas, toFrame.pelotas, t);
+
+  drawPlayers(ctx, players, boardState.teamAppearance);
+  drawBalls(ctx, balls);
+  drawStepBadge(ctx, displayStep, boardState.frames.length);
+}
+
+/**
+ * Renders a single clean diagram snapshot (without selection rings or UI overlays)
+ * onto the deterministic high-res 1600x1040 Canvas 2D engine and returns a JPEG data URL
+ * ready for embedding in jsPDF documents. Releases the canvas buffer immediately after encoding.
+ */
+export function renderBoardSnapshotToDataUrl(
+  boardState: BoardState,
+  frameIndex = 0,
+  showStepBadge = true
+): string {
+  const frame = boardState.frames[frameIndex] || boardState.frames[0];
+  if (!frame) return '';
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
+  try {
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return '';
+
+    resetCanvasState(ctx, '#020617');
+    drawPitchBackground(ctx, boardState.pitchMode);
+    drawZonesDirect(ctx, frame.zonas);
+    drawEquipment(ctx, boardState.equipment);
+    drawArrowsDirect(ctx, frame.flechas);
+    drawPlayers(
+      ctx,
+      frame.jugadores.map((p) => ({ ...p, alpha: 1 })),
+      boardState.teamAppearance
+    );
+    drawBalls(
+      ctx,
+      frame.pelotas.map((b) => ({ ...b, alpha: 1 }))
+    );
+    if (showStepBadge && boardState.frames.length > 1) {
+      drawStepBadge(ctx, frameIndex + 1, boardState.frames.length);
+    }
+    return canvas.toDataURL('image/jpeg', 0.93);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export interface VideoExportCallbacks {
+  onFrameIndexSync?: (frameIndex: number) => void;
+  onProgress?: (percent: number) => void;
+}
+
+/**
+ * Records the tactical board animation sequence from frame 0 through the final frame
+ * at a locked 30fps on an isolated offscreen high-resolution canvas, releasing all
+ * GPU/DOM buffers and MediaStream tracks cleanly on completion or cancellation.
+ */
+export async function exportBoardAnimationToVideo(
+  boardState: BoardState,
+  speed: 0.5 | 1 | 1.5,
+  callbacks: VideoExportCallbacks = {},
+  abortSignal?: AbortSignal
+): Promise<{ extension: 'mp4' | 'webm'; mimeType: string }> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Tu navegador no soporta la API MediaRecorder para exportar video.');
+  }
+
+  // Deep snapshot so concurrent UI edits cannot mutate frames mid-recording
+  const snapshot: BoardState = JSON.parse(JSON.stringify(boardState)) as BoardState;
+  const frames = snapshot.frames;
+  if (frames.length === 0) {
+    throw new Error('No hay fotogramas para exportar.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw new Error('No se pudo inicializar el contexto gráfico 2D para grabar.');
+  }
+
+  const scratchCanvas = document.createElement('canvas');
+  scratchCanvas.width = CANVAS_W;
+  scratchCanvas.height = CANVAS_H;
+  const scratchCtx = scratchCanvas.getContext('2d');
+  const scratch = scratchCtx ? { canvas: scratchCanvas, ctx: scratchCtx } : undefined;
+
+  const { mimeType, extension } = pickSupportedVideoMimeType();
+  const stream = canvas.captureStream(30);
+  const recorderOptions: MediaRecorderOptions = {
+    videoBitsPerSecond: 6_000_000,
+    ...(mimeType ? { mimeType } : {}),
+  };
+
+  const recorder = new MediaRecorder(stream, recorderOptions);
+  const chunks: BlobPart[] = [];
+  let rafId = 0;
+  let flushTimerId = 0;
+  let objectUrl: string | null = null;
+
+  try {
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        chunks.push(ev.data);
+      }
+    };
+
+    const stopPromise = new Promise<void>((resolve, reject) => {
+      recorder.onstop = () => resolve();
+      recorder.onerror = (ev) => {
+        reject(new Error(`Error en MediaRecorder: ${String(ev)}`));
+      };
+    });
+
+    const transitionMs = Math.round(600 / speed);
+    const holdMs = Math.round(550 / speed);
+    const initialHoldMs = Math.round(650 / speed);
+
+    type Segment = {
+      fromIdx: number;
+      toIdx: number;
+      durationMs: number;
+      isTransition: boolean;
+    };
+
+    const segments: Segment[] = [
+      {
+        fromIdx: 0,
+        toIdx: 0,
+        durationMs: frames.length === 1 ? 2000 : initialHoldMs,
+        isTransition: false,
+      },
+    ];
+
+    for (let i = 0; i < frames.length - 1; i++) {
+      segments.push({
+        fromIdx: i,
+        toIdx: i + 1,
+        durationMs: transitionMs,
+        isTransition: true,
+      });
+      segments.push({
+        fromIdx: i + 1,
+        toIdx: i + 1,
+        durationMs: i === frames.length - 2 ? Math.round(900 / speed) : holdMs,
+        isTransition: false,
+      });
+    }
+
+    const totalDurationMs = segments.reduce((acc, s) => acc + s.durationMs, 0);
+
+    // Paint clean initial frame before starting recorder
+    renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch);
+    callbacks.onFrameIndexSync?.(0);
+    callbacks.onProgress?.(0);
+
+    recorder.start(100);
+
+    await new Promise<void>((resolve, reject) => {
+      const startTime = performance.now();
+      let lastRenderTime = -Infinity;
+      let lastSyncedFrame = 0;
+      let lastReportedPct = 0;
+      const targetFrameIntervalMs = 1000 / 32; // slightly above 30Hz to keep captureStream(30) well-fed
+
+      const tick = (now: number) => {
+        if (abortSignal?.aborted) {
+          reject(new Error('Grabación cancelada por el usuario.'));
+          return;
+        }
+
+        const elapsed = now - startTime;
+
+        if (elapsed >= totalDurationMs) {
+          const lastIdx = frames.length - 1;
+          renderInterpolatedBoard(
+            ctx,
+            snapshot,
+            frames[lastIdx],
+            frames[lastIdx],
+            1,
+            lastIdx + 1,
+            scratch
+          );
+          if (lastSyncedFrame !== lastIdx) {
+            callbacks.onFrameIndexSync?.(lastIdx);
+          }
+          callbacks.onProgress?.(100);
+          flushTimerId = window.setTimeout(resolve, 60);
+          return;
+        }
+
+        if (now - lastRenderTime >= targetFrameIntervalMs) {
+          lastRenderTime = now;
+
+          let acc = 0;
+          let activeSeg = segments[segments.length - 1];
+          let segElapsed = 0;
+          for (const seg of segments) {
+            if (elapsed < acc + seg.durationMs) {
+              activeSeg = seg;
+              segElapsed = elapsed - acc;
+              break;
+            }
+            acc += seg.durationMs;
+          }
+
+          const tRaw = activeSeg.isTransition
+            ? Math.min(1, segElapsed / activeSeg.durationMs)
+            : 0;
+          const displayIdx = activeSeg.isTransition ? activeSeg.toIdx : activeSeg.fromIdx;
+
+          if (displayIdx !== lastSyncedFrame) {
+            lastSyncedFrame = displayIdx;
+            callbacks.onFrameIndexSync?.(displayIdx);
+          }
+
+          const pct = Math.min(99, Math.round((elapsed / totalDurationMs) * 100));
+          if (pct !== lastReportedPct) {
+            lastReportedPct = pct;
+            callbacks.onProgress?.(pct);
+          }
+
+          renderInterpolatedBoard(
+            ctx,
+            snapshot,
+            frames[activeSeg.fromIdx],
+            frames[activeSeg.toIdx],
+            tRaw,
+            displayIdx + 1,
+            scratch
+          );
+        }
+
+        rafId = requestAnimationFrame(tick);
+      };
+
+      rafId = requestAnimationFrame(tick);
+    });
+
+    if (recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    await stopPromise;
+
+    const finalMime = recorder.mimeType || mimeType || 'video/mp4';
+    const resolvedExt: 'mp4' | 'webm' = finalMime.includes('webm') ? 'webm' : extension;
+    const blob = new Blob(chunks, { type: finalMime });
+    objectUrl = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = `pizarra-tactica-${new Date().toISOString().slice(0, 10)}.${resolvedExt}`;
+    a.click();
+
+    const urlToRevoke = objectUrl;
+    objectUrl = null;
+    window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 5000);
+
+    return { extension: resolvedExt, mimeType: finalMime };
+  } finally {
+    if (rafId) cancelAnimationFrame(rafId);
+    if (flushTimerId) window.clearTimeout(flushTimerId);
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore if already inactive
+      }
+    }
+    stream.getTracks().forEach((track) => track.stop());
+    chunks.length = 0;
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+    scratchCanvas.width = 0;
+    scratchCanvas.height = 0;
+  }
+}

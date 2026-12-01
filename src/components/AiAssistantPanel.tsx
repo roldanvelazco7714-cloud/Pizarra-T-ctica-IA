@@ -1,0 +1,712 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Sparkles,
+  X,
+  Settings,
+  ImagePlus,
+  Camera,
+  Send,
+  Loader2,
+  PlayCircle,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle2,
+  AlertTriangle,
+  Clock,
+  Target,
+  ClipboardList,
+  ShieldAlert,
+  Lightbulb,
+  FileText,
+  StopCircle,
+} from 'lucide-react';
+import {
+  GeminiExerciseResponse,
+  GeminiScenario,
+  PitchMode,
+  TeamAppearance,
+} from '../types/tactical';
+import { GEMINI_MODEL_ID, generateTacticalExercise } from '../services/geminiService';
+import { exportGeminiResponseToPdf } from '../utils/exportPdf';
+
+interface AiAssistantPanelProps {
+  isOpen: boolean;
+  onClose: () => void;
+  apiKey: string;
+  pitchMode: PitchMode;
+  teamAppearance: TeamAppearance;
+  onOpenSettings: () => void;
+  onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
+  onLoadScenario: (scenario: GeminiScenario) => void;
+  onSaveToLibrary: (response: GeminiExerciseResponse, scenario: GeminiScenario) => void;
+  onResultGenerated?: (response: GeminiExerciseResponse) => void;
+}
+
+const QUICK_MATERIALS = ['Conos', 'Platos', 'Pelotas', 'Arcos móviles', 'Vallas', 'Escaleras'];
+
+const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
+  isOpen,
+  onClose,
+  apiKey,
+  pitchMode,
+  teamAppearance,
+  onOpenSettings,
+  onCaptureBoard,
+  onLoadScenario,
+  onSaveToLibrary,
+  onResultGenerated,
+}) => {
+  const [prompt, setPrompt] = useState('');
+  const [showFilters, setShowFilters] = useState(true);
+  const [modalidad, setModalidad] = useState<'Fútbol 11' | 'Fútbol 9'>(
+    pitchMode === 'f9' ? 'Fútbol 9' : 'Fútbol 11'
+  );
+  const [cantidadJugadores, setCantidadJugadores] = useState('6v6 + 2 comodines');
+  const [espacio, setEspacio] = useState('Media cancha');
+  const [objetivoTactico, setObjetivoTactico] = useState('Salida de balón y progresión');
+  const [lineasTrabajo, setLineasTrabajo] = useState('Defensa + Mediocampo');
+  const [selectedMaterials, setSelectedMaterials] = useState<string[]>([
+    'Conos',
+    'Platos',
+    'Pelotas',
+    'Arcos móviles',
+  ]);
+
+  const [uploadedImg, setUploadedImg] = useState<{
+    base64: string;
+    mimeType: string;
+    previewUrl: string;
+  } | null>(null);
+
+  const [loading, setLoading] = useState(false);
+  const [retryStatus, setRetryStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<GeminiExerciseResponse | null>(null);
+  const [savedToast, setSavedToast] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const requestAbortRef = useRef<AbortController | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  const showTimedToast = (msg: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setSavedToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setSavedToast(null);
+      toastTimerRef.current = null;
+    }, 2600);
+  };
+
+  useEffect(() => {
+    const prevUrl = previewUrlRef.current;
+    const nextUrl = uploadedImg?.previewUrl ?? null;
+    if (prevUrl && prevUrl !== nextUrl && prevUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    previewUrlRef.current = nextUrl;
+  }, [uploadedImg]);
+
+  useEffect(() => {
+    return () => {
+      requestAbortRef.current?.abort();
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(previewUrlRef.current);
+      }
+    };
+  }, []);
+
+  if (!isOpen) return null;
+
+  const toggleMaterial = (mat: string) => {
+    setSelectedMaterials((prev) =>
+      prev.includes(mat) ? prev.filter((m) => m !== mat) : [...prev, mat]
+    );
+  };
+
+  const downscaleImageFile = (file: File): Promise<{
+    base64: string;
+    mimeType: string;
+    previewUrl: string;
+  }> =>
+    new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      const canvas = document.createElement('canvas');
+
+      const releaseResources = () => {
+        URL.revokeObjectURL(objectUrl);
+        img.onload = null;
+        img.onerror = null;
+        img.src = '';
+        canvas.width = 0;
+        canvas.height = 0;
+      };
+
+      img.onload = () => {
+        try {
+          const MAX_DIM = 1280;
+          const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height));
+          const targetW = Math.max(1, Math.round(img.width * scale));
+          const targetH = Math.max(1, Math.round(img.height * scale));
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d', { alpha: false });
+          if (!ctx) {
+            throw new Error('No se pudo procesar la imagen.');
+          }
+          ctx.fillStyle = '#020617';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+          const base64 = dataUrl.split(',')[1] || '';
+
+          canvas.toBlob(
+            (blob) => {
+              const previewUrl = blob ? URL.createObjectURL(blob) : dataUrl;
+              releaseResources();
+              resolve({ base64, mimeType: 'image/jpeg', previewUrl });
+            },
+            'image/jpeg',
+            0.84
+          );
+        } catch (err) {
+          releaseResources();
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        releaseResources();
+        reject(new Error('No se pudo leer la imagen seleccionada.'));
+      };
+      img.src = objectUrl;
+    });
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await downscaleImageFile(file);
+      setUploadedImg(compressed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al cargar la imagen.');
+    }
+  };
+
+  const handleCancelGeneration = () => {
+    requestAbortRef.current?.abort(new Error('Consulta cancelada por el entrenador.'));
+  };
+
+  const handleGenerate = async (analyzeBoard = false) => {
+    if (loading) return;
+    setError(null);
+    setRetryStatus(null);
+    if (!apiKey.trim()) {
+      setError('Configura tu Google Gemini API Key primero.');
+      onOpenSettings();
+      return;
+    }
+
+    requestAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestAbortRef.current = controller;
+
+    setLoading(true);
+    let boardCapture: { base64: string; mimeType: string } | null = null;
+    try {
+      if (analyzeBoard) {
+        const cap = await onCaptureBoard();
+        boardCapture = { base64: cap.base64, mimeType: cap.mimeType };
+      }
+
+      const data = await generateTacticalExercise(
+        apiKey,
+        {
+          prompt:
+            prompt.trim() ||
+            (analyzeBoard
+              ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
+              : `Diseña un ejercicio de ${objetivoTactico} para ${modalidad}.`),
+          modalidad,
+          cantidadJugadores,
+          espacio,
+          objetivoTactico,
+          lineasTrabajo,
+          materialesDisponibles: selectedMaterials.join(', '),
+          pitchModeActual: pitchMode,
+          uploadedImage: uploadedImg
+            ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
+            : null,
+          boardCapture,
+          onRetry: (attempt, maxAttempts, delayMs) => {
+            setRetryStatus(
+              `Servidor ocupado. Reintentando (${attempt}/${maxAttempts}) en ${Math.ceil(delayMs / 1000)}s...`
+            );
+          },
+        },
+        controller.signal
+      );
+
+      setRetryStatus(null);
+      setResult(data);
+      onResultGenerated?.(data);
+    } catch (err) {
+      setRetryStatus(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : `Ocurrió un error al consultar ${GEMINI_MODEL_ID}.`
+      );
+    } finally {
+      boardCapture = null;
+      if (requestAbortRef.current === controller) {
+        requestAbortRef.current = null;
+      }
+      setLoading(false);
+    }
+  };
+
+  const handleSaveScenario = (scenario: GeminiScenario) => {
+    if (!result) return;
+    onSaveToLibrary(result, scenario);
+    showTimedToast(`"${scenario.nombre}" guardado en Biblioteca`);
+  };
+
+  return (
+    <aside className="fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full shadow-2xl">
+      {/* Header */}
+      <div className="shrink-0 px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow">
+            <Sparkles className="w-4 h-4 text-white" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-white leading-tight">
+              Asistente Metodológico
+            </h2>
+            <p className="text-[11px] text-emerald-400 font-medium truncate max-w-[210px]">
+              {GEMINI_MODEL_ID} • Multimodal
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title="Configurar API Key"
+            className={`p-2 rounded-lg border text-xs flex items-center gap-1 ${
+              apiKey
+                ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                : 'bg-amber-500/20 border-amber-500/50 text-amber-300 animate-pulse'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            title="Cerrar panel"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+        {!apiKey && (
+          <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-600/50 text-amber-200 text-xs flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+            <div className="flex-1">
+              <p className="font-semibold">API Key no configurada</p>
+              <p className="text-amber-300/80 mt-0.5">
+                Ingresa tu clave de Google Gemini para generar ejercicios o digitalizar dibujos.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="mt-1.5 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-semibold"
+              >
+                Configurar API Key
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quick Structured Selectors */}
+        <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className="w-full px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-200 hover:bg-slate-800/40"
+          >
+            <span>Parámetros Tácticos Rápidos</span>
+            {showFilters ? (
+              <ChevronUp className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+
+          {showFilters && (
+            <div className="px-3 pb-3 space-y-2.5 border-t border-slate-800/80 pt-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                    Modalidad
+                  </label>
+                  <select
+                    value={modalidad}
+                    onChange={(e) => setModalidad(e.target.value as 'Fútbol 11' | 'Fútbol 9')}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="Fútbol 11">Fútbol 11</option>
+                    <option value="Fútbol 9">Fútbol 9</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                    Jugadores
+                  </label>
+                  <input
+                    type="text"
+                    value={cantidadJugadores}
+                    onChange={(e) => setCantidadJugadores(e.target.value)}
+                    placeholder="Ej: 8v8, 6v4..."
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                    Espacio
+                  </label>
+                  <select
+                    value={espacio}
+                    onChange={(e) => setEspacio(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="Cancha completa">Cancha completa</option>
+                    <option value="Media cancha">Media cancha</option>
+                    <option value="3/4 de cancha">3/4 de cancha</option>
+                    <option value="Espacio reducido (30x25m)">Espacio reducido</option>
+                    <option value="Área + zona de finalización">Área y frontal</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                    Líneas a trabajar
+                  </label>
+                  <select
+                    value={lineasTrabajo}
+                    onChange={(e) => setLineasTrabajo(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                  >
+                    <option value="Todo el equipo">Todo el equipo</option>
+                    <option value="Arquero + Línea Defensiva">Arquero + Defensa</option>
+                    <option value="Defensa + Mediocampo">Defensa + Mediocampo</option>
+                    <option value="Mediocampo + Delantera">Medios + Delanteros</option>
+                    <option value="Ataque vs Defensa">Ataque vs Defensa</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                  Objetivo Táctico
+                </label>
+                <input
+                  type="text"
+                  value={objetivoTactico}
+                  onChange={(e) => setObjetivoTactico(e.target.value)}
+                  placeholder="Ej: Presión alta, basculación, 3er hombre..."
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[10px] uppercase font-bold text-slate-400 mb-1">
+                  Materiales disponibles
+                </label>
+                <div className="flex flex-wrap gap-1">
+                  {QUICK_MATERIALS.map((mat) => {
+                    const active = selectedMaterials.includes(mat);
+                    return (
+                      <button
+                        key={mat}
+                        type="button"
+                        onClick={() => toggleMaterial(mat)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-emerald-600/25 border-emerald-500 text-emerald-300'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {mat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Prompt Input & Multimodal Attachments */}
+        <div className="space-y-2">
+          <textarea
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            rows={3}
+            placeholder="Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto..."
+            className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-500 resize-none"
+          />
+
+          {/* Uploaded Image Preview */}
+          {uploadedImg && (
+            <div className="relative rounded-xl overflow-hidden border border-slate-700 bg-slate-950">
+              <img
+                src={uploadedImg.previewUrl}
+                alt="Diagrama adjunto"
+                className="w-full h-32 object-contain"
+              />
+              <button
+                type="button"
+                onClick={() => setUploadedImg(null)}
+                className="absolute top-1.5 right-1.5 p-1 rounded-full bg-slate-900/90 text-slate-200 hover:text-red-400 border border-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Action Buttons */}
+          <div className="grid grid-cols-2 gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleFileChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={loading}
+              className="min-h-[42px] px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+            >
+              <ImagePlus className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>Subir Foto/Diagrama</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleGenerate(true)}
+              disabled={loading}
+              className="min-h-[42px] px-2.5 py-2 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 disabled:opacity-50 border border-indigo-500/60 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+            >
+              <Camera className="w-4 h-4 text-indigo-400 shrink-0" />
+              <span>Analizar mi dibujo</span>
+            </button>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => handleGenerate(false)}
+              disabled={loading}
+              className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50"
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>{retryStatus || 'Diseñando tarea táctica...'}</span>
+                </>
+              ) : (
+                <>
+                  <Send className="w-4 h-4" />
+                  <span>Generar Ejercicio con IA</span>
+                </>
+              )}
+            </button>
+
+            {loading && (
+              <button
+                type="button"
+                onClick={handleCancelGeneration}
+                title="Cancelar consulta"
+                className="min-h-[44px] px-3 rounded-xl bg-red-950/70 hover:bg-red-900 border border-red-500/60 text-red-200 text-xs font-bold flex items-center justify-center gap-1"
+              >
+                <StopCircle className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Error Box */}
+        {error && (
+          <div className="p-2.5 rounded-xl bg-red-950/60 border border-red-700/70 text-red-200 text-xs">
+            {error}
+          </div>
+        )}
+
+        {/* Saved Toast */}
+        {savedToast && (
+          <div className="p-2 rounded-xl bg-emerald-950/80 border border-emerald-600 text-emerald-200 text-xs flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{savedToast}</span>
+          </div>
+        )}
+
+        {/* Structured AI Output */}
+        {result && (
+          <div className="space-y-3 pt-2 border-t border-slate-800">
+            <div className="bg-slate-950/80 border border-emerald-500/30 rounded-xl p-3 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-emerald-300 leading-snug">
+                  {result.titulo}
+                </h3>
+                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-[10px] font-semibold text-slate-300">
+                  <Clock className="w-3 h-3 text-emerald-400" />
+                  {result.metodologia.duracionSugerida}
+                </span>
+              </div>
+
+              <div className="space-y-2 text-xs">
+                <div>
+                  <span className="inline-flex items-center gap-1 font-bold text-slate-200">
+                    <Target className="w-3.5 h-3.5 text-sky-400" /> Objetivo Principal:
+                  </span>
+                  <p className="text-slate-300 mt-0.5 leading-relaxed">
+                    {result.metodologia.objetivoPrincipal}
+                  </p>
+                </div>
+
+                <div>
+                  <span className="inline-flex items-center gap-1 font-bold text-slate-200">
+                    <ClipboardList className="w-3.5 h-3.5 text-emerald-400" /> Organización:
+                  </span>
+                  <p className="text-slate-300 mt-0.5 leading-relaxed">
+                    {result.metodologia.organizacion}
+                  </p>
+                </div>
+
+                {result.metodologia.materiales.length > 0 && (
+                  <div>
+                    <span className="font-bold text-slate-200">Materiales:</span>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {result.metodologia.materiales.map((m, i) => (
+                        <span
+                          key={i}
+                          className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-300"
+                        >
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {result.metodologia.reglasDeProvocacion.length > 0 && (
+                  <div>
+                    <span className="inline-flex items-center gap-1 font-bold text-amber-300">
+                      <ShieldAlert className="w-3.5 h-3.5" /> Reglas de Provocación:
+                    </span>
+                    <ul className="list-disc list-inside text-slate-300 mt-0.5 space-y-0.5">
+                      {result.metodologia.reglasDeProvocacion.map((r, i) => (
+                        <li key={i}>{r}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {result.metodologia.consignasClaves.length > 0 && (
+                  <div>
+                    <span className="inline-flex items-center gap-1 font-bold text-sky-300">
+                      <Lightbulb className="w-3.5 h-3.5" /> Consignas Claves:
+                    </span>
+                    <ul className="list-disc list-inside text-slate-300 mt-0.5 space-y-0.5">
+                      {result.metodologia.consignasClaves.map((c, i) => (
+                        <li key={i}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  exportGeminiResponseToPdf(result, teamAppearance);
+                  showTimedToast('Ficha metodológica PDF descargada');
+                }}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"
+              >
+                <FileText className="w-4 h-4 text-amber-400" />
+                <span>Exportar Ficha Metodológica PDF</span>
+              </button>
+            </div>
+
+            {/* Scenarios List */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                Escenarios Animables ({result.escenarios.length})
+              </h4>
+              {result.escenarios.map((esc, idx) => (
+                <div
+                  key={idx}
+                  className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white">{esc.nombre}</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase font-semibold">
+                      {esc.tipoCancha} • {esc.fotogramas.length} pasos
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    {esc.descripcion}
+                  </p>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onLoadScenario(esc)}
+                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                    >
+                      <PlayCircle className="w-4 h-4" />
+                      <span>Cargar en Pizarra</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSaveScenario(esc)}
+                      title="Guardar en Biblioteca"
+                      className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <BookmarkPlus className="w-4 h-4 text-sky-400" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};
+
+export const AiAssistantPanel = React.memo(AiAssistantPanelInner);
+AiAssistantPanel.displayName = 'AiAssistantPanel';
