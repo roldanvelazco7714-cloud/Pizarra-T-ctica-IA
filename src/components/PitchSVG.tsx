@@ -833,16 +833,49 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
 
                   {eq.tipo === 'arco' && (
                     <g>
+                      {/* Sombra de la portería */}
                       <rect
-                        x="-20"
-                        y="-14"
-                        width="40"
+                        x="-28"
+                        y="-13"
+                        width="56"
+                        height="26"
+                        rx="3"
+                        fill="#000000"
+                        fillOpacity="0.28"
+                      />
+                      {/* Fondo y malla de la red */}
+                      <rect
+                        x="-26"
+                        y="-15"
+                        width="52"
+                        height="24"
+                        rx="2"
+                        fill="#ffffff"
+                        fillOpacity="0.12"
+                      />
+                      <rect
+                        x="-26"
+                        y="-15"
+                        width="52"
                         height="24"
                         rx="2"
                         fill="url(#goal-net)"
-                        stroke={eq.color || '#ffffff'}
-                        strokeWidth="3"
+                        stroke="#cbd5e1"
+                        strokeWidth="1.2"
+                        strokeOpacity="0.7"
                       />
+                      {/* Estructura blanca rígida (poste izq, travesaño fondo, poste der) */}
+                      <path
+                        d="M -26 9 L -26 -15 L 26 -15 L 26 9"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {/* Postes frontales marcados */}
+                      <circle cx="-26" cy="9" r="3" fill="#ffffff" />
+                      <circle cx="26" cy="9" r="3" fill="#ffffff" />
                     </g>
                   )}
                 </g>
