@@ -148,9 +148,11 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
     if (mobile || !triggerRef.current) return;
 
     const rect = triggerRef.current.getBoundingClientRect();
-    const panelWidth = Math.min(440, window.innerWidth - 16);
-    const desiredLeft = rect.left + rect.width / 2 - panelWidth / 2;
-    const clampedLeft = Math.max(8, Math.min(desiredLeft, window.innerWidth - panelWidth - 8));
+    const panelWidth = Math.min(440, window.innerWidth - 24);
+    const clampedLeft = Math.max(
+      12,
+      Math.min(rect.left, window.innerWidth - panelWidth - 12)
+    );
     const top = Math.min(rect.bottom + 8, window.innerHeight - 120);
     setCoords({ top, left: clampedLeft });
   }, []);

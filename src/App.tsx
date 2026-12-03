@@ -1051,8 +1051,8 @@ export function App() {
         onAuthorized={() => setIsAccessAuthorized(true)}
       >
         <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
-          {/* TOP APP BAR — Shielded against tablet/desktop brand wrapping & LeftToolbar overlap */}
-          <header className="shrink-0 h-12 min-h-[48px] bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2 z-30 overflow-hidden">
+          {/* TOP APP BAR — Shielded against tablet/desktop brand wrapping & left-edge clipping */}
+          <header className="shrink-0 h-12 min-h-[48px] bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-3 z-30 overflow-hidden">
             {/* Brand (strictly non-shrinking & single-line) */}
             <div className="shrink-0 min-w-max flex items-center gap-2 whitespace-nowrap">
               <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
@@ -1074,7 +1074,7 @@ export function App() {
             </div>
 
             {/* Unified Field Selector Popover + 2D|3D + Static/Animation Work Mode Toggle */}
-            <div className="flex-1 min-w-0 flex items-center justify-start xl:justify-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex-1 min-w-0 pl-2 flex items-center justify-start lg:justify-center lg:[justify-content:safe_center] gap-2 overflow-x-auto no-scrollbar py-0.5">
               <FieldSelectorPopover
                 value={boardState.pitchMode}
                 onChange={(mode: PitchMode) =>

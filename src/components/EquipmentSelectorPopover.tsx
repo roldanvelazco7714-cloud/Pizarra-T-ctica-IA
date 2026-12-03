@@ -145,10 +145,10 @@ export const EquipmentSelectorPopover: React.FC<EquipmentSelectorPopoverProps> =
     const rect = triggerRef.current.getBoundingClientRect();
     const panelW = Math.min(390, window.innerWidth - 24);
     const panelH = Math.min(520, window.innerHeight - 24);
-    const left = Math.min(rect.right + 10, window.innerWidth - panelW - 8);
+    const left = Math.max(12, Math.min(rect.right + 10, window.innerWidth - panelW - 12));
     const desiredTop = rect.top - 140;
     const top = Math.max(12, Math.min(desiredTop, window.innerHeight - panelH - 12));
-    setCoords({ top, left: Math.max(8, left) });
+    setCoords({ top, left });
   }, []);
 
   useLayoutEffect(() => {
