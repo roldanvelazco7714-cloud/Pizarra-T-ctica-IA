@@ -6,6 +6,7 @@ import {
   PitchEquipment,
   PitchMode,
   PitchPlayer,
+  PitchTextAnnotation,
   PitchZone,
   TeamAppearance,
 } from '../types/tactical';
@@ -17,6 +18,19 @@ import {
   normToViewX,
   normToViewY,
 } from './coordinates';
+import {
+  PlaybackSpeed,
+  buildPlaybackSegments,
+  resolveInterpolatedSample,
+} from '../engine/animationEngine';
+import {
+  clampEquipmentScale,
+  clampFillOpacity,
+  clampTextFontSize,
+  sanitizeBoardState,
+  sanitizeTextAnnotations,
+  sanitizeZones,
+} from '../engine/polygonValidation';
 
 const CANVAS_W = 1600;
 const CANVAS_H = 1040;
@@ -32,18 +46,6 @@ function sy(normY: number, fallback = 50): number {
 
 function sv(units: number): number {
   return units * SCALE;
-}
-
-/**
- * Smooth ease matching CSS cubic-bezier(0.22, 1, 0.36, 1) approximation
- */
-function easeOutQuintic(t: number): number {
-  const clamped = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - clamped, 3.2);
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 function pickSupportedVideoMimeType(): { mimeType: string; extension: 'mp4' | 'webm' } {
@@ -363,13 +365,18 @@ function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode
 }
 
 function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
-  for (const zone of zones) {
+  const validZones = sanitizeZones(zones);
+  for (const zone of validZones) {
+    const fillCol = zone.fillColor || zone.color;
+    const strokeCol = zone.strokeColor || zone.color;
+    const fillOp = clampFillOpacity(zone.fillOpacity, 0.24);
+
     ctx.save();
-    ctx.strokeStyle = zone.color;
-    ctx.fillStyle = zone.color;
+    ctx.strokeStyle = strokeCol;
+    ctx.fillStyle = fillCol;
     ctx.lineWidth = sv(2.5);
-    ctx.lineCap = 'butt';
-    ctx.lineJoin = 'miter';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.setLineDash([sv(7), sv(5)]);
     ctx.lineDashOffset = 0;
 
@@ -381,6 +388,16 @@ function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
         continue;
       }
       drawRoundedRect(ctx, sx(zone.x), sy(zone.y), w, h, sv(8));
+    } else if (zone.forma === 'ellipse') {
+      const w = sx(clampNormSize(zone.width), 0);
+      const h = sy(clampNormSize(zone.height), 0);
+      if (w < 1 || h < 1) {
+        ctx.restore();
+        continue;
+      }
+      ctx.beginPath();
+      ctx.ellipse(sx(zone.x) + w / 2, sy(zone.y) + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      ctx.closePath();
     } else if (zone.points && zone.points.length >= 3) {
       ctx.beginPath();
       zone.points.forEach((pt, idx) => {
@@ -393,9 +410,11 @@ function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
       continue;
     }
 
-    ctx.globalAlpha = 0.24;
-    ctx.fill();
-    ctx.globalAlpha = 0.85;
+    if (fillOp > 0) {
+      ctx.globalAlpha = fillOp;
+      ctx.fill();
+    }
+    ctx.globalAlpha = 0.88;
     ctx.stroke();
     ctx.restore();
   }
@@ -435,6 +454,10 @@ function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[
     ctx.lineJoin = 'miter';
     ctx.translate(sx(eq.x), sy(eq.y));
     ctx.rotate(((eq.rotation || 0) * Math.PI) / 180);
+    const eqScale = clampEquipmentScale(eq.scale);
+    if (eqScale !== 1) {
+      ctx.scale(eqScale, eqScale);
+    }
 
     if (eq.tipo === 'cono') {
       const col = eq.color || '#f97316';
@@ -521,16 +544,53 @@ function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[
       });
       ctx.stroke();
     } else if (eq.tipo === 'arco') {
+      // 3D high-contrast portable goal matching PitchSVG
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.4)';
+      drawRoundedRect(ctx, sv(-29), sv(-14), sv(58), sv(29), sv(3));
+      ctx.fill();
+
       drawGoalNetPattern(
         ctx,
-        sv(-20),
-        sv(-14),
-        sv(40),
+        sv(-26),
+        sv(-15),
+        sv(52),
         sv(24),
-        eq.color || '#ffffff',
-        sv(3),
+        'rgba(203, 213, 225, 0.78)',
+        sv(1.4),
         sv(2)
       );
+
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.75)';
+      ctx.lineWidth = sv(1.5);
+      ctx.beginPath();
+      ctx.moveTo(sv(-26), sv(9));
+      ctx.lineTo(sv(-22), sv(-13));
+      ctx.moveTo(sv(26), sv(9));
+      ctx.lineTo(sv(22), sv(-13));
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = sv(4);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sv(-26), sv(9));
+      ctx.lineTo(sv(-26), sv(-15));
+      ctx.lineTo(sv(26), sv(-15));
+      ctx.lineTo(sv(26), sv(9));
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = sv(1.1);
+      ctx.beginPath();
+      ctx.arc(sv(-26), sv(9), sv(3.4), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(sv(26), sv(9), sv(3.4), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -553,11 +613,11 @@ function drawArrowsDirect(ctx: CanvasRenderingContext2D, arrows: PitchArrow[]) {
     ctx.lineDashOffset = 0;
 
     if (geom.hasShaft) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
       if (arrow.tipo === 'movimiento') {
-        ctx.lineCap = 'butt';
         ctx.setLineDash([sv(10), sv(7)]);
       } else {
-        ctx.lineCap = 'round';
         ctx.setLineDash([]);
       }
 
@@ -568,7 +628,7 @@ function drawArrowsDirect(ctx: CanvasRenderingContext2D, arrows: PitchArrow[]) {
     }
 
     ctx.setLineDash([]);
-    ctx.lineJoin = 'miter';
+    ctx.lineJoin = 'round';
     ctx.beginPath();
     ctx.moveTo(geom.tipX, geom.tipY);
     ctx.lineTo(geom.wing1X, geom.wing1Y);
@@ -744,67 +804,43 @@ function drawStepBadge(ctx: CanvasRenderingContext2D, step: number, total: numbe
   ctx.restore();
 }
 
-function interpolatePlayers(
-  fromList: PitchPlayer[],
-  toList: PitchPlayer[],
-  t: number
-): Array<PitchPlayer & { alpha: number }> {
-  const fromMap = new Map(fromList.map((p) => [p.id, p]));
-  const toMap = new Map(toList.map((p) => [p.id, p]));
-  const result: Array<PitchPlayer & { alpha: number }> = [];
+function drawTextAnnotationsDirect(
+  ctx: CanvasRenderingContext2D,
+  texts: PitchTextAnnotation[] | undefined
+) {
+  const validTexts = sanitizeTextAnnotations(texts);
+  for (const item of validTexts) {
+    const fontSize = clampTextFontSize(item.fontSize, 14);
+    const tx = sx(item.x);
+    const ty = sy(item.y);
 
-  for (const [id, pFrom] of fromMap.entries()) {
-    const pTo = toMap.get(id);
-    if (pTo) {
-      result.push({
-        ...pTo,
-        x: lerp(pFrom.x, pTo.x, t),
-        y: lerp(pFrom.y, pTo.y, t),
-        alpha: 1,
-      });
-    } else {
-      result.push({ ...pFrom, alpha: 1 - t });
-    }
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.font = `700 ${sv(fontSize)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const textW = ctx.measureText(item.text).width;
+    const padX = sv(10);
+    const padY = sv(5);
+    const boxW = textW + padX * 2;
+    const boxH = sv(fontSize) + padY * 2;
+
+    ctx.fillStyle = item.backgroundColor || 'rgba(2, 6, 23, 0.82)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = sv(1.1);
+    drawRoundedRect(ctx, tx - boxW / 2, ty - boxH / 2, boxW, boxH, sv(6));
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = item.color || '#ffffff';
+    ctx.fillText(item.text, tx, ty + sv(0.5));
+    ctx.restore();
   }
-
-  for (const [id, pTo] of toMap.entries()) {
-    if (!fromMap.has(id)) {
-      result.push({ ...pTo, alpha: t });
-    }
-  }
-
-  return result;
-}
-
-function interpolateBalls(
-  fromList: PitchBall[],
-  toList: PitchBall[],
-  t: number
-): Array<PitchBall & { alpha: number }> {
-  const maxLen = Math.max(fromList.length, toList.length);
-  const result: Array<PitchBall & { alpha: number }> = [];
-  for (let i = 0; i < maxLen; i++) {
-    const bFrom = fromList[i];
-    const bTo = toList[i];
-    if (bFrom && bTo) {
-      result.push({
-        ...bTo,
-        x: lerp(bFrom.x, bTo.x, t),
-        y: lerp(bFrom.y, bTo.y, t),
-        alpha: 1,
-      });
-    } else if (bFrom) {
-      result.push({ ...bFrom, alpha: 1 - t });
-    } else if (bTo) {
-      result.push({ ...bTo, alpha: t });
-    }
-  }
-  return result;
 }
 
 function zoneSignature(z: PitchZone): string {
   const pts = z.points ? z.points.map((p) => `${p.x},${p.y}`).join(';') : '';
-  return `${z.forma}|${z.color}|${z.x}|${z.y}|${z.width}|${z.height}|${pts}`;
+  return `${z.forma}|${z.fillColor || z.color}|${z.strokeColor || z.color}|${z.fillOpacity ?? 0.24}|${z.x}|${z.y}|${z.width}|${z.height}|${pts}`;
 }
 
 function arrowSignature(a: PitchArrow): string {
@@ -823,25 +859,28 @@ function drawTransitionZonesAndArrows(
   tEased: number,
   scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
 ) {
+  const fromZones = sanitizeZones(fromFrame.zonas);
+  const toZones = sanitizeZones(toFrame.zonas);
+
   if (fromFrame.id === toFrame.id || tEased <= 0) {
-    drawZonesDirect(ctx, fromFrame.zonas);
+    drawZonesDirect(ctx, fromZones);
     drawEquipment(ctx, equipment);
     drawArrowsDirect(ctx, fromFrame.flechas);
     return;
   }
 
   if (tEased >= 1) {
-    drawZonesDirect(ctx, toFrame.zonas);
+    drawZonesDirect(ctx, toZones);
     drawEquipment(ctx, equipment);
     drawArrowsDirect(ctx, toFrame.flechas);
     return;
   }
 
-  const toZoneSigs = new Set(toFrame.zonas.map(zoneSignature));
-  const fromZoneSigs = new Set(fromFrame.zonas.map(zoneSignature));
-  const sharedZones = toFrame.zonas.filter((z) => fromZoneSigs.has(zoneSignature(z)));
-  const leavingZones = fromFrame.zonas.filter((z) => !toZoneSigs.has(zoneSignature(z)));
-  const enteringZones = toFrame.zonas.filter((z) => !fromZoneSigs.has(zoneSignature(z)));
+  const toZoneSigs = new Set(toZones.map(zoneSignature));
+  const fromZoneSigs = new Set(fromZones.map(zoneSignature));
+  const sharedZones = toZones.filter((z) => fromZoneSigs.has(zoneSignature(z)));
+  const leavingZones = fromZones.filter((z) => !toZoneSigs.has(zoneSignature(z)));
+  const enteringZones = toZones.filter((z) => !fromZoneSigs.has(zoneSignature(z)));
 
   drawZonesDirect(ctx, sharedZones);
   drawZonesWithAlpha(ctx, leavingZones, 1 - tEased, scratch);
@@ -870,22 +909,21 @@ function renderInterpolatedBoard(
   scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
 ) {
   resetCanvasState(ctx, '#020617');
-  const t = easeOutQuintic(tRaw);
+  const sample = resolveInterpolatedSample(fromFrame, toFrame, tRaw, displayStep - 1);
 
   drawPitchBackground(ctx, boardState.pitchMode);
-  drawTransitionZonesAndArrows(ctx, boardState.equipment, fromFrame, toFrame, t, scratch);
+  drawTransitionZonesAndArrows(
+    ctx,
+    boardState.equipment,
+    fromFrame,
+    toFrame,
+    sample.tEased,
+    scratch
+  );
 
-  const players =
-    fromFrame.id === toFrame.id
-      ? fromFrame.jugadores.map((p) => ({ ...p, alpha: 1 }))
-      : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, t);
-  const balls =
-    fromFrame.id === toFrame.id
-      ? fromFrame.pelotas.map((b) => ({ ...b, alpha: 1 }))
-      : interpolateBalls(fromFrame.pelotas, toFrame.pelotas, t);
-
-  drawPlayers(ctx, players, boardState.teamAppearance);
-  drawBalls(ctx, balls);
+  drawPlayers(ctx, sample.players, boardState.teamAppearance);
+  drawBalls(ctx, sample.balls);
+  drawTextAnnotationsDirect(ctx, sample.tEased >= 0.5 ? toFrame.textos : fromFrame.textos);
   drawStepBadge(ctx, displayStep, boardState.frames.length);
 }
 
@@ -899,7 +937,8 @@ export function renderBoardSnapshotToDataUrl(
   frameIndex = 0,
   showStepBadge = true
 ): string {
-  const frame = boardState.frames[frameIndex] || boardState.frames[0];
+  const safeState = sanitizeBoardState(boardState);
+  const frame = safeState.frames[frameIndex] || safeState.frames[0];
   if (!frame) return '';
   const canvas = document.createElement('canvas');
   canvas.width = CANVAS_W;
@@ -909,21 +948,22 @@ export function renderBoardSnapshotToDataUrl(
     if (!ctx) return '';
 
     resetCanvasState(ctx, '#020617');
-    drawPitchBackground(ctx, boardState.pitchMode);
+    drawPitchBackground(ctx, safeState.pitchMode);
     drawZonesDirect(ctx, frame.zonas);
-    drawEquipment(ctx, boardState.equipment);
+    drawEquipment(ctx, safeState.equipment);
     drawArrowsDirect(ctx, frame.flechas);
     drawPlayers(
       ctx,
       frame.jugadores.map((p) => ({ ...p, alpha: 1 })),
-      boardState.teamAppearance
+      safeState.teamAppearance
     );
     drawBalls(
       ctx,
       frame.pelotas.map((b) => ({ ...b, alpha: 1 }))
     );
-    if (showStepBadge && boardState.frames.length > 1) {
-      drawStepBadge(ctx, frameIndex + 1, boardState.frames.length);
+    drawTextAnnotationsDirect(ctx, frame.textos);
+    if (showStepBadge && safeState.frames.length > 1) {
+      drawStepBadge(ctx, frameIndex + 1, safeState.frames.length);
     }
     return canvas.toDataURL('image/jpeg', 0.93);
   } finally {
@@ -944,7 +984,7 @@ export interface VideoExportCallbacks {
  */
 export async function exportBoardAnimationToVideo(
   boardState: BoardState,
-  speed: 0.5 | 1 | 1.5,
+  speed: PlaybackSpeed,
   callbacks: VideoExportCallbacks = {},
   abortSignal?: AbortSignal
 ): Promise<{ extension: 'mp4' | 'webm'; mimeType: string }> {
@@ -952,8 +992,10 @@ export async function exportBoardAnimationToVideo(
     throw new Error('Tu navegador no soporta la API MediaRecorder para exportar video.');
   }
 
-  // Deep snapshot so concurrent UI edits cannot mutate frames mid-recording
-  const snapshot: BoardState = JSON.parse(JSON.stringify(boardState)) as BoardState;
+  // Deep sanitized snapshot so concurrent UI edits or incomplete polygons cannot corrupt export
+  const snapshot: BoardState = sanitizeBoardState(
+    JSON.parse(JSON.stringify(boardState)) as BoardState
+  );
   const frames = snapshot.frames;
   if (frames.length === 0) {
     throw new Error('No hay fotogramas para exportar.');
@@ -1002,42 +1044,7 @@ export async function exportBoardAnimationToVideo(
       };
     });
 
-    const transitionMs = Math.round(600 / speed);
-    const holdMs = Math.round(550 / speed);
-    const initialHoldMs = Math.round(650 / speed);
-
-    type Segment = {
-      fromIdx: number;
-      toIdx: number;
-      durationMs: number;
-      isTransition: boolean;
-    };
-
-    const segments: Segment[] = [
-      {
-        fromIdx: 0,
-        toIdx: 0,
-        durationMs: frames.length === 1 ? 2000 : initialHoldMs,
-        isTransition: false,
-      },
-    ];
-
-    for (let i = 0; i < frames.length - 1; i++) {
-      segments.push({
-        fromIdx: i,
-        toIdx: i + 1,
-        durationMs: transitionMs,
-        isTransition: true,
-      });
-      segments.push({
-        fromIdx: i + 1,
-        toIdx: i + 1,
-        durationMs: i === frames.length - 2 ? Math.round(900 / speed) : holdMs,
-        isTransition: false,
-      });
-    }
-
-    const totalDurationMs = segments.reduce((acc, s) => acc + s.durationMs, 0);
+    const { segments, totalDurationMs } = buildPlaybackSegments(frames.length, speed);
 
     // Paint clean initial frame before starting recorder
     renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch);

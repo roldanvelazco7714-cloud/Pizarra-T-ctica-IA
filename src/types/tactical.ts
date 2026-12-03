@@ -1,8 +1,18 @@
 export type PitchMode = 'f11' | 'f9' | 'media' | 'liso';
 
-export type ToolMode = 'mover' | 'pase' | 'movimiento' | 'zona' | 'borrador';
+export type BoardWorkMode = 'static' | 'animation';
 
-export type ZoneShapeMode = 'rect' | 'polygon';
+export type ToolMode =
+  | 'mover'
+  | 'pase'
+  | 'movimiento'
+  | 'zona'
+  | 'rectangulo'
+  | 'elipse'
+  | 'texto'
+  | 'borrador';
+
+export type ZoneShapeMode = 'rect' | 'polygon' | 'ellipse';
 
 export type EquipmentType = 'pelota' | 'cono' | 'plato' | 'valla' | 'escalera' | 'arco';
 
@@ -25,12 +35,14 @@ export interface PitchPlayer {
   equipo: TeamId;
   x: number; // 0..100 normalized
   y: number; // 0..100 normalized
+  anchored?: boolean; // kinematic lock in keyframes
 }
 
 export interface PitchBall {
   id: string;
   x: number; // 0..100
   y: number; // 0..100
+  anchored?: boolean; // kinematic lock
 }
 
 export interface PitchEquipment {
@@ -40,6 +52,8 @@ export interface PitchEquipment {
   y: number; // 0..100
   color: string;
   rotation?: number; // degrees
+  scale?: number; // volumetric scale factor (default 1, range 0.5..2.2)
+  anchored?: boolean; // kinematic lock
 }
 
 export interface PitchArrow {
@@ -50,17 +64,32 @@ export interface PitchArrow {
   x2: number;
   y2: number;
   color: string;
+  linkedBallId?: string; // optional explicit link for Smart Passing
 }
 
 export interface PitchZone {
   id: string;
-  forma: 'rect' | 'polygon';
-  x: number; // for rect
-  y: number; // for rect
-  width: number; // for rect
-  height: number; // for rect
+  forma: 'rect' | 'polygon' | 'ellipse';
+  x: number; // bounding box minX (rect, polygon & ellipse)
+  y: number; // bounding box minY (rect, polygon & ellipse)
+  width: number; // bounding box width (rect, polygon & ellipse)
+  height: number; // bounding box height (rect, polygon & ellipse)
   points?: Array<{ x: number; y: number }>; // for polygon
+  color: string; // legacy base color fallback
+  fillColor?: string; // configurable fill color
+  strokeColor?: string; // configurable stroke color
+  fillOpacity?: number; // configurable fill opacity (0..1, default 0.24)
+}
+
+export interface PitchTextAnnotation {
+  id: string;
+  text: string;
+  x: number; // 0..100 normalized
+  y: number; // 0..100 normalized
   color: string;
+  backgroundColor?: string;
+  fontSize?: number; // viewBox px (10..28, default 14)
+  anchored?: boolean;
 }
 
 export interface AnimationFrame {
@@ -70,6 +99,7 @@ export interface AnimationFrame {
   pelotas: PitchBall[];
   flechas: PitchArrow[];
   zonas: PitchZone[];
+  textos?: PitchTextAnnotation[];
 }
 
 export interface TacticalSystem {
@@ -97,6 +127,7 @@ export interface TeamAppearance {
 
 export interface BoardState {
   pitchMode: PitchMode;
+  boardMode?: BoardWorkMode; // 'static' (free canvas) vs 'animation' (timeline keyframes)
   equipment: PitchEquipment[];
   frames: AnimationFrame[];
   activeFrameIndex: number;
@@ -121,6 +152,7 @@ export interface GeminiScenario {
     x: number;
     y: number;
     color?: string;
+    scale?: number;
   }>;
   fotogramas: Array<{
     paso: number;
@@ -141,6 +173,13 @@ export interface GeminiScenario {
       y2: number;
       color?: string;
     }>;
+    textos?: Array<{
+      text: string;
+      x: number;
+      y: number;
+      color?: string;
+      fontSize?: number;
+    }>;
   }>;
 }
 
@@ -159,4 +198,58 @@ export interface SavedExercise {
   metodologia?: GeminiMethodology;
   escenario?: GeminiScenario;
   boardSnapshot?: BoardState;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Telemetry & Tracking Data Contracts (Directives 9 & 10)                    */
+/* -------------------------------------------------------------------------- */
+
+export type TelemetrySourceKind = 'gps' | 'optical' | 'imu';
+
+export interface TelemetryEntitySample {
+  entityId: string;
+  kind: 'player' | 'ball';
+  equipo?: TeamId;
+  dorsal?: number;
+  nombre?: string;
+  /** Position in real pitch meters (0..pitchLengthM, 0..pitchWidthM) or normalized 0..100 */
+  x: number;
+  y: number;
+  z?: number; // elevation in meters (optional for 3D Digital Twin)
+  speedMps?: number;
+  unit?: 'meters' | 'normalized';
+}
+
+export interface TelemetryPacket {
+  timestampMs: number;
+  source: TelemetrySourceKind;
+  pitchLengthM?: number; // default 105m
+  pitchWidthM?: number; // default 68m
+  samples: TelemetryEntitySample[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Trainer Profiles & Modular Persistence Contracts (Directive 11)            */
+/* -------------------------------------------------------------------------- */
+
+export interface TrainerProfilePreferences {
+  defaultPitchMode: PitchMode;
+  defaultBoardMode: BoardWorkMode;
+  preferredFormation: string;
+  aiContextualMemory: string;
+  smartPassingEnabled: boolean;
+}
+
+export interface TrainerProfile {
+  id: string;
+  nombre: string;
+  rol: string;
+  club: string;
+  updatedAt: string;
+  preferences: TrainerProfilePreferences;
+  teamAppearance: TeamAppearance;
+  squad: SquadPlayer[];
+  customSystems: TacticalSystem[];
+  library: SavedExercise[];
+  boardState: BoardState;
 }

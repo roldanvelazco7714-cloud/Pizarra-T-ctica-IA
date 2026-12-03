@@ -20,6 +20,9 @@ import {
   Lightbulb,
   FileText,
   StopCircle,
+  Mic,
+  MicOff,
+  Wand2,
 } from 'lucide-react';
 import {
   GeminiExerciseResponse,
@@ -28,7 +31,22 @@ import {
   TeamAppearance,
 } from '../types/tactical';
 import { GEMINI_MODEL_ID, generateTacticalExercise } from '../services/geminiService';
+import {
+  ParsedVoiceTactics,
+  parseTacticalVoiceCommand,
+} from '../services/voiceTacticalParser';
 import { exportGeminiResponseToPdf } from '../utils/exportPdf';
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 interface AiAssistantPanelProps {
   isOpen: boolean;
@@ -36,9 +54,11 @@ interface AiAssistantPanelProps {
   apiKey: string;
   pitchMode: PitchMode;
   teamAppearance: TeamAppearance;
+  trainerContextMemory?: string;
   onOpenSettings: () => void;
   onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
   onLoadScenario: (scenario: GeminiScenario) => void;
+  onApplyVoiceTactics?: (parsed: ParsedVoiceTactics) => void;
   onSaveToLibrary: (response: GeminiExerciseResponse, scenario: GeminiScenario) => void;
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
 }
@@ -51,9 +71,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   apiKey,
   pitchMode,
   teamAppearance,
+  trainerContextMemory,
   onOpenSettings,
   onCaptureBoard,
   onLoadScenario,
+  onApplyVoiceTactics,
   onSaveToLibrary,
   onResultGenerated,
 }) => {
@@ -84,11 +106,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<GeminiExerciseResponse | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [isListening, setIsListening] = useState(false);
+  const [parsedVoice, setParsedVoice] = useState<ParsedVoiceTactics | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
   const showTimedToast = (msg: string) => {
     if (toastTimerRef.current) {
@@ -112,6 +137,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   useEffect(() => {
     return () => {
+      recognitionRef.current?.stop();
       requestAbortRef.current?.abort();
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
@@ -121,6 +147,77 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       }
     };
   }, []);
+
+  const syncParsedTokensToForm = (parsed: ParsedVoiceTactics) => {
+    setParsedVoice(parsed);
+    if (!parsed.hasRecognizedTokens) return;
+    setModalidad(parsed.modalidadLabel);
+    setCantidadJugadores(parsed.cantidadJugadoresLabel);
+    setObjetivosFromVoice(parsed);
+    if (parsed.materialesLabels.length > 0) {
+      setSelectedMaterials(parsed.materialesLabels);
+    }
+  };
+
+  const setObjetivosFromVoice = (parsed: ParsedVoiceTactics) => {
+    setObjetivoTactico(parsed.objetivoTactico);
+    if (parsed.espacioLabel) {
+      setEspacio(parsed.espacioLabel);
+    }
+  };
+
+  const handleToggleVoice = () => {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setError('Tu navegador no soporta captura de voz Web Speech API. Puedes escribir el comando y usar el parser.');
+      return;
+    }
+
+    setError(null);
+    const recognition = new SpeechRec();
+    recognition.lang = 'es-ES';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    recognition.onresult = (event) => {
+      let combined = '';
+      for (let i = 0; i < event.results.length; i++) {
+        combined += event.results[i][0].transcript + ' ';
+      }
+      const trimmed = combined.trim();
+      setPrompt(trimmed);
+      syncParsedTokensToForm(parseTacticalVoiceCommand(trimmed));
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+    };
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+    setIsListening(true);
+  };
+
+  const handleApplyVoiceDirectly = () => {
+    const tokens = parsedVoice || parseTacticalVoiceCommand(prompt);
+    if (!tokens.rawTranscript) return;
+    syncParsedTokensToForm(tokens);
+    onApplyVoiceTactics?.(tokens);
+    showTimedToast('Parámetros de voz aplicados directamente a la pizarra');
+  };
 
   if (!isOpen) return null;
 
@@ -227,14 +324,19 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         boardCapture = { base64: cap.base64, mimeType: cap.mimeType };
       }
 
+      const contextPrefix = trainerContextMemory?.trim()
+        ? `Contexto del Entrenador: ${trainerContextMemory.trim()}\n`
+        : '';
+
       const data = await generateTacticalExercise(
         apiKey,
         {
           prompt:
-            prompt.trim() ||
-            (analyzeBoard
-              ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-              : `Diseña un ejercicio de ${objetivoTactico} para ${modalidad}.`),
+            contextPrefix +
+            (prompt.trim() ||
+              (analyzeBoard
+                ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
+                : `Diseña un ejercicio de ${objetivoTactico} para ${modalidad}.`)),
           modalidad,
           cantidadJugadores,
           espacio,
@@ -342,6 +444,62 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             </div>
           </div>
         )}
+
+        {/* Intelligent Voice Command Module (Directive 7) */}
+        <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-200 flex items-center gap-1.5">
+              <Mic className={`w-3.5 h-3.5 ${isListening ? 'text-rose-400 animate-pulse' : 'text-emerald-400'}`} />
+              Entrada de Voz Inteligente
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleVoice}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 transition-all ${
+                  isListening
+                    ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
+              >
+                {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                <span>{isListening ? 'Detener' : 'Dictar'}</span>
+              </button>
+              {onApplyVoiceTactics && (parsedVoice?.hasRecognizedTokens || prompt.trim().length > 4) && (
+                <button
+                  type="button"
+                  onClick={handleApplyVoiceDirectly}
+                  title="Mapear tokens detectados directamente a la pizarra sin intervención manual"
+                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Wand2 className="w-3 h-3" />
+                  <span>Aplicar</span>
+                </button>
+              )}
+            </div>
+          </div>
+          {parsedVoice && parsedVoice.hasRecognizedTokens && (
+            <div className="flex flex-wrap gap-1 pt-0.5">
+              <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/50 text-[10px] text-emerald-300 font-semibold">
+                {parsedVoice.modalidadLabel}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-sky-950/70 border border-sky-700/50 text-[10px] text-sky-300 font-semibold">
+                {parsedVoice.cantidadJugadoresLabel}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300">
+                {parsedVoice.espacioLabel}
+              </span>
+              {parsedVoice.reglasDeProvocacion.map((r, i) => (
+                <span
+                  key={i}
+                  className="px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/50 text-[10px] text-amber-300"
+                >
+                  {r}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
 
         {/* Quick Structured Selectors */}
         <div className="bg-slate-950/60 border border-slate-800 rounded-xl overflow-hidden">

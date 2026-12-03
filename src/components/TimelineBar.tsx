@@ -7,6 +7,7 @@ import {
   Plus,
   Trash2,
   Gauge,
+  Zap,
 } from 'lucide-react';
 import { AnimationFrame } from '../types/tactical';
 
@@ -15,6 +16,8 @@ interface TimelineBarProps {
   activeFrameIndex: number;
   isPlaying: boolean;
   speed: 0.5 | 1 | 1.5;
+  smartPassingEnabled?: boolean;
+  onToggleSmartPassing?: () => void;
   onTogglePlay: () => void;
   onPrevFrame: () => void;
   onNextFrame: () => void;
@@ -29,6 +32,8 @@ const TimelineBarInner: React.FC<TimelineBarProps> = ({
   activeFrameIndex,
   isPlaying,
   speed,
+  smartPassingEnabled = true,
+  onToggleSmartPassing,
   onTogglePlay,
   onPrevFrame,
   onNextFrame,
@@ -100,8 +105,24 @@ const TimelineBarInner: React.FC<TimelineBarProps> = ({
         })}
       </div>
 
-      {/* Record / Delete / Speed */}
+      {/* Record / Delete / Smart Passing / Speed */}
       <div className="flex items-center gap-1.5">
+        {onToggleSmartPassing && (
+          <button
+            type="button"
+            onClick={onToggleSmartPassing}
+            title="Smart Passing: vectoriza automáticamente el trayecto del balón según las flechas de pase"
+            className={`min-h-[38px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 transition-colors ${
+              smartPassingEnabled
+                ? 'bg-emerald-600/20 border-emerald-500/60 text-emerald-300'
+                : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Smart Pass</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onRecordFrame}

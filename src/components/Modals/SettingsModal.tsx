@@ -11,7 +11,11 @@ import {
   WifiOff,
   RotateCcw,
   Cpu,
+  UserCheck,
+  Plus,
+  Trash2,
 } from 'lucide-react';
+import { TrainerProfile } from '../../types/tactical';
 import { GEMINI_MODEL_ID, validateGeminiApiKey } from '../../services/geminiService';
 
 interface SettingsModalProps {
@@ -20,6 +24,12 @@ interface SettingsModalProps {
   apiKey: string;
   onSaveApiKey: (key: string) => void;
   onResetBoardToDefault: () => void;
+  onTotalDeterministicReset: () => void;
+  profiles: TrainerProfile[];
+  activeProfile: TrainerProfile;
+  onSwitchProfile: (profileId: string) => void;
+  onCreateProfile: (nombre: string, rol: string, club: string) => void;
+  onUpdateProfileContext: (aiContextualMemory: string) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -28,6 +38,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   apiKey,
   onSaveApiKey,
   onResetBoardToDefault,
+  onTotalDeterministicReset,
+  profiles,
+  activeProfile,
+  onSwitchProfile,
+  onCreateProfile,
+  onUpdateProfileContext,
 }) => {
   const [draftKey, setDraftKey] = useState(apiKey);
   const [showKey, setShowKey] = useState(false);
@@ -36,6 +52,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ok: boolean;
     message: string;
   } | null>(null);
+
+  const [newName, setNewName] = useState('');
+  const [newClub, setNewClub] = useState('');
+  const [contextNotes, setContextNotes] = useState(
+    activeProfile.preferences.aiContextualMemory || ''
+  );
 
   if (!isOpen) return null;
 
@@ -56,13 +78,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setValidating(false);
   };
 
+  const handleCreateProfile = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    onCreateProfile(newName.trim(), 'Entrenador', newClub.trim() || 'Club');
+    setNewName('');
+    setNewClub('');
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md flex flex-col shadow-2xl overflow-hidden">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-lg max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
           <div className="flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-emerald-400" />
-            <h2 className="text-base font-bold text-white">Ajustes y API Key</h2>
+            <h2 className="text-base font-bold text-white">Ajustes, Perfil y API Key</h2>
           </div>
           <button
             type="button"
@@ -73,8 +103,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
-          <div className="space-y-2">
+        <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
+          {/* Trainer Profile Management (Directive 11) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+              <UserCheck className="w-4 h-4" />
+              <span>Perfil de Entrenador y Memoria Contextual</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {profiles.map((prof) => {
+                const isActive = prof.id === activeProfile.id;
+                return (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    onClick={() => {
+                      onSwitchProfile(prof.id);
+                      setContextNotes(prof.preferences.aiContextualMemory || '');
+                    }}
+                    className={`p-2 rounded-xl border text-left transition-all ${
+                      isActive
+                        ? 'bg-emerald-950/60 border-emerald-500 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="text-xs font-bold truncate">{prof.nombre}</div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {prof.rol} • {prof.club}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <form onSubmit={handleCreateProfile} className="flex gap-1.5">
+              <input
+                type="text"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Nuevo entrenador..."
+                className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+              />
+              <input
+                type="text"
+                value={newClub}
+                onChange={(e) => setNewClub(e.target.value)}
+                placeholder="Categoría / Club"
+                className="w-28 bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Crear
+              </button>
+            </form>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Preferencias metodológicas / Memoria del Asistente IA
+              </label>
+              <textarea
+                rows={2}
+                value={contextNotes}
+                onChange={(e) => setContextNotes(e.target.value)}
+                onBlur={() => onUpdateProfileContext(contextNotes)}
+                placeholder="Ej: Modelo de juego posicional 1-4-3-3, presión tras pérdida en bloque alto, categorías Sub-19..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white resize-none"
+              />
+            </div>
+          </div>
+
+          {/* Gemini API Key */}
+          <div className="pt-3 border-t border-slate-800 space-y-2">
             <label className="block text-xs font-bold text-slate-200">
               Google Gemini API Key
             </label>
@@ -148,6 +250,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
           </div>
 
+          {/* Offline & Deterministic Reset Controls */}
           <div className="pt-3 border-t border-slate-800 space-y-2">
             <div className="flex items-center gap-2 text-xs text-slate-300">
               <WifiOff className="w-4 h-4 text-sky-400 shrink-0" />
@@ -156,17 +259,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                onResetBoardToDefault();
-                onClose();
-              }}
-              className="w-full py-2 px-3 rounded-xl bg-slate-800 hover:bg-red-950/60 border border-slate-700 hover:border-red-700/70 text-xs font-semibold text-slate-300 hover:text-red-200 flex items-center justify-center gap-1.5"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reiniciar Pizarra al Parado Inicial
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onResetBoardToDefault();
+                  onClose();
+                }}
+                className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center justify-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Parado Inicial 1-4-3-3
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onTotalDeterministicReset();
+                  onClose();
+                }}
+                className="py-2 px-3 rounded-xl bg-red-950/60 hover:bg-red-900/80 border border-red-700/70 text-xs font-bold text-red-200 flex items-center justify-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Reset Total (Vaciar)
+              </button>
+            </div>
           </div>
         </div>
       </div>

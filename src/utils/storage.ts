@@ -3,6 +3,7 @@ import {
   INITIAL_BOARD_STATE,
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
+import { sanitizeBoardState } from '../engine/polygonValidation';
 import {
   BoardState,
   SavedExercise,
@@ -92,7 +93,12 @@ export function loadExerciseLibrary(): SavedExercise[] {
     const raw = localStorage.getItem(STORAGE_KEYS.LIBRARY);
     if (!raw) return STARTER_LIBRARY_EXERCISES;
     const parsed = safeJsonParse<SavedExercise[]>(raw, STARTER_LIBRARY_EXERCISES);
-    return Array.isArray(parsed) ? parsed : STARTER_LIBRARY_EXERCISES;
+    if (!Array.isArray(parsed)) return STARTER_LIBRARY_EXERCISES;
+    return parsed.map((ex) =>
+      ex.boardSnapshot
+        ? { ...ex, boardSnapshot: sanitizeBoardState(ex.boardSnapshot) }
+        : ex
+    );
   } catch {
     return STARTER_LIBRARY_EXERCISES;
   }
@@ -100,7 +106,12 @@ export function loadExerciseLibrary(): SavedExercise[] {
 
 export function saveExerciseLibrary(exercises: SavedExercise[]): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(exercises));
+    const sanitized = exercises.map((ex) =>
+      ex.boardSnapshot
+        ? { ...ex, boardSnapshot: sanitizeBoardState(ex.boardSnapshot) }
+        : ex
+    );
+    localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(sanitized));
   } catch {
     // Ignore quota errors
   }
@@ -118,24 +129,27 @@ export function loadBoardState(): BoardState {
       parsed.frames.length > 0 &&
       parsed.teamAppearance
     ) {
-      return {
+      return sanitizeBoardState({
         ...INITIAL_BOARD_STATE,
         ...parsed,
         activeFrameIndex: Math.min(
           Math.max(0, parsed.activeFrameIndex || 0),
           parsed.frames.length - 1
         ),
-      };
+      });
     }
-    return INITIAL_BOARD_STATE;
+    return sanitizeBoardState(INITIAL_BOARD_STATE);
   } catch {
-    return INITIAL_BOARD_STATE;
+    return sanitizeBoardState(INITIAL_BOARD_STATE);
   }
 }
 
 export function saveBoardState(state: BoardState): void {
   try {
-    localStorage.setItem(STORAGE_KEYS.BOARD_STATE, JSON.stringify(state));
+    localStorage.setItem(
+      STORAGE_KEYS.BOARD_STATE,
+      JSON.stringify(sanitizeBoardState(state))
+    );
   } catch {
     // Ignore quota errors
   }

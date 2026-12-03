@@ -12,6 +12,7 @@ import {
   TeamAppearance,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from './coordinates';
+import { sanitizeBoardState } from '../engine/polygonValidation';
 import { renderBoardSnapshotToDataUrl } from './exportVideo';
 
 export interface PdfVariantItem {
@@ -99,13 +100,13 @@ export function scenarioToBoardState(
       y: clampNormY(j.y),
     })),
     pelotas:
-      fg.pelotas && fg.pelotas.length > 0
+      Array.isArray(fg.pelotas) && fg.pelotas.length > 0
         ? fg.pelotas.map((b, bIdx) => ({
             id: `pdf-ball-${bIdx}`,
             x: clampNormX(b.x),
             y: clampNormY(b.y),
           }))
-        : [{ id: 'pdf-ball-0', x: 50, y: 50 }],
+        : [],
     flechas: (fg.flechas || []).map((a, aIdx) => ({
       id: `pdf-arr-${fIdx}-${aIdx}`,
       tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
@@ -116,6 +117,16 @@ export function scenarioToBoardState(
       color: a.color || (a.tipo === 'movimiento' ? '#facc15' : '#ffffff'),
     })),
     zonas: [],
+    textos: (fg.textos || [])
+      .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+      .map((t, tIdx) => ({
+        id: `pdf-txt-${fIdx}-${tIdx}`,
+        text: t.text.trim().slice(0, 80),
+        x: clampNormX(t.x),
+        y: clampNormY(t.y),
+        color: t.color || '#ffffff',
+        fontSize: t.fontSize || 14,
+      })),
   }));
 
   return {
@@ -134,6 +145,7 @@ export function scenarioToBoardState(
               pelotas: [],
               flechas: [],
               zonas: [],
+              textos: [],
             },
           ],
   };
@@ -638,10 +650,10 @@ export function exportSavedExerciseToPdf(
   if (exercise.boardSnapshot) {
     variantes.push({
       nombre: 'Diagrama Táctico',
-      boardState: {
+      boardState: sanitizeBoardState({
         ...exercise.boardSnapshot,
         teamAppearance: exercise.boardSnapshot.teamAppearance || teamAppearance,
-      },
+      }),
     });
   } else if (exercise.escenario) {
     variantes.push({

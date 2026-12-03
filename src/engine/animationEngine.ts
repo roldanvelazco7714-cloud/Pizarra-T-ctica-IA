@@ -1,0 +1,696 @@
+import {
+  AnimationFrame,
+  BoardState,
+  BoardWorkMode,
+  PitchArrow,
+  PitchBall,
+  PitchEquipment,
+  PitchMode,
+  PitchPlayer,
+  PitchTextAnnotation,
+  PitchZone,
+  SquadPlayer,
+  TeamAppearance,
+  TeamId,
+} from '../types/tactical';
+import { clampNormX, clampNormY } from '../utils/coordinates';
+import {
+  clampEquipmentScale,
+  sanitizeBoardState,
+  sanitizeTextAnnotation,
+  sanitizeTextAnnotations,
+  sanitizeZone,
+  sanitizeZones,
+} from './polygonValidation';
+import {
+  applySmartPassDestinationsToBalls,
+  evaluateSmartPassAt,
+  resolveSmartPassTrajectories,
+} from './smartPassing';
+
+export type PlaybackSpeed = 0.5 | 1 | 1.5;
+
+export interface InterpolatedPlayer extends PitchPlayer {
+  alpha: number;
+}
+
+export interface InterpolatedBall extends PitchBall {
+  alpha: number;
+}
+
+export interface InterpolatedEquipment extends PitchEquipment {
+  alpha: number;
+}
+
+export interface PlaybackSegment {
+  fromIdx: number;
+  toIdx: number;
+  durationMs: number;
+  isTransition: boolean;
+}
+
+export interface ResolvedPlaybackSample {
+  fromFrame: AnimationFrame;
+  toFrame: AnimationFrame;
+  tRaw: number;
+  tEased: number;
+  displayIdx: number;
+  players: InterpolatedPlayer[];
+  balls: InterpolatedBall[];
+}
+
+/**
+ * Deterministic easing curve shared by both live playback and Canvas 2D video export.
+ */
+export function easeOutQuintic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - clamped, 3.2);
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function getTransitionDurationMs(speed: PlaybackSpeed): number {
+  return Math.round(600 / speed);
+}
+
+export function getStepIntervalMs(speed: PlaybackSpeed): number {
+  return Math.round(1150 / speed);
+}
+
+/**
+ * Deterministic ID-keyed player interpolation with Selective Anchoring (Directive 4):
+ * - Players with `anchored === true` in `fromFrame` or `toFrame` maintain rigid spatial
+ *   coordinates (`pFrom.x, pFrom.y`) during transitions.
+ * - Unanchored players interpolate smoothly only when coordinates change.
+ */
+export function interpolatePlayers(
+  fromList: ReadonlyArray<PitchPlayer>,
+  toList: ReadonlyArray<PitchPlayer>,
+  t: number
+): InterpolatedPlayer[] {
+  const fromMap = new Map(fromList.map((p) => [p.id, p]));
+  const toMap = new Map(toList.map((p) => [p.id, p]));
+  const result: InterpolatedPlayer[] = [];
+
+  for (const [id, pFrom] of fromMap.entries()) {
+    const pTo = toMap.get(id);
+    if (pTo) {
+      const isAnchored = Boolean(pFrom.anchored || pTo.anchored);
+      const unchanged = isAnchored || (pFrom.x === pTo.x && pFrom.y === pTo.y);
+      result.push({
+        ...pTo,
+        x: unchanged ? pFrom.x : lerp(pFrom.x, pTo.x, t),
+        y: unchanged ? pFrom.y : lerp(pFrom.y, pTo.y, t),
+        alpha: 1,
+      });
+    } else {
+      result.push({ ...pFrom, alpha: 1 - t });
+    }
+  }
+
+  for (const [id, pTo] of toMap.entries()) {
+    if (!fromMap.has(id)) {
+      result.push({ ...pTo, alpha: t });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Deterministic ID-keyed ball interpolation with Smart Passing & Selective Anchoring:
+ * - Matches balls exclusively by `ball.id` (never by array index).
+ * - Respects `anchored === true` (ball stays rigidly locked).
+ * - If a ball did not move manually between frames AND `smartPassArrows` contains a
+ *   geometrically linked `'pase'` arrow in `fromFrame`, automatically interpolates the ball
+ *   strictly along that pass vector (Directive 5: Smart Passing).
+ * - Otherwise, stationary balls remain strictly anchored with zero drift.
+ */
+export function interpolateBalls(
+  fromList: ReadonlyArray<PitchBall>,
+  toList: ReadonlyArray<PitchBall>,
+  t: number,
+  fromArrows?: ReadonlyArray<PitchArrow>,
+  smartPassingEnabled = true
+): InterpolatedBall[] {
+  const fromMap = new Map(fromList.map((b) => [b.id, b]));
+  const toMap = new Map(toList.map((b) => [b.id, b]));
+  const smartPassMap =
+    smartPassingEnabled && fromArrows && fromArrows.length > 0
+      ? resolveSmartPassTrajectories({ pelotas: [...fromList], flechas: [...fromArrows] })
+      : null;
+
+  const result: InterpolatedBall[] = [];
+
+  for (const [id, bFrom] of fromMap.entries()) {
+    const bTo = toMap.get(id);
+    if (bTo) {
+      const isAnchored = Boolean(bFrom.anchored || bTo.anchored);
+      if (isAnchored) {
+        result.push({ ...bTo, x: bFrom.x, y: bFrom.y, alpha: 1 });
+        continue;
+      }
+
+      const manuallyMoved = bFrom.x !== bTo.x || bFrom.y !== bTo.y;
+      if (manuallyMoved) {
+        result.push({
+          ...bTo,
+          x: lerp(bFrom.x, bTo.x, t),
+          y: lerp(bFrom.y, bTo.y, t),
+          alpha: 1,
+        });
+      } else {
+        const smartTraj = smartPassMap?.get(id);
+        if (smartTraj) {
+          const pos = evaluateSmartPassAt(smartTraj, t);
+          result.push({ ...bTo, x: pos.x, y: pos.y, alpha: 1 });
+        } else {
+          result.push({ ...bTo, x: bFrom.x, y: bFrom.y, alpha: 1 });
+        }
+      }
+    } else {
+      result.push({ ...bFrom, alpha: 1 - t });
+    }
+  }
+
+  for (const [id, bTo] of toMap.entries()) {
+    if (!fromMap.has(id)) {
+      result.push({ ...bTo, alpha: t });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Deterministic equipment interpolation respecting `anchored` lock and dynamic `scale` / `rotation`.
+ */
+export function interpolateEquipment(
+  fromList: ReadonlyArray<PitchEquipment>,
+  toList: ReadonlyArray<PitchEquipment>,
+  t: number
+): InterpolatedEquipment[] {
+  const fromMap = new Map(fromList.map((e) => [e.id, e]));
+  const toMap = new Map(toList.map((e) => [e.id, e]));
+  const result: InterpolatedEquipment[] = [];
+
+  for (const [id, eFrom] of fromMap.entries()) {
+    const eTo = toMap.get(id);
+    if (eTo) {
+      const isAnchored = Boolean(eFrom.anchored || eTo.anchored);
+      const sFrom = clampEquipmentScale(eFrom.scale);
+      const sTo = clampEquipmentScale(eTo.scale);
+      const rFrom = eFrom.rotation || 0;
+      const rTo = eTo.rotation || 0;
+      result.push({
+        ...eTo,
+        x: isAnchored || eFrom.x === eTo.x ? eFrom.x : lerp(eFrom.x, eTo.x, t),
+        y: isAnchored || eFrom.y === eTo.y ? eFrom.y : lerp(eFrom.y, eTo.y, t),
+        rotation: isAnchored || rFrom === rTo ? rFrom : lerp(rFrom, rTo, t),
+        scale: isAnchored || sFrom === sTo ? sFrom : lerp(sFrom, sTo, t),
+        alpha: 1,
+      });
+    } else {
+      result.push({ ...eFrom, alpha: 1 - t });
+    }
+  }
+
+  for (const [id, eTo] of toMap.entries()) {
+    if (!fromMap.has(id)) {
+      result.push({ ...eTo, alpha: t });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Resolves a single deterministic interpolated sample between two keyframes.
+ * Keeps player kinematics and ball kinematics strictly isolated while supporting
+ * selective anchoring and Smart Passing trajectories.
+ */
+export function resolveInterpolatedSample(
+  fromFrame: AnimationFrame,
+  toFrame: AnimationFrame,
+  tRaw: number,
+  displayIdx: number,
+  smartPassingEnabled = true
+): ResolvedPlaybackSample {
+  const clampedT = Math.max(0, Math.min(1, tRaw));
+  const tEased = easeOutQuintic(clampedT);
+  const sameFrame = fromFrame.id === toFrame.id || clampedT <= 0;
+
+  return {
+    fromFrame,
+    toFrame,
+    tRaw: clampedT,
+    tEased,
+    displayIdx,
+    players: sameFrame
+      ? fromFrame.jugadores.map((p) => ({ ...p, alpha: 1 }))
+      : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, tEased),
+    balls: sameFrame
+      ? fromFrame.pelotas.map((b) => ({ ...b, alpha: 1 }))
+      : interpolateBalls(
+          fromFrame.pelotas,
+          toFrame.pelotas,
+          tEased,
+          fromFrame.flechas,
+          smartPassingEnabled
+        ),
+  };
+}
+
+/**
+ * Builds the deterministic timeline segment schedule for video export or sequential playback.
+ */
+export function buildPlaybackSegments(
+  frameCount: number,
+  speed: PlaybackSpeed
+): { segments: PlaybackSegment[]; totalDurationMs: number } {
+  const transitionMs = getTransitionDurationMs(speed);
+  const holdMs = Math.round(550 / speed);
+  const initialHoldMs = Math.round(650 / speed);
+
+  const segments: PlaybackSegment[] = [
+    {
+      fromIdx: 0,
+      toIdx: 0,
+      durationMs: frameCount <= 1 ? 2000 : initialHoldMs,
+      isTransition: false,
+    },
+  ];
+
+  for (let i = 0; i < frameCount - 1; i++) {
+    segments.push({
+      fromIdx: i,
+      toIdx: i + 1,
+      durationMs: transitionMs,
+      isTransition: true,
+    });
+    segments.push({
+      fromIdx: i + 1,
+      toIdx: i + 1,
+      durationMs: i === frameCount - 2 ? Math.round(900 / speed) : holdMs,
+      isTransition: false,
+    });
+  }
+
+  const totalDurationMs = segments.reduce((acc, s) => acc + s.durationMs, 0);
+  return { segments, totalDurationMs };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Pure, Decoupled Domain State Transitions (Zero Coupling Between Entities)  */
+/* -------------------------------------------------------------------------- */
+
+function updateFrameAt(
+  state: BoardState,
+  frameIndex: number,
+  updater: (frame: AnimationFrame) => AnimationFrame
+): BoardState {
+  if (frameIndex < 0 || frameIndex >= state.frames.length) return state;
+  const nextFrames = state.frames.map((f, idx) =>
+    idx === frameIndex ? updater(f) : f
+  );
+  return { ...state, frames: nextFrames };
+}
+
+/**
+ * Moves a single non-anchored player in the active frame without touching `pelotas` or `equipment`.
+ */
+export function movePlayerInState(
+  state: BoardState,
+  playerId: string,
+  x: number,
+  y: number
+): BoardState {
+  const safeX = clampNormX(x);
+  const safeY = clampNormY(y);
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    jugadores: frame.jugadores.map((p) =>
+      p.id === playerId && !p.anchored ? { ...p, x: safeX, y: safeY } : p
+    ),
+  }));
+}
+
+/**
+ * Moves a single non-anchored ball in the active frame without touching `jugadores` or `equipment`.
+ */
+export function moveBallInState(
+  state: BoardState,
+  ballId: string,
+  x: number,
+  y: number
+): BoardState {
+  const safeX = clampNormX(x);
+  const safeY = clampNormY(y);
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    pelotas: frame.pelotas.map((b) =>
+      b.id === ballId && !b.anchored ? { ...b, x: safeX, y: safeY } : b
+    ),
+  }));
+}
+
+/**
+ * Moves a single non-anchored equipment object globally without touching `pelotas` or `jugadores`.
+ */
+export function moveEquipmentInState(
+  state: BoardState,
+  equipmentId: string,
+  x: number,
+  y: number
+): BoardState {
+  const safeX = clampNormX(x);
+  const safeY = clampNormY(y);
+  return {
+    ...state,
+    equipment: state.equipment.map((eq) =>
+      eq.id === equipmentId && !eq.anchored ? { ...eq, x: safeX, y: safeY } : eq
+    ),
+  };
+}
+
+/**
+ * Toggles kinematic anchor lock on a player in the active frame.
+ */
+export function togglePlayerAnchorInState(state: BoardState, playerId: string): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    jugadores: frame.jugadores.map((p) =>
+      p.id === playerId ? { ...p, anchored: !p.anchored } : p
+    ),
+  }));
+}
+
+/**
+ * Toggles kinematic anchor lock on a ball in the active frame.
+ */
+export function toggleBallAnchorInState(state: BoardState, ballId: string): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    pelotas: frame.pelotas.map((b) =>
+      b.id === ballId ? { ...b, anchored: !b.anchored } : b
+    ),
+  }));
+}
+
+/**
+ * Toggles kinematic anchor lock on an equipment item.
+ */
+export function toggleEquipmentAnchorInState(
+  state: BoardState,
+  equipmentId: string
+): BoardState {
+  return {
+    ...state,
+    equipment: state.equipment.map((eq) =>
+      eq.id === equipmentId ? { ...eq, anchored: !eq.anchored } : eq
+    ),
+  };
+}
+
+/**
+ * Scales an equipment object volumetrically (clamped 0.5..2.2) without altering ball positions.
+ */
+export function scaleEquipmentInState(
+  state: BoardState,
+  equipmentId: string,
+  nextScale: number
+): BoardState {
+  const safeScale = clampEquipmentScale(nextScale);
+  return {
+    ...state,
+    equipment: state.equipment.map((eq) =>
+      eq.id === equipmentId ? { ...eq, scale: safeScale } : eq
+    ),
+  };
+}
+
+/**
+ * Anchors/places a squad player on the pitch in the active frame without altering ball positions.
+ */
+export function placeSquadPlayerInState(
+  state: BoardState,
+  player: SquadPlayer,
+  x: number,
+  y: number
+): { nextState: BoardState; rejectedReason?: string } {
+  const frame = state.frames[state.activeFrameIndex];
+  if (!frame) return { nextState: state };
+
+  const exists = frame.jugadores.some((p) => p.id === player.id);
+  if (!exists && player.equipo === 'A') {
+    const teamACount = frame.jugadores.filter((p) => p.equipo === 'A').length;
+    if (teamACount >= 11) {
+      return {
+        nextState: state,
+        rejectedReason: 'Máximo 11 jugadores de Equipo A en cancha.',
+      };
+    }
+  }
+
+  const safeX = clampNormX(x);
+  const safeY = clampNormY(y);
+  const updatedPlayers: PitchPlayer[] = exists
+    ? frame.jugadores.map((p) =>
+        p.id === player.id && !p.anchored ? { ...p, x: safeX, y: safeY } : p
+      )
+    : [
+        ...frame.jugadores,
+        {
+          id: player.id,
+          dorsal: player.dorsal,
+          nombre: player.nombre,
+          posicion: player.posicion,
+          equipo: player.equipo,
+          x: safeX,
+          y: safeY,
+        },
+      ];
+
+  return {
+    nextState: updateFrameAt(state, state.activeFrameIndex, (f) => ({
+      ...f,
+      jugadores: updatedPlayers,
+    })),
+  };
+}
+
+/**
+ * Adds a validated zone (rect, polygon, or ellipse) to the active frame.
+ * Rejects incomplete or zero-bounds zones.
+ */
+export function addValidatedZoneToState(
+  state: BoardState,
+  zoneDraft: Omit<PitchZone, 'id'>
+): BoardState {
+  const id = `zn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const validated = sanitizeZone({ ...zoneDraft, id });
+  if (!validated) return state;
+
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    zonas: [...sanitizeZones(frame.zonas), validated],
+  }));
+}
+
+/**
+ * Adds a validated free-text annotation to the active frame (Directive 12).
+ */
+export function addTextAnnotationToState(
+  state: BoardState,
+  draft: Omit<PitchTextAnnotation, 'id'>
+): BoardState {
+  const id = `txt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+  const validated = sanitizeTextAnnotation({ ...draft, id });
+  if (!validated) return state;
+
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    textos: [...sanitizeTextAnnotations(frame.textos), validated],
+  }));
+}
+
+export function moveTextAnnotationInState(
+  state: BoardState,
+  textId: string,
+  x: number,
+  y: number
+): BoardState {
+  const safeX = clampNormX(x);
+  const safeY = clampNormY(y);
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    textos: sanitizeTextAnnotations(frame.textos).map((t) =>
+      t.id === textId && !t.anchored ? { ...t, x: safeX, y: safeY } : t
+    ),
+  }));
+}
+
+export function deleteTextAnnotationInState(state: BoardState, textId: string): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    textos: sanitizeTextAnnotations(frame.textos).filter((t) => t.id !== textId),
+  }));
+}
+
+export function toggleTextAnchorInState(state: BoardState, textId: string): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    textos: sanitizeTextAnnotations(frame.textos).map((t) =>
+      t.id === textId ? { ...t, anchored: !t.anchored } : t
+    ),
+  }));
+}
+
+/**
+ * Clones the active keyframe deterministically, preserving exact ball IDs, applying
+ * Smart Passing destinations when enabled, and sanitizing all zones before persistence.
+ */
+export function cloneActiveFrameInState(
+  state: BoardState,
+  smartPassingEnabled = true
+): BoardState {
+  const active = state.frames[state.activeFrameIndex];
+  if (!active) return state;
+
+  const nextBalls = smartPassingEnabled
+    ? applySmartPassDestinationsToBalls(active)
+    : active.pelotas.map((b) => ({ ...b }));
+
+  const cloned: AnimationFrame = {
+    id: `frame-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    paso: state.frames.length + 1,
+    jugadores: active.jugadores.map((p) => ({ ...p })),
+    pelotas: nextBalls,
+    flechas: active.flechas.map((a) => ({ ...a })),
+    zonas: sanitizeZones(active.zonas).map((z) => ({
+      ...z,
+      points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
+    })),
+    textos: sanitizeTextAnnotations(active.textos).map((t) => ({ ...t })),
+  };
+
+  const nextFrames = [...state.frames, cloned];
+  return {
+    ...state,
+    boardMode: 'animation',
+    frames: nextFrames,
+    activeFrameIndex: nextFrames.length - 1,
+  };
+}
+
+/**
+ * Strict separation of Static Board Mode vs Animation Timeline Mode (Directive 6):
+ * - Switching to `'static'` preserves the active canvas layout without temporal progression.
+ * - Switching explicitly from `'static'` to `'animation'` consolidates the current static
+ *   disposition as Keyframe 1 (index 0) before allowing sequence editing.
+ */
+export function setBoardWorkModeInState(
+  state: BoardState,
+  targetMode: BoardWorkMode
+): BoardState {
+  const clean = sanitizeBoardState(state);
+  const currentMode: BoardWorkMode = clean.boardMode === 'static' ? 'static' : 'animation';
+  if (currentMode === targetMode) return clean;
+
+  if (targetMode === 'static') {
+    return {
+      ...clean,
+      boardMode: 'static',
+    };
+  }
+
+  // Consolidate static disposition strictly as Keyframe 1 (Marco Inicial)
+  const active = clean.frames[clean.activeFrameIndex] || clean.frames[0];
+  const consolidatedFrame: AnimationFrame = active
+    ? {
+        id: `frame-init-${Date.now()}`,
+        paso: 1,
+        jugadores: active.jugadores.map((p) => ({ ...p })),
+        pelotas: active.pelotas.map((b) => ({ ...b })),
+        flechas: active.flechas.map((a) => ({ ...a })),
+        zonas: sanitizeZones(active.zonas).map((z) => ({
+          ...z,
+          points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
+        })),
+        textos: sanitizeTextAnnotations(active.textos).map((t) => ({ ...t })),
+      }
+    : {
+        id: `frame-init-${Date.now()}`,
+        paso: 1,
+        jugadores: [],
+        pelotas: [],
+        flechas: [],
+        zonas: [],
+        textos: [],
+      };
+
+  return {
+    ...clean,
+    boardMode: 'animation',
+    frames: [consolidatedFrame],
+    activeFrameIndex: 0,
+  };
+}
+
+export function applyTeamFormationInState(
+  state: BoardState,
+  team: TeamId,
+  placedPlayers: PitchPlayer[]
+): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    jugadores: [...frame.jugadores.filter((p) => p.equipo !== team), ...placedPlayers],
+  }));
+}
+
+export function rotateEquipmentInState(
+  state: BoardState,
+  equipmentId: string,
+  deltaDegrees = 45
+): BoardState {
+  return {
+    ...state,
+    equipment: state.equipment.map((eq: PitchEquipment) =>
+      eq.id === equipmentId
+        ? { ...eq, rotation: ((eq.rotation || 0) + deltaDegrees) % 360 }
+        : eq
+    ),
+  };
+}
+
+/**
+ * Deterministic Total Reset (Directive 8):
+ * Synchronously produces a brand-new, pristine, zero-leak BoardState clearing all players,
+ * rivals, equipment, zones, vectors, and keyframes cleanly.
+ */
+export function createPristineBoardState(
+  teamAppearance: TeamAppearance,
+  pitchMode: PitchMode = 'f11',
+  boardMode: BoardWorkMode = 'static'
+): BoardState {
+  return {
+    pitchMode,
+    boardMode,
+    equipment: [],
+    teamAppearance: { ...teamAppearance },
+    activeFrameIndex: 0,
+    frames: [
+      {
+        id: `frame-pristine-${Date.now()}`,
+        paso: 1,
+        jugadores: [],
+        pelotas: [],
+        flechas: [],
+        zonas: [],
+        textos: [],
+      },
+    ],
+  };
+}

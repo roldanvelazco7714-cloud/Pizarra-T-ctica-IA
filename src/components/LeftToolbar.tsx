@@ -4,6 +4,8 @@ import {
   ArrowUpRight,
   MoveUpRight,
   SquareDashed,
+  Circle,
+  Type,
   Eraser,
   Undo2,
   Trash2,
@@ -21,6 +23,12 @@ interface LeftToolbarProps {
   onSelectZoneShape: (shape: ZoneShapeMode) => void;
   drawColor: string;
   onSelectColor: (color: string) => void;
+  shapeFillColor: string;
+  onSelectShapeFillColor: (color: string) => void;
+  shapeStrokeColor: string;
+  onSelectShapeStrokeColor: (color: string) => void;
+  shapeFillOpacity: number;
+  onChangeShapeFillOpacity: (opacity: number) => void;
   onUndoDrawing: () => void;
   onClearDrawings: () => void;
   onStartDragEquipment: (type: EquipmentType, clientX: number, clientY: number) => void;
@@ -128,6 +136,12 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
   onSelectZoneShape,
   drawColor,
   onSelectColor,
+  shapeFillColor,
+  onSelectShapeFillColor,
+  shapeStrokeColor,
+  onSelectShapeStrokeColor,
+  shapeFillOpacity,
+  onChangeShapeFillOpacity,
   onUndoDrawing,
   onClearDrawings,
   onStartDragEquipment,
@@ -179,7 +193,10 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
     { id: 'mover', label: 'Mover / Seleccionar', shortLabel: 'Mover', icon: <MousePointer2 className="w-5 h-5" /> },
     { id: 'pase', label: 'Flecha de Pase', shortLabel: 'Pase', icon: <ArrowUpRight className="w-5 h-5" /> },
     { id: 'movimiento', label: 'Flecha Movimiento / Desmarque', shortLabel: 'Desmarq.', icon: <MoveUpRight className="w-5 h-5 stroke-[2.2]" /> },
-    { id: 'zona', label: 'Zona / Espacio', shortLabel: 'Zona', icon: <SquareDashed className="w-5 h-5" /> },
+    { id: 'zona', label: 'Zona / Polígono', shortLabel: 'Zona', icon: <SquareDashed className="w-5 h-5" /> },
+    { id: 'rectangulo', label: 'Rectángulo Configurable', shortLabel: 'Rect.', icon: <Square className="w-5 h-5" /> },
+    { id: 'elipse', label: 'Elipse / Círculo Configurable', shortLabel: 'Elipse', icon: <Circle className="w-5 h-5" /> },
+    { id: 'texto', label: 'Texto Libre en Campo', shortLabel: 'Texto', icon: <Type className="w-5 h-5" /> },
     { id: 'borrador', label: 'Borrador', shortLabel: 'Borrar', icon: <Eraser className="w-5 h-5" /> },
   ];
 
@@ -234,6 +251,52 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
           >
             <Pentagon className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Configurable Shape Style Controls (Fill, Stroke, Opacity) for Rect / Ellipse / Zone */}
+      {(toolMode === 'rectangulo' || toolMode === 'elipse' || toolMode === 'zona') && (
+        <div className="w-full bg-slate-950 border border-slate-800 rounded-xl p-1.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-1">
+            <label className="text-[9px] font-bold text-slate-400" title="Color de relleno">
+              Rell.
+            </label>
+            <input
+              type="color"
+              value={shapeFillColor}
+              onChange={(e) => onSelectShapeFillColor(e.target.value)}
+              title="Color de relleno"
+              className="w-6 h-5 rounded cursor-pointer bg-transparent border border-slate-700"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <label className="text-[9px] font-bold text-slate-400" title="Color de trazo">
+              Trazo
+            </label>
+            <input
+              type="color"
+              value={shapeStrokeColor}
+              onChange={(e) => onSelectShapeStrokeColor(e.target.value)}
+              title="Color de trazo"
+              className="w-6 h-5 rounded cursor-pointer bg-transparent border border-slate-700"
+            />
+          </div>
+          <div className="space-y-0.5">
+            <div className="flex items-center justify-between text-[9px] text-slate-400 font-semibold">
+              <span>Opac.</span>
+              <span className="text-emerald-300 font-mono">{Math.round(shapeFillOpacity * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={0.9}
+              step={0.05}
+              value={shapeFillOpacity}
+              onChange={(e) => onChangeShapeFillOpacity(parseFloat(e.target.value))}
+              title="Opacidad de relleno"
+              className="w-full accent-emerald-500 h-1.5 cursor-pointer"
+            />
+          </div>
         </div>
       )}
 

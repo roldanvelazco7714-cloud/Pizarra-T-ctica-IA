@@ -226,6 +226,18 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
                 ? '#facc15'
                 : '#ffffff',
         })),
+        textos: (Array.isArray(fg.textos) ? fg.textos : [])
+          .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+          .map((t) => ({
+            text: t.text.trim().slice(0, 80),
+            x: clampNormX(t.x),
+            y: clampNormY(t.y),
+            color: typeof t.color === 'string' && t.color.trim() ? t.color : '#ffffff',
+            fontSize:
+              typeof t.fontSize === 'number' && Number.isFinite(t.fontSize)
+                ? Math.round(Math.max(10, Math.min(28, t.fontSize)))
+                : 14,
+          })),
       })),
     })),
   };
@@ -335,6 +347,20 @@ const EXERCISE_RESPONSE_SCHEMA: Schema = {
                       color: { type: Type.STRING },
                     },
                     required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
+                  },
+                },
+                textos: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      text: { type: Type.STRING },
+                      x: { type: Type.NUMBER },
+                      y: { type: Type.NUMBER },
+                      color: { type: Type.STRING },
+                      fontSize: { type: Type.INTEGER },
+                    },
+                    required: ['text', 'x', 'y'],
                   },
                 },
               },

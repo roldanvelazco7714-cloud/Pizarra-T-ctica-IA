@@ -12,26 +12,70 @@ import {
   CheckCircle2,
   X,
   Loader2,
+  Lock,
+  Unlock,
+  Minus,
+  Plus,
+  Clapperboard,
+  PenTool,
+  FilePlus2,
 } from 'lucide-react';
 import {
   AnimationFrame,
   BoardState,
+  BoardWorkMode,
   EquipmentType,
   GeminiExerciseResponse,
   GeminiScenario,
   PitchMode,
-  PitchPlayer,
+  PitchTextAnnotation,
   SavedExercise,
   SquadPlayer,
   TacticalSystem,
   TeamAppearance,
   TeamId,
   ToolMode,
+  TrainerProfile,
   ZoneShapeMode,
 } from './types/tactical';
 import { INITIAL_BOARD_STATE } from './data/defaultData';
 import { applySystemToTeam } from './utils/formations';
 import { clampNormX, clampNormY } from './utils/coordinates';
+import {
+  addTextAnnotationToState,
+  addValidatedZoneToState,
+  applyTeamFormationInState,
+  cloneActiveFrameInState,
+  createPristineBoardState,
+  deleteTextAnnotationInState,
+  moveBallInState,
+  moveEquipmentInState,
+  movePlayerInState,
+  moveTextAnnotationInState,
+  placeSquadPlayerInState,
+  rotateEquipmentInState,
+  scaleEquipmentInState,
+  setBoardWorkModeInState,
+  toggleBallAnchorInState,
+  toggleEquipmentAnchorInState,
+  togglePlayerAnchorInState,
+  toggleTextAnchorInState,
+} from './engine/animationEngine';
+import {
+  clampEquipmentScale,
+  sanitizeBoardState,
+} from './engine/polygonValidation';
+import { useBoardPlayback } from './hooks/useBoardPlayback';
+import {
+  createDefaultTrainerProfile,
+  ensureTrainerProfiles,
+  localProfilePersistenceAdapter,
+  upsertTrainerProfile,
+} from './utils/profileStorage';
+import {
+  ParsedVoiceTactics,
+  synthesizeBoardFromVoiceTokens,
+} from './services/voiceTacticalParser';
 import {
   loadApiKey,
   loadBoardState,
@@ -44,7 +88,11 @@ import {
   saveExerciseLibrary,
   saveSquad,
 } from './utils/storage';
-import { captureBoardForGemini, exportBoardToPng } from './utils/exportBoard';
+import {
+  captureBoardForGemini,
+  exportBoardToPng,
+  withPreExportSanitization,
+} from './utils/exportBoard';
 import { exportBoardAnimationToVideo } from './utils/exportVideo';
 import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
@@ -57,6 +105,7 @@ import { FormationsModal } from './components/Modals/FormationsModal';
 import { LibraryModal } from './components/Modals/LibraryModal';
 import { SettingsModal } from './components/Modals/SettingsModal';
 import { PdfExportModal } from './components/Modals/PdfExportModal';
+import { ConfirmNewProjectModal } from './components/Modals/ConfirmNewProjectModal';
 
 type ExternalDragPayload =
   | { kind: 'player'; player: SquadPlayer; x: number; y: number }
@@ -70,28 +119,58 @@ const PITCH_MODE_LABELS: Array<{ id: PitchMode; label: string; short: string }> 
 ];
 
 export function App() {
-  // Persistent States
+  // Persistent States & Modular Trainer Profile Bootstrapping (Directive 11)
   const [apiKey, setApiKey] = useState<string>(() => loadApiKey());
-  const [squad, setSquad] = useState<SquadPlayer[]>(() => loadSquad());
-  const [customSystems, setCustomSystems] = useState<TacticalSystem[]>(() =>
-    loadCustomSystems()
+  const initialProfileBoot = useRef<{
+    profiles: TrainerProfile[];
+    activeProfile: TrainerProfile;
+  } | null>(null);
+  if (!initialProfileBoot.current) {
+    initialProfileBoot.current = ensureTrainerProfiles({
+      boardState: loadBoardState(),
+      squad: loadSquad(),
+      customSystems: loadCustomSystems(),
+      library: loadExerciseLibrary(),
+    });
+  }
+
+  const [profiles, setProfiles] = useState<TrainerProfile[]>(
+    () => initialProfileBoot.current!.profiles
   );
-  const [library, setLibrary] = useState<SavedExercise[]>(() =>
-    loadExerciseLibrary()
+  const [activeProfileId, setActiveProfileId] = useState<string>(
+    () => initialProfileBoot.current!.activeProfile.id
   );
-  const [boardState, setBoardState] = useState<BoardState>(() => loadBoardState());
+  const [squad, setSquad] = useState<SquadPlayer[]>(
+    () => initialProfileBoot.current!.activeProfile.squad
+  );
+  const [customSystems, setCustomSystems] = useState<TacticalSystem[]>(
+    () => initialProfileBoot.current!.activeProfile.customSystems
+  );
+  const [library, setLibrary] = useState<SavedExercise[]>(
+    () => initialProfileBoot.current!.activeProfile.library
+  );
+  const [boardState, setBoardState] = useState<BoardState>(
+    () => initialProfileBoot.current!.activeProfile.boardState
+  );
+  const [smartPassingEnabled, setSmartPassingEnabled] = useState<boolean>(
+    () => initialProfileBoot.current!.activeProfile.preferences.smartPassingEnabled
+  );
+
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
   // Tool & UI States
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
   const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
   const [drawColor, setDrawColor] = useState<string>('#ffffff');
+  const [shapeFillColor, setShapeFillColor] = useState<string>('#4ade80');
+  const [shapeStrokeColor, setShapeStrokeColor] = useState<string>('#ffffff');
+  const [shapeFillOpacity, setShapeFillOpacity] = useState<number>(0.24);
   const [selectedItem, setSelectedItem] = useState<{
-    kind: 'player' | 'ball' | 'equipment';
+    kind: 'player' | 'ball' | 'equipment' | 'text';
     id: string;
   } | null>(null);
 
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [speed, setSpeed] = useState<0.5 | 1 | 1.5>(1);
   const [isAiOpen, setIsAiOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -102,6 +181,7 @@ export function App() {
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
 
   // Misc UI Feedback
@@ -130,14 +210,59 @@ export function App() {
     }, 2800);
   }, []);
 
-  // Debounced auto-save to localStorage (skipped during live playback/recording)
+  const clearSelectionOnPlaybackStart = useCallback(() => {
+    setSelectedItem(null);
+  }, []);
+
+  const {
+    isPlaying,
+    speed,
+    displayFrameIndex,
+    transitionMs,
+    setSpeed,
+    togglePlay: handleTogglePlay,
+    stopPlayback,
+    setExternalPreviewFrameIndex,
+  } = useBoardPlayback(
+    boardState.frames.length,
+    boardState.activeFrameIndex,
+    clearSelectionOnPlaybackStart
+  );
+
+  // Debounced auto-save to localStorage & active TrainerProfile sync
   useEffect(() => {
     if (isPlaying || isExportingVideo) return;
     const timer = window.setTimeout(() => {
-      saveBoardState(boardState);
+      const clean = sanitizeBoardState(boardState);
+      saveBoardState(clean);
+      setProfiles((prev) => {
+        const current = prev.find((p) => p.id === activeProfileId);
+        if (!current) return prev;
+        return upsertTrainerProfile(prev, {
+          ...current,
+          teamAppearance: clean.teamAppearance,
+          boardState: clean,
+          squad,
+          customSystems,
+          library,
+          preferences: {
+            ...current.preferences,
+            smartPassingEnabled,
+          },
+        });
+      });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [boardState, isPlaying, isExportingVideo]);
+  }, [
+    boardState,
+    squad,
+    customSystems,
+    library,
+    smartPassingEnabled,
+    activeProfileId,
+    isPlaying,
+    isExportingVideo,
+  ]);
 
   useEffect(() => {
     saveSquad(squad);
@@ -164,41 +289,7 @@ export function App() {
   }, []);
 
   const currentFrame: AnimationFrame =
-    boardState.frames[boardState.activeFrameIndex] || boardState.frames[0];
-
-  const transitionMs = Math.round(600 / speed);
-
-  // Vsync-aligned requestAnimationFrame Playback Scheduler (eliminates setInterval drift & micro-cuts)
-  useEffect(() => {
-    if (!isPlaying) return;
-    if (boardState.frames.length < 2) {
-      setIsPlaying(false);
-      return;
-    }
-
-    setSelectedItem(null);
-
-    const stepIntervalMs = Math.round(1150 / speed);
-    let rafId = 0;
-    // Start the first transition quickly (~90ms) after pressing Play so response feels immediate
-    let nextTickAt = performance.now() + 90;
-
-    const loop = (now: number) => {
-      if (now >= nextTickAt) {
-        // Advance one keyframe and snap nextTickAt forward without accumulating tab-switch drift
-        nextTickAt = now + stepIntervalMs;
-        setBoardState((prev) => {
-          if (prev.frames.length < 2) return prev;
-          const nextIdx = (prev.activeFrameIndex + 1) % prev.frames.length;
-          return { ...prev, activeFrameIndex: nextIdx };
-        });
-      }
-      rafId = requestAnimationFrame(loop);
-    };
-
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, speed, boardState.frames.length]);
+    boardState.frames[displayFrameIndex] || boardState.frames[0];
 
   useEffect(() => {
     return () => {
@@ -222,41 +313,18 @@ export function App() {
     []
   );
 
-  // Place or move a squad player onto the pitch
+  // Place or move a squad player onto the pitch (strictly isolated from ball positions)
   const placeSquadPlayerAt = useCallback(
     (player: SquadPlayer, x: number, y: number) => {
+      let rejectedReason: string | undefined;
       setBoardState((prev) => {
-        const frame = prev.frames[prev.activeFrameIndex];
-        const exists = frame.jugadores.some((p) => p.id === player.id);
-
-        if (!exists && player.equipo === 'A') {
-          const teamACount = frame.jugadores.filter((p) => p.equipo === 'A').length;
-          if (teamACount >= 11) {
-            showToast('Máximo 11 jugadores de Equipo A en cancha.');
-            return prev;
-          }
-        }
-
-        const updatedPlayers: PitchPlayer[] = exists
-          ? frame.jugadores.map((p) => (p.id === player.id ? { ...p, x, y } : p))
-          : [
-              ...frame.jugadores,
-              {
-                id: player.id,
-                dorsal: player.dorsal,
-                nombre: player.nombre,
-                posicion: player.posicion,
-                equipo: player.equipo,
-                x,
-                y,
-              },
-            ];
-
-        const nextFrames = prev.frames.map((f, idx) =>
-          idx === prev.activeFrameIndex ? { ...f, jugadores: updatedPlayers } : f
-        );
-        return { ...prev, frames: nextFrames };
+        const res = placeSquadPlayerInState(prev, player, x, y);
+        rejectedReason = res.rejectedReason;
+        return res.nextState;
       });
+      if (rejectedReason) {
+        showToast(rejectedReason);
+      }
     },
     [showToast]
   );
@@ -280,10 +348,19 @@ export function App() {
 
   const addEquipmentAt = useCallback(
     (eqType: EquipmentType, x: number, y: number) => {
+      const safeX = clampNormX(x);
+      const safeY = clampNormY(y);
       if (eqType === 'pelota') {
         updateActiveFrame((f) => ({
           ...f,
-          pelotas: [...f.pelotas, { id: `ball-${Date.now()}`, x, y }],
+          pelotas: [
+            ...f.pelotas,
+            {
+              id: `ball-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              x: safeX,
+              y: safeY,
+            },
+          ],
         }));
       } else {
         const defaultColors: Record<Exclude<EquipmentType, 'pelota'>, string> = {
@@ -300,8 +377,8 @@ export function App() {
             {
               id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               tipo: eqType,
-              x,
-              y,
+              x: safeX,
+              y: safeY,
               color: defaultColors[eqType],
               rotation: 0,
             },
@@ -344,32 +421,17 @@ export function App() {
     };
   }, [externalDrag, placeSquadPlayerAt, addEquipmentAt]);
 
-  // Stabilized callbacks for memoized children
-  const handleMovePlayer = useCallback(
-    (id: string, x: number, y: number) => {
-      updateActiveFrame((f) => ({
-        ...f,
-        jugadores: f.jugadores.map((p) => (p.id === id ? { ...p, x, y } : p)),
-      }));
-    },
-    [updateActiveFrame]
-  );
+  // Stabilized callbacks for memoized children (strict entity isolation)
+  const handleMovePlayer = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => movePlayerInState(prev, id, x, y));
+  }, []);
 
-  const handleMoveBall = useCallback(
-    (id: string, x: number, y: number) => {
-      updateActiveFrame((f) => ({
-        ...f,
-        pelotas: f.pelotas.map((b) => (b.id === id ? { ...b, x, y } : b)),
-      }));
-    },
-    [updateActiveFrame]
-  );
+  const handleMoveBall = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => moveBallInState(prev, id, x, y));
+  }, []);
 
   const handleMoveEquipment = useCallback((id: string, x: number, y: number) => {
-    setBoardState((prev) => ({
-      ...prev,
-      equipment: prev.equipment.map((eq) => (eq.id === id ? { ...eq, x, y } : eq)),
-    }));
+    setBoardState((prev) => moveEquipmentInState(prev, id, x, y));
   }, []);
 
   const handleAddArrow = useCallback(
@@ -387,16 +449,26 @@ export function App() {
 
   const handleAddZone = useCallback(
     (zone: Omit<AnimationFrame['zonas'][number], 'id'>) => {
-      updateActiveFrame((f) => ({
-        ...f,
-        zonas: [
-          ...f.zonas,
-          { ...zone, id: `zn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` },
-        ],
-      }));
+      setBoardState((prev) => addValidatedZoneToState(prev, zone));
     },
-    [updateActiveFrame]
+    []
   );
+
+  const handleAddText = useCallback(
+    (textDraft: Omit<PitchTextAnnotation, 'id'>) => {
+      setBoardState((prev) => addTextAnnotationToState(prev, textDraft));
+    },
+    []
+  );
+
+  const handleMoveText = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => moveTextAnnotationInState(prev, id, x, y));
+  }, []);
+
+  const handleDeleteText = useCallback((id: string) => {
+    setBoardState((prev) => deleteTextAnnotationInState(prev, id));
+    setSelectedItem((prev) => (prev?.id === id ? null : prev));
+  }, []);
 
   const handleDeleteArrow = useCallback(
     (id: string) => {
@@ -450,6 +522,9 @@ export function App() {
 
   const handleUndoDrawing = useCallback(() => {
     updateActiveFrame((f) => {
+      if (f.textos && f.textos.length > 0) {
+        return { ...f, textos: f.textos.slice(0, -1) };
+      }
       if (f.flechas.length > 0) {
         return { ...f, flechas: f.flechas.slice(0, -1) };
       }
@@ -461,7 +536,7 @@ export function App() {
   }, [updateActiveFrame]);
 
   const handleClearDrawings = useCallback(() => {
-    updateActiveFrame((f) => ({ ...f, flechas: [], zonas: [] }));
+    updateActiveFrame((f) => ({ ...f, flechas: [], zonas: [], textos: [] }));
   }, [updateActiveFrame]);
 
   const handleSelectTool = useCallback((t: ToolMode) => {
@@ -495,34 +570,36 @@ export function App() {
   const handleOpenSettingsModal = useCallback(() => setSettingsModalOpen(true), []);
   const handleCloseAiPanel = useCallback(() => setIsAiOpen(false), []);
 
-  // Timeline Handlers
+  // Timeline & Work Mode Handlers (Directives 5 & 6)
+  const boardWorkMode: BoardWorkMode =
+    boardState.boardMode === 'static' ? 'static' : 'animation';
+
+  const handleSetBoardWorkMode = useCallback(
+    (targetMode: BoardWorkMode) => {
+      stopPlayback();
+      setSelectedItem(null);
+      setBoardState((prev) => setBoardWorkModeInState(prev, targetMode));
+      if (targetMode === 'animation') {
+        showToast('Modo Animación activo: disposición fijada como Marco Inicial (Paso 1).');
+      } else {
+        showToast('Modo Pizarra Estática: edición libre sin progresión temporal.');
+      }
+    },
+    [stopPlayback, showToast]
+  );
+
   const handleRecordFrame = useCallback(() => {
-    setIsPlaying(false);
-    setBoardState((prev) => {
-      const active = prev.frames[prev.activeFrameIndex];
-      const cloned: AnimationFrame = {
-        id: `frame-${Date.now()}`,
-        paso: prev.frames.length + 1,
-        jugadores: active.jugadores.map((p) => ({ ...p })),
-        pelotas: active.pelotas.map((b) => ({ ...b })),
-        flechas: active.flechas.map((a) => ({ ...a })),
-        zonas: active.zonas.map((z) => ({
-          ...z,
-          points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
-        })),
-      };
-      const nextFrames = [...prev.frames, cloned];
-      return {
-        ...prev,
-        frames: nextFrames,
-        activeFrameIndex: nextFrames.length - 1,
-      };
-    });
-    showToast('Nuevo fotograma grabado. Mueve las fichas para el siguiente paso.');
-  }, [showToast]);
+    stopPlayback();
+    setBoardState((prev) => cloneActiveFrameInState(prev, smartPassingEnabled));
+    showToast(
+      smartPassingEnabled
+        ? 'Nuevo fotograma grabado (Smart Passing aplicado a pases).'
+        : 'Nuevo fotograma grabado. Mueve las fichas para el siguiente paso.'
+    );
+  }, [stopPlayback, smartPassingEnabled, showToast]);
 
   const handleDeleteFrame = useCallback(() => {
-    setIsPlaying(false);
+    stopPlayback();
     setBoardState((prev) => {
       if (prev.frames.length <= 1) return prev;
       const filtered = prev.frames
@@ -534,58 +611,62 @@ export function App() {
         activeFrameIndex: Math.min(prev.activeFrameIndex, filtered.length - 1),
       };
     });
-  }, []);
-
-  const handleTogglePlay = useCallback(() => setIsPlaying((p) => !p), []);
+  }, [stopPlayback]);
 
   const handlePrevFrame = useCallback(() => {
-    setIsPlaying(false);
+    stopPlayback();
     setBoardState((prev) => ({
       ...prev,
       activeFrameIndex: Math.max(0, prev.activeFrameIndex - 1),
     }));
-  }, []);
+  }, [stopPlayback]);
 
   const handleNextFrame = useCallback(() => {
-    setIsPlaying(false);
+    stopPlayback();
     setBoardState((prev) => ({
       ...prev,
       activeFrameIndex: Math.min(prev.frames.length - 1, prev.activeFrameIndex + 1),
     }));
-  }, []);
+  }, [stopPlayback]);
 
-  const handleSelectFrame = useCallback((idx: number) => {
-    setIsPlaying(false);
-    setBoardState((prev) => ({ ...prev, activeFrameIndex: idx }));
-  }, []);
+  const handleSelectFrame = useCallback(
+    (idx: number) => {
+      stopPlayback();
+      setBoardState((prev) => ({ ...prev, activeFrameIndex: idx }));
+    },
+    [stopPlayback]
+  );
 
   // Apply Tactical System
   const handleApplySystem = (system: TacticalSystem, team: TeamId) => {
-    setIsPlaying(false);
+    stopPlayback();
     const placed = applySystemToTeam(system, team, squad, boardState.pitchMode);
-    updateActiveFrame((f) => ({
-      ...f,
-      jugadores: [...f.jugadores.filter((p) => p.equipo !== team), ...placed],
-    }));
+    setBoardState((prev) => applyTeamFormationInState(prev, team, placed));
     showToast(`Sistema ${system.esquema} aplicado a Equipo ${team}`);
   };
 
-  // Export PNG via html-to-image (clear selection ring & drafts cleanly before capture)
+  // Export PNG via html-to-image wrapped in Synchronous Pre-Export Sanitization Interceptor (Directive 2)
   const handleExportPng = async () => {
     if (!boardContainerRef.current) return;
+    const container = boardContainerRef.current;
     try {
-      setIsPlaying(false);
-      setSelectedItem(null);
-      setIsCapturingClean(true);
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      await withPreExportSanitization(
+        boardState,
+        {
+          onCommitSanitizedState: (clean) => setBoardState(clean),
+          onPrepareCleanCanvas: () => {
+            stopPlayback();
+            setSelectedItem(null);
+            setExternalDrag(null);
+            setIsCapturingClean(true);
+          },
+          onRestoreCanvas: () => setIsCapturingClean(false),
+        },
+        () => exportBoardToPng(container)
       );
-      await exportBoardToPng(boardContainerRef.current);
       showToast('Imagen PNG exportada en alta resolución');
     } catch {
       showToast('No se pudo exportar la imagen');
-    } finally {
-      setIsCapturingClean(false);
     }
   };
 
@@ -596,7 +677,7 @@ export function App() {
       return;
     }
 
-    setIsPlaying(false);
+    stopPlayback();
     setSelectedItem(null);
     const controller = new AbortController();
     videoAbortRef.current = controller;
@@ -605,13 +686,11 @@ export function App() {
 
     try {
       const { extension } = await exportBoardAnimationToVideo(
-        boardState,
+        sanitizeBoardState(boardState),
         speed,
         {
           onFrameIndexSync: (idx) => {
-            setBoardState((prev) =>
-              prev.activeFrameIndex === idx ? prev : { ...prev, activeFrameIndex: idx }
-            );
+            setExternalPreviewFrameIndex(idx);
           },
           onProgress: (pct) => {
             setVideoExportProgress(pct);
@@ -625,33 +704,121 @@ export function App() {
       showToast(msg);
     } finally {
       videoAbortRef.current = null;
+      setExternalPreviewFrameIndex(null);
       setIsExportingVideo(false);
       setVideoExportProgress(0);
     }
   };
 
-  // Capture Board for Gemini (clear selection ring & drafts cleanly before capture)
+  // Capture Board for Gemini wrapped in Synchronous Pre-Export Sanitization Interceptor (Directive 2)
   const handleCaptureBoardForAi = useCallback(async () => {
     if (!boardContainerRef.current) {
       throw new Error('No se encontró el lienzo de la pizarra.');
     }
-    setIsPlaying(false);
+    const container = boardContainerRef.current;
+    return withPreExportSanitization(
+      boardState,
+      {
+        onCommitSanitizedState: (clean) => setBoardState(clean),
+        onPrepareCleanCanvas: () => {
+          stopPlayback();
+          setSelectedItem(null);
+          setExternalDrag(null);
+          setIsCapturingClean(true);
+        },
+        onRestoreCanvas: () => setIsCapturingClean(false),
+      },
+      () => captureBoardForGemini(container)
+    );
+  }, [boardState, stopPlayback]);
+
+  // Direct Voice Token Synthesis to Board (Directive 7)
+  const handleApplyVoiceTactics = useCallback(
+    (parsed: ParsedVoiceTactics) => {
+      stopPlayback();
+      setSelectedItem(null);
+      setBoardState((prev) => synthesizeBoardFromVoiceTokens(parsed, prev));
+      showToast(`Pizarra poblada por voz: ${parsed.cantidadJugadoresLabel} (${parsed.modalidadLabel})`);
+    },
+    [stopPlayback, showToast]
+  );
+
+  // Deterministic Total Reset (Directive 8)
+  const handleTotalDeterministicReset = useCallback(() => {
+    stopPlayback();
     setSelectedItem(null);
-    setIsCapturingClean(true);
-    try {
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    setExternalDrag(null);
+    setToolMode('mover');
+    setBoardState((prev) => {
+      const pristine = createPristineBoardState(
+        prev.teamAppearance,
+        prev.pitchMode,
+        prev.boardMode === 'static' ? 'static' : 'animation'
       );
-      return await captureBoardForGemini(boardContainerRef.current);
-    } finally {
-      setIsCapturingClean(false);
-    }
-  }, []);
+      saveBoardState(pristine);
+      return pristine;
+    });
+    showToast('Reset Total ejecutado: lienzo limpio sin trazos residuales.');
+  }, [stopPlayback, showToast]);
+
+  // Trainer Profile Switching & Creation (Directive 11)
+  const handleSwitchProfile = useCallback(
+    (profileId: string) => {
+      const target = profiles.find((p) => p.id === profileId);
+      if (!target) return;
+      stopPlayback();
+      setSelectedItem(null);
+      setActiveProfileId(target.id);
+      localProfilePersistenceAdapter.setActiveProfileId(target.id);
+      setSquad(target.squad);
+      setCustomSystems(target.customSystems);
+      setLibrary(target.library);
+      setBoardState(sanitizeBoardState(target.boardState));
+      setSmartPassingEnabled(target.preferences.smartPassingEnabled);
+      showToast(`Perfil "${target.nombre}" cargado`);
+    },
+    [profiles, stopPlayback, showToast]
+  );
+
+  const handleCreateProfile = useCallback(
+    (nombre: string, rol: string, club: string) => {
+      const created = createDefaultTrainerProfile({ nombre, rol, club });
+      setProfiles((prev) => upsertTrainerProfile(prev, created));
+      stopPlayback();
+      setSelectedItem(null);
+      setActiveProfileId(created.id);
+      localProfilePersistenceAdapter.setActiveProfileId(created.id);
+      setSquad(created.squad);
+      setCustomSystems(created.customSystems);
+      setLibrary(created.library);
+      setBoardState(created.boardState);
+      setSmartPassingEnabled(created.preferences.smartPassingEnabled);
+      showToast(`Perfil "${nombre}" creado y activado`);
+    },
+    [stopPlayback, showToast]
+  );
+
+  const handleUpdateProfileContext = useCallback(
+    (aiContextualMemory: string) => {
+      setProfiles((prev) => {
+        const current = prev.find((p) => p.id === activeProfileId);
+        if (!current) return prev;
+        return upsertTrainerProfile(prev, {
+          ...current,
+          preferences: {
+            ...current.preferences,
+            aiContextualMemory,
+          },
+        });
+      });
+    },
+    [activeProfileId]
+  );
 
   // Load AI Scenario onto the Board
   const handleLoadScenario = useCallback(
     (scenario: GeminiScenario) => {
-      setIsPlaying(false);
+      stopPlayback();
       setSelectedItem(null);
       const mappedEquipment = (scenario.materialesEnCancha || [])
         .filter((m) => m.tipo !== 'pelota')
@@ -677,13 +844,13 @@ export function App() {
             y: clampNormY(j.y),
           })),
           pelotas:
-            fg.pelotas && fg.pelotas.length > 0
+            Array.isArray(fg.pelotas) && fg.pelotas.length > 0
               ? fg.pelotas.map((b, bIdx) => ({
                   id: `ai-ball-${bIdx}`,
                   x: clampNormX(b.x),
                   y: clampNormY(b.y),
                 }))
-              : [{ id: 'ai-ball-0', x: 50, y: 50 }],
+              : [],
           flechas: (fg.flechas || []).map((a, aIdx) => ({
             id: `ai-arr-${fIdx}-${aIdx}`,
             tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
@@ -694,21 +861,33 @@ export function App() {
             color: a.color || (a.tipo === 'movimiento' ? '#facc15' : '#ffffff'),
           })),
           zonas: [],
+          textos: (fg.textos || [])
+            .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+            .map((t, tIdx) => ({
+              id: `ai-txt-${fIdx}-${tIdx}`,
+              text: t.text.trim().slice(0, 80),
+              x: clampNormX(t.x),
+              y: clampNormY(t.y),
+              color: t.color || '#ffffff',
+              fontSize: t.fontSize || 14,
+            })),
         })
       );
 
       if (mappedFrames.length === 0) return;
 
-      setBoardState((prev) => ({
-        ...prev,
-        pitchMode: scenario.tipoCancha || prev.pitchMode,
-        equipment: mappedEquipment,
-        frames: mappedFrames,
-        activeFrameIndex: 0,
-      }));
+      setBoardState((prev) =>
+        sanitizeBoardState({
+          ...prev,
+          pitchMode: scenario.tipoCancha || prev.pitchMode,
+          equipment: mappedEquipment,
+          frames: mappedFrames,
+          activeFrameIndex: 0,
+        })
+      );
       showToast(`Escenario "${scenario.nombre}" cargado en la pizarra`);
     },
-    [showToast]
+    [stopPlayback, showToast]
   );
 
   // Save AI scenario to Library
@@ -730,6 +909,9 @@ export function App() {
 
   // Save current manual board to Library
   const handleSaveManualToLibrary = (titulo: string, objetivo: string) => {
+    const cleanSnapshot = sanitizeBoardState(
+      JSON.parse(JSON.stringify(boardState)) as BoardState
+    );
     const newItem: SavedExercise = {
       id: `lib-${Date.now()}`,
       titulo,
@@ -746,7 +928,7 @@ export function App() {
             duracionSugerida: '',
           }
         : undefined,
-      boardSnapshot: JSON.parse(JSON.stringify(boardState)) as BoardState,
+      boardSnapshot: cleanSnapshot,
     };
     setLibrary((prev) => [newItem, ...prev]);
     showToast(`"${titulo}" guardado en Biblioteca`);
@@ -755,20 +937,31 @@ export function App() {
   // Load saved exercise from Library
   const handleLoadExerciseFromLibrary = (ex: SavedExercise) => {
     if (ex.boardSnapshot) {
-      setIsPlaying(false);
+      stopPlayback();
       setSelectedItem(null);
-      setBoardState(ex.boardSnapshot);
+      setBoardState(sanitizeBoardState(ex.boardSnapshot));
       showToast(`"${ex.titulo}" cargado`);
     } else if (ex.escenario) {
       handleLoadScenario(ex.escenario);
     }
   };
 
-  // Selected Item Quick Actions (Rotate equipment / Delete)
+  // Selected Item Quick Actions (Rotate/Scale equipment, Anchor Lock, Delete)
   const selectedEquipment =
     selectedItem?.kind === 'equipment'
       ? boardState.equipment.find((e) => e.id === selectedItem.id)
       : null;
+
+  const selectedEntityAnchored =
+    selectedItem?.kind === 'player'
+      ? Boolean(currentFrame.jugadores.find((p) => p.id === selectedItem.id)?.anchored)
+      : selectedItem?.kind === 'ball'
+        ? Boolean(currentFrame.pelotas.find((b) => b.id === selectedItem.id)?.anchored)
+        : selectedItem?.kind === 'equipment'
+          ? Boolean(selectedEquipment?.anchored)
+          : selectedItem?.kind === 'text'
+            ? Boolean((currentFrame.textos || []).find((t) => t.id === selectedItem.id)?.anchored)
+            : false;
 
   return (
     <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
@@ -792,28 +985,60 @@ export function App() {
           )}
         </div>
 
-        {/* Instant Pitch Mode Switcher */}
-        <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5">
-          {PITCH_MODE_LABELS.map((mode) => {
-            const active = boardState.pitchMode === mode.id;
-            return (
-              <button
-                key={mode.id}
-                type="button"
-                onClick={() =>
-                  setBoardState((prev) => ({ ...prev, pitchMode: mode.id }))
-                }
-                className={`px-2 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
-                  active
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-slate-400 hover:text-white'
-                }`}
-              >
-                <span className="hidden sm:inline">{mode.label}</span>
-                <span className="sm:hidden">{mode.short}</span>
-              </button>
-            );
-          })}
+        {/* Instant Pitch Mode Switcher + Static/Animation Work Mode Toggle (Directive 6) */}
+        <div className="flex items-center gap-1.5">
+          <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5">
+            {PITCH_MODE_LABELS.map((mode) => {
+              const active = boardState.pitchMode === mode.id;
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() =>
+                    setBoardState((prev) => ({ ...prev, pitchMode: mode.id }))
+                  }
+                  className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
+                    active
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <span className="hidden sm:inline">{mode.label}</span>
+                  <span className="sm:hidden">{mode.short}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className="hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5"
+            title="Separación de Modos: Pizarra Estática (edición libre) vs Modo Animación (timeline)"
+          >
+            <button
+              type="button"
+              onClick={() => handleSetBoardWorkMode('static')}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                boardWorkMode === 'static'
+                  ? 'bg-sky-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <PenTool className="w-3.5 h-3.5" />
+              <span>Estática</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetBoardWorkMode('animation')}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                boardWorkMode === 'animation'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              <span>Animación</span>
+            </button>
+          </div>
         </div>
 
         {/* Action Buttons */}
@@ -879,6 +1104,17 @@ export function App() {
 
           <button
             type="button"
+            onClick={() => setNewProjectModalOpen(true)}
+            disabled={isExportingVideo}
+            title="Nuevo Proyecto: limpia jugadores, rivales, equipamiento, zonas, textos y fotogramas"
+            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden xl:inline">Nuevo Proyecto</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleOpenSettingsModal}
             title="Ajustes y Gemini API Key"
             className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
@@ -912,6 +1148,12 @@ export function App() {
           onSelectZoneShape={setZoneShape}
           drawColor={drawColor}
           onSelectColor={setDrawColor}
+          shapeFillColor={shapeFillColor}
+          onSelectShapeFillColor={setShapeFillColor}
+          shapeStrokeColor={shapeStrokeColor}
+          onSelectShapeStrokeColor={setShapeStrokeColor}
+          shapeFillOpacity={shapeFillOpacity}
+          onChangeShapeFillOpacity={setShapeFillOpacity}
           onUndoDrawing={handleUndoDrawing}
           onClearDrawings={handleClearDrawings}
           onStartDragEquipment={handleStartDragEquipment}
@@ -938,15 +1180,20 @@ export function App() {
             <PitchSVG
               svgRef={svgRef}
               boardCaptureRef={boardContainerRef}
+              activeFrameId={currentFrame.id}
               pitchMode={boardState.pitchMode}
               toolMode={toolMode}
               zoneShape={zoneShape}
               drawColor={drawColor}
+              shapeFillColor={shapeFillColor}
+              shapeStrokeColor={shapeStrokeColor}
+              shapeFillOpacity={shapeFillOpacity}
               players={currentFrame.jugadores}
               balls={currentFrame.pelotas}
               equipment={boardState.equipment}
               arrows={currentFrame.flechas}
               zones={currentFrame.zonas}
+              texts={currentFrame.textos || []}
               teamAppearance={boardState.teamAppearance}
               isPlaying={isPlaying}
               cleanCaptureMode={isCapturingClean || isExportingVideo}
@@ -958,6 +1205,9 @@ export function App() {
               onMoveEquipment={handleMoveEquipment}
               onAddArrow={handleAddArrow}
               onAddZone={handleAddZone}
+              onAddText={handleAddText}
+              onMoveText={handleMoveText}
+              onDeleteText={handleDeleteText}
               onDeleteArrow={handleDeleteArrow}
               onDeleteZone={handleDeleteZone}
               onDeleteEquipment={handleDeleteEquipment}
@@ -965,26 +1215,92 @@ export function App() {
               onRemovePlayerFromPitch={handleRemovePlayerFromPitch}
             />
 
-            {/* Contextual Action Pill for Selected Item */}
+            {/* Contextual Action Pill for Selected Item (Anchor Lock, Volumetric Scale, Rotate, Delete) */}
             {selectedItem && toolMode === 'mover' && !isPlaying && !isExportingVideo && (
-              <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1.5 bg-slate-900/95 border border-slate-700 px-2.5 py-1.5 rounded-full shadow-xl text-xs">
-                {selectedEquipment && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setBoardState((prev) => ({
-                        ...prev,
-                        equipment: prev.equipment.map((eq) =>
-                          eq.id === selectedEquipment.id
-                            ? { ...eq, rotation: ((eq.rotation || 0) + 45) % 360 }
-                            : eq
-                        ),
-                      }))
+              <div className="absolute bottom-3 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-slate-900/95 border border-slate-700 px-2.5 py-1.5 rounded-full shadow-xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedItem.kind === 'player') {
+                      setBoardState((prev) => togglePlayerAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'ball') {
+                      setBoardState((prev) => toggleBallAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'equipment') {
+                      setBoardState((prev) => toggleEquipmentAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'text') {
+                      setBoardState((prev) => toggleTextAnchorInState(prev, selectedItem.id));
                     }
-                    className="px-2 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold flex items-center gap-1"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" /> Rotar
-                  </button>
+                  }}
+                  title="Anclar / Desanclar posición cinemática en fotogramas"
+                  className={`px-2 py-1 rounded-full font-semibold flex items-center gap-1 ${
+                    selectedEntityAnchored
+                      ? 'bg-amber-600/30 border border-amber-500/60 text-amber-300'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  }`}
+                >
+                  {selectedEntityAnchored ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" /> Desanclar
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5" /> Anclar
+                    </>
+                  )}
+                </button>
+
+                {selectedEquipment && (
+                  <>
+                    <div className="flex items-center gap-1 bg-slate-800 rounded-full px-1.5 py-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBoardState((prev) =>
+                            scaleEquipmentInState(
+                              prev,
+                              selectedEquipment.id,
+                              clampEquipmentScale(selectedEquipment.scale) - 0.15
+                            )
+                          )
+                        }
+                        title="Reducir escala volumétrica"
+                        className="p-0.5 rounded-full hover:bg-slate-700 text-slate-200"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="text-[11px] font-mono text-emerald-300 min-w-[30px] text-center">
+                        {clampEquipmentScale(selectedEquipment.scale).toFixed(1)}x
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBoardState((prev) =>
+                            scaleEquipmentInState(
+                              prev,
+                              selectedEquipment.id,
+                              clampEquipmentScale(selectedEquipment.scale) + 0.15
+                            )
+                          )
+                        }
+                        title="Aumentar escala volumétrica"
+                        className="p-0.5 rounded-full hover:bg-slate-700 text-slate-200"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBoardState((prev) =>
+                          rotateEquipmentInState(prev, selectedEquipment.id, 45)
+                        )
+                      }
+                      className="px-2 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold flex items-center gap-1"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" /> Rotar
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1006,6 +1322,8 @@ export function App() {
                           (eq) => eq.id !== selectedItem.id
                         ),
                       }));
+                    } else if (selectedItem.kind === 'text') {
+                      setBoardState((prev) => deleteTextAnnotationInState(prev, selectedItem.id));
                     }
                     setSelectedItem(null);
                   }}
@@ -1043,20 +1361,42 @@ export function App() {
             onOpenSquadModal={handleOpenSquadModal}
           />
 
-          {/* Bottom Timeline Animation Bar */}
-          <TimelineBar
-            frames={boardState.frames}
-            activeFrameIndex={boardState.activeFrameIndex}
-            isPlaying={isPlaying}
-            speed={speed}
-            onTogglePlay={handleTogglePlay}
-            onPrevFrame={handlePrevFrame}
-            onNextFrame={handleNextFrame}
-            onSelectFrame={handleSelectFrame}
-            onRecordFrame={handleRecordFrame}
-            onDeleteFrame={handleDeleteFrame}
-            onChangeSpeed={setSpeed}
-          />
+          {/* Bottom Timeline Bar (Animation Mode) vs Static Free-Canvas Consolidation Bar (Directive 6) */}
+          {boardWorkMode === 'animation' ? (
+            <TimelineBar
+              frames={boardState.frames}
+              activeFrameIndex={displayFrameIndex}
+              isPlaying={isPlaying}
+              speed={speed}
+              smartPassingEnabled={smartPassingEnabled}
+              onToggleSmartPassing={() => setSmartPassingEnabled((v) => !v)}
+              onTogglePlay={handleTogglePlay}
+              onPrevFrame={handlePrevFrame}
+              onNextFrame={handleNextFrame}
+              onSelectFrame={handleSelectFrame}
+              onRecordFrame={handleRecordFrame}
+              onDeleteFrame={handleDeleteFrame}
+              onChangeSpeed={setSpeed}
+            />
+          ) : (
+            <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs">
+              <div className="flex items-center gap-2 text-slate-300">
+                <PenTool className="w-4 h-4 text-sky-400 shrink-0" />
+                <span>
+                  <strong className="text-white">Pizarra Estática (Edición Libre):</strong>{' '}
+                  diseña libremente sin generar fotogramas intermedios.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSetBoardWorkMode('animation')}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 shadow"
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                <span>Fijar Marco Inicial y Animar</span>
+              </button>
+            </div>
+          )}
         </main>
 
         {/* Right Collapsible Multimodal AI Assistant Panel */}
@@ -1066,9 +1406,11 @@ export function App() {
           apiKey={apiKey}
           pitchMode={boardState.pitchMode}
           teamAppearance={boardState.teamAppearance}
+          trainerContextMemory={activeProfile.preferences.aiContextualMemory}
           onOpenSettings={handleOpenSettingsModal}
           onCaptureBoard={handleCaptureBoardForAi}
           onLoadScenario={handleLoadScenario}
+          onApplyVoiceTactics={handleApplyVoiceTactics}
           onSaveToLibrary={handleSaveAiToLibrary}
           onResultGenerated={setLastAiResult}
         />
@@ -1159,10 +1501,25 @@ export function App() {
           clearGeminiClientCache();
         }}
         onResetBoardToDefault={() => {
-          setIsPlaying(false);
+          stopPlayback();
           setSelectedItem(null);
-          setBoardState(INITIAL_BOARD_STATE);
+          setBoardState(sanitizeBoardState(INITIAL_BOARD_STATE));
           showToast('Pizarra reiniciada al parado inicial');
+        }}
+        onTotalDeterministicReset={() => setNewProjectModalOpen(true)}
+        profiles={profiles}
+        activeProfile={activeProfile}
+        onSwitchProfile={handleSwitchProfile}
+        onCreateProfile={handleCreateProfile}
+        onUpdateProfileContext={handleUpdateProfileContext}
+      />
+
+      <ConfirmNewProjectModal
+        isOpen={newProjectModalOpen}
+        onCancel={() => setNewProjectModalOpen(false)}
+        onConfirm={() => {
+          setNewProjectModalOpen(false);
+          handleTotalDeterministicReset();
         }}
       />
     </div>
