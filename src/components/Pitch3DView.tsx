@@ -1,8 +1,15 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { Eye, Compass, Video as VideoCamIcon } from 'lucide-react';
 import {
+  AnimationFrame,
   PitchArrow,
   PitchBall,
   PitchEquipment,
@@ -12,8 +19,27 @@ import {
   TeamAppearance,
 } from '../types/tactical';
 import { clampEquipmentScale, clampFillOpacity } from '../engine/polygonValidation';
+import { resolveInterpolatedSample } from '../engine/animationEngine';
 
 export type CameraPreset3D = 'aerea' | 'tribuna' | 'cesped';
+
+export interface Pitch3DViewHandle {
+  getCanvas: () => HTMLCanvasElement | null;
+  getCameraPreset: () => CameraPreset3D;
+  /**
+   * Synchronously updates 3D scene entities/turf to the exact interpolated state
+   * between `fromFrame` and `toFrame` at `tRaw` (0..1) and renders one WebGL frame
+   * immediately for deterministic 3D video export.
+   */
+  renderInterpolatedFrame: (
+    fromFrame: AnimationFrame,
+    toFrame: AnimationFrame,
+    tRaw: number,
+    smartPassingEnabled?: boolean
+  ) => void;
+  /** Restores the live scene after an off-timeline export pass finishes or cancels. */
+  restoreLiveFrame: () => void;
+}
 
 interface Pitch3DViewProps {
   pitchMode: PitchMode;
@@ -37,6 +63,42 @@ function normToWorldZ(ny: number): number {
   return (ny / 100 - 0.5) * WORLD_D;
 }
 
+/**
+ * Recursively disposes all Three.js geometries, materials, and attached textures
+ * inside an Object3D subtree to prevent WebGL memory leaks on tablets/desktop.
+ */
+function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) {
+      mesh.geometry.dispose();
+    }
+    const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
+    if (mat) {
+      const mats = Array.isArray(mat) ? mat : [mat];
+      for (const m of mats) {
+        const textured = m as THREE.Material & {
+          map?: THREE.Texture | null;
+          normalMap?: THREE.Texture | null;
+          roughnessMap?: THREE.Texture | null;
+        };
+        textured.map?.dispose();
+        textured.normalMap?.dispose();
+        textured.roughnessMap?.dispose();
+        m.dispose();
+      }
+    }
+  });
+}
+
+function clearGroupWithDispose(group: THREE.Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    disposeObject3D(child);
+  }
+}
+
 function buildTurfCanvasTexture(
   pitchMode: PitchMode,
   zones: PitchZone[],
@@ -53,7 +115,6 @@ function buildTurfCanvasTexture(
     ctx.fillRect(i * 50, 0, 51, 650);
   }
 
-  // Subtle turf grain
   ctx.strokeStyle = 'rgba(255,255,255,0.92)';
   ctx.fillStyle = '#ffffff';
   ctx.lineWidth = 3;
@@ -159,11 +220,24 @@ function buildTurfCanvasTexture(
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
     if (z.forma === 'rect') {
-      ctx.rect((z.x / 100) * 1000, (z.y / 100) * 650, (z.width / 100) * 1000, (z.height / 100) * 650);
+      ctx.rect(
+        (z.x / 100) * 1000,
+        (z.y / 100) * 650,
+        (z.width / 100) * 1000,
+        (z.height / 100) * 650
+      );
     } else if (z.forma === 'ellipse') {
       const w = (z.width / 100) * 1000;
       const h = (z.height / 100) * 650;
-      ctx.ellipse((z.x / 100) * 1000 + w / 2, (z.y / 100) * 650 + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      ctx.ellipse(
+        (z.x / 100) * 1000 + w / 2,
+        (z.y / 100) * 650 + h / 2,
+        w / 2,
+        h / 2,
+        0,
+        0,
+        Math.PI * 2
+      );
     } else if (z.points && z.points.length >= 3) {
       z.points.forEach((p, idx) => {
         const px = (p.x / 100) * 1000;
@@ -214,7 +288,12 @@ function buildTurfCanvasTexture(
   return tex;
 }
 
-function createBadgeSprite(label: string, bgColor: string, textColor: string, isStaff: boolean): THREE.Sprite {
+function createBadgeSprite(
+  label: string,
+  bgColor: string,
+  textColor: string,
+  isStaff: boolean
+): THREE.Sprite {
   const c = document.createElement('canvas');
   c.width = 128;
   c.height = 128;
@@ -255,9 +334,18 @@ function createBadgeSprite(label: string, bgColor: string, textColor: string, is
   return sprite;
 }
 
-function buildRegulationGoal3D(widthZ: number, heightY: number, depthX: number, facingLeft: boolean): THREE.Group {
+function buildRegulationGoal3D(
+  widthZ: number,
+  heightY: number,
+  depthX: number,
+  facingLeft: boolean
+): THREE.Group {
   const group = new THREE.Group();
-  const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25, metalness: 0.1 });
+  const postMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.25,
+    metalness: 0.1,
+  });
   const netMat = new THREE.MeshBasicMaterial({
     color: 0xe2e8f0,
     transparent: true,
@@ -298,376 +386,569 @@ function buildRegulationGoal3D(widthZ: number, heightY: number, depthX: number, 
   return group;
 }
 
-const CAMERA_PRESETS: Record<CameraPreset3D, { pos: [number, number, number]; target: [number, number, number] }> = {
+function populateEntitiesGroup(
+  group: THREE.Group,
+  players: ReadonlyArray<PitchPlayer>,
+  balls: ReadonlyArray<PitchBall>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  teamAppearance: TeamAppearance,
+  prevPositions: Map<string, { x: number; z: number }>,
+  dynamicTargets: Map<string, { mesh: THREE.Object3D; tx: number; tz: number }>,
+  snapImmediately: boolean
+): void {
+  clearGroupWithDispose(group);
+  dynamicTargets.clear();
+
+  // 1. Players & Technical Staff
+  for (const p of players) {
+    const isStaff = p.rolEntidad === 'staff';
+    const fillHex = p.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
+    const textHex = p.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+
+    const figure = new THREE.Group();
+
+    const baseGeo = new THREE.CylinderGeometry(1.1, 1.2, 0.22, isStaff ? 6 : 18);
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: isStaff ? 0x0f172a : new THREE.Color(fillHex),
+      roughness: 0.4,
+    });
+    const base = new THREE.Mesh(baseGeo, baseMat);
+    base.position.y = 0.11;
+    base.castShadow = true;
+    figure.add(base);
+
+    const bodyGeo = new THREE.CylinderGeometry(0.65, 0.85, isStaff ? 2.1 : 1.9, 12);
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: isStaff ? 0x1e293b : new THREE.Color(fillHex),
+      roughness: 0.5,
+    });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = 1.15;
+    body.castShadow = true;
+    figure.add(body);
+
+    if (isStaff) {
+      const collarGeo = new THREE.TorusGeometry(0.68, 0.14, 8, 18);
+      collarGeo.rotateX(Math.PI / 2);
+      const collarMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 });
+      const collar = new THREE.Mesh(collarGeo, collarMat);
+      collar.position.y = 2.1;
+      figure.add(collar);
+    }
+
+    const headGeo = new THREE.SphereGeometry(0.52, 14, 14);
+    const headMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.6 });
+    const head = new THREE.Mesh(headGeo, headMat);
+    head.position.y = isStaff ? 2.65 : 2.5;
+    head.castShadow = true;
+    figure.add(head);
+
+    const badgeLabel = isStaff ? p.sigla || p.posicion || 'DT' : String(p.dorsal);
+    const sprite = createBadgeSprite(badgeLabel, fillHex, textHex, isStaff);
+    sprite.position.set(0, 4.3, 0);
+    figure.add(sprite);
+
+    const tx = normToWorldX(p.x);
+    const tz = normToWorldZ(p.y);
+    const prev = snapImmediately ? undefined : prevPositions.get(`p:${p.id}`);
+    figure.position.set(prev ? prev.x : tx, 0, prev ? prev.z : tz);
+    group.add(figure);
+    dynamicTargets.set(`p:${p.id}`, { mesh: figure, tx, tz });
+  }
+
+  // 2. Balls
+  for (const b of balls) {
+    const ballGeo = new THREE.SphereGeometry(0.62, 18, 18);
+    const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
+    const ballMesh = new THREE.Mesh(ballGeo, ballMat);
+    ballMesh.castShadow = true;
+    const tx = normToWorldX(b.x);
+    const tz = normToWorldZ(b.y);
+    const prev = snapImmediately ? undefined : prevPositions.get(`b:${b.id}`);
+    ballMesh.position.set(prev ? prev.x : tx, 0.62, prev ? prev.z : tz);
+    group.add(ballMesh);
+    dynamicTargets.set(`b:${b.id}`, { mesh: ballMesh, tx, tz });
+  }
+
+  // 3. Training Equipment
+  for (const eq of equipment) {
+    const eqGroup = new THREE.Group();
+    const s = clampEquipmentScale(eq.scale);
+    const col = new THREE.Color(eq.color || '#f97316');
+
+    if (eq.tipo === 'cono') {
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(0.7, 1.5, 14),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 })
+      );
+      cone.position.y = 0.75;
+      cone.castShadow = true;
+      eqGroup.add(cone);
+    } else if (eq.tipo === 'plato') {
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.75, 0.9, 0.22, 16),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.45 })
+      );
+      disc.position.y = 0.11;
+      eqGroup.add(disc);
+    } else if (eq.tipo === 'valla') {
+      const barMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 });
+      const legMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 });
+      const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 8), barMat);
+      topBar.rotation.z = Math.PI / 2;
+      topBar.position.y = 1.1;
+      const l1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.1, 8), legMat);
+      l1.position.set(-1.1, 0.55, 0);
+      const l2 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.1, 8), legMat);
+      l2.position.set(1.1, 0.55, 0);
+      eqGroup.add(topBar, l1, l2);
+    } else if (eq.tipo === 'escalera') {
+      const railMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.5 });
+      const r1 = new THREE.Mesh(new THREE.BoxGeometry(5, 0.08, 0.12), railMat);
+      r1.position.set(0, 0.06, -0.7);
+      const r2 = new THREE.Mesh(new THREE.BoxGeometry(5, 0.08, 0.12), railMat);
+      r2.position.set(0, 0.06, 0.7);
+      eqGroup.add(r1, r2);
+      const rungMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+      [-2, -1, 0, 1, 2].forEach((rx) => {
+        const rung = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 1.4), rungMat);
+        rung.position.set(rx, 0.06, 0);
+        eqGroup.add(rung);
+      });
+    } else if (eq.tipo === 'arco') {
+      const miniGoal = buildRegulationGoal3D(4.6, 1.9, 1.4, true);
+      miniGoal.rotation.y = Math.PI / 2;
+      eqGroup.add(miniGoal);
+    }
+
+    eqGroup.scale.set(s, s, s);
+    eqGroup.rotation.y = -((eq.rotation || 0) * Math.PI) / 180;
+    eqGroup.position.set(normToWorldX(eq.x), 0, normToWorldZ(eq.y));
+    group.add(eqGroup);
+  }
+}
+
+const CAMERA_PRESETS: Record<
+  CameraPreset3D,
+  { pos: [number, number, number]; target: [number, number, number] }
+> = {
   aerea: { pos: [0, 82, 22], target: [0, 0, 0] },
   tribuna: { pos: [0, 42, 62], target: [0, 0, 0] },
   cesped: { pos: [-44, 7.5, 16], target: [16, 1.5, 0] },
 };
 
-export const Pitch3DView: React.FC<Pitch3DViewProps> = ({
-  pitchMode,
-  players,
-  balls,
-  equipment,
-  arrows,
-  zones,
-  teamAppearance,
-  isPlaying,
-}) => {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [preset, setPreset] = useState<CameraPreset3D>('tribuna');
+export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
+  (
+    {
+      pitchMode,
+      players,
+      balls,
+      equipment,
+      arrows,
+      zones,
+      teamAppearance,
+      isPlaying,
+    },
+    ref
+  ) => {
+    const containerRef = useRef<HTMLDivElement>(null);
+    const [preset, setPreset] = useState<CameraPreset3D>('tribuna');
 
-  const sceneRef = useRef<THREE.Scene | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const turfMeshRef = useRef<THREE.Mesh | null>(null);
-  const goalsGroupRef = useRef<THREE.Group | null>(null);
-  const entitiesGroupRef = useRef<THREE.Group | null>(null);
-  const dynamicTargetsRef = useRef<Map<string, { mesh: THREE.Object3D; tx: number; tz: number }>>(
-    new Map()
-  );
-  const isPlayingRef = useRef(isPlaying);
-  isPlayingRef.current = isPlaying;
+    const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+    const sceneRef = useRef<THREE.Scene | null>(null);
+    const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+    const controlsRef = useRef<OrbitControls | null>(null);
+    const turfMeshRef = useRef<THREE.Mesh | null>(null);
+    const goalsGroupRef = useRef<THREE.Group | null>(null);
+    const entitiesGroupRef = useRef<THREE.Group | null>(null);
+    const dynamicTargetsRef = useRef<
+      Map<string, { mesh: THREE.Object3D; tx: number; tz: number }>
+    >(new Map());
+    const lastTurfOverlayKeyRef = useRef<string>('');
+    const isExporting3DRef = useRef<boolean>(false);
 
-  // Initialize WebGLRenderer, Scene, Lights, OrbitControls
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x020617);
-    scene.fog = new THREE.FogExp2(0x020617, 0.0038);
-    sceneRef.current = scene;
-
-    const w = Math.max(1, container.clientWidth);
-    const h = Math.max(1, container.clientHeight);
-    const camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 400);
-    camera.position.set(...CAMERA_PRESETS.tribuna.pos);
-    cameraRef.current = camera;
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(w, h);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    container.appendChild(renderer.domElement);
-
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.maxPolarAngle = Math.PI / 2 - 0.04;
-    controls.minDistance = 14;
-    controls.maxDistance = 140;
-    controls.target.set(...CAMERA_PRESETS.tribuna.target);
-    controls.update();
-    controlsRef.current = controls;
-
-    // Stadium Lighting
-    const hemi = new THREE.HemisphereLight(0xf8fafc, 0x064e3b, 0.9);
-    scene.add(hemi);
-
-    const sun = new THREE.DirectionalLight(0xffffff, 1.25);
-    sun.position.set(28, 65, 35);
-    sun.castShadow = true;
-    sun.shadow.mapSize.width = 1024;
-    sun.shadow.mapSize.height = 1024;
-    sun.shadow.camera.left = -60;
-    sun.shadow.camera.right = 60;
-    sun.shadow.camera.top = 45;
-    sun.shadow.camera.bottom = -45;
-    scene.add(sun);
-
-    // Base stadium surround
-    const surroundGeo = new THREE.PlaneGeometry(WORLD_W + 24, WORLD_D + 20);
-    surroundGeo.rotateX(-Math.PI / 2);
-    const surroundMat = new THREE.MeshStandardMaterial({ color: 0x062c1c, roughness: 0.95 });
-    const surround = new THREE.Mesh(surroundGeo, surroundMat);
-    surround.position.y = -0.08;
-    scene.add(surround);
-
-    // Turf Plane
-    const turfGeo = new THREE.PlaneGeometry(WORLD_W, WORLD_D);
-    turfGeo.rotateX(-Math.PI / 2);
-    const turfMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.02 });
-    const turfMesh = new THREE.Mesh(turfGeo, turfMat);
-    turfMesh.receiveShadow = true;
-    scene.add(turfMesh);
-    turfMeshRef.current = turfMesh;
-
-    const goalsGroup = new THREE.Group();
-    scene.add(goalsGroup);
-    goalsGroupRef.current = goalsGroup;
-
-    const entitiesGroup = new THREE.Group();
-    scene.add(entitiesGroup);
-    entitiesGroupRef.current = entitiesGroup;
-
-    const ro = new ResizeObserver(() => {
-      const nw = Math.max(1, container.clientWidth);
-      const nh = Math.max(1, container.clientHeight);
-      camera.aspect = nw / nh;
-      camera.updateProjectionMatrix();
-      renderer.setSize(nw, nh);
+    const latestPropsRef = useRef({
+      pitchMode,
+      players,
+      balls,
+      equipment,
+      arrows,
+      zones,
+      teamAppearance,
+      isPlaying,
+      preset,
     });
-    ro.observe(container);
+    latestPropsRef.current = {
+      pitchMode,
+      players,
+      balls,
+      equipment,
+      arrows,
+      zones,
+      teamAppearance,
+      isPlaying,
+      preset,
+    };
 
-    let rafId = 0;
-    const animate = () => {
-      rafId = requestAnimationFrame(animate);
-      const lerpAlpha = isPlayingRef.current ? 0.14 : 0.32;
-      for (const entry of dynamicTargetsRef.current.values()) {
-        entry.mesh.position.x += (entry.tx - entry.mesh.position.x) * lerpAlpha;
-        entry.mesh.position.z += (entry.tz - entry.mesh.position.z) * lerpAlpha;
-      }
+    const updateTurfOverlay = (
+      mode: PitchMode,
+      nextZones: PitchZone[],
+      nextArrows: PitchArrow[]
+    ) => {
+      const turfMesh = turfMeshRef.current;
+      if (!turfMesh) return;
+      const overlayKey = `${mode}|${nextZones.map((z) => z.id).join(',')}|${nextArrows
+        .map((a) => `${a.id}:${a.x1},${a.y1},${a.x2},${a.y2}`)
+        .join(',')}`;
+      if (overlayKey === lastTurfOverlayKeyRef.current) return;
+      lastTurfOverlayKeyRef.current = overlayKey;
+
+      const mat = turfMesh.material as THREE.MeshStandardMaterial;
+      if (mat.map) mat.map.dispose();
+      mat.map = buildTurfCanvasTexture(mode, nextZones, nextArrows);
+      mat.needsUpdate = true;
+    };
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        getCanvas: () => rendererRef.current?.domElement ?? null,
+        getCameraPreset: () => latestPropsRef.current.preset,
+        renderInterpolatedFrame: (
+          fromFrame: AnimationFrame,
+          toFrame: AnimationFrame,
+          tRaw: number,
+          smartPassingEnabled = true
+        ) => {
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          const camera = cameraRef.current;
+          const entitiesGroup = entitiesGroupRef.current;
+          if (!renderer || !scene || !camera || !entitiesGroup) return;
+
+          isExporting3DRef.current = true;
+          const { pitchMode: mode, equipment: eqList, teamAppearance: appearance } =
+            latestPropsRef.current;
+
+          const sample = resolveInterpolatedSample(
+            fromFrame,
+            toFrame,
+            tRaw,
+            0,
+            smartPassingEnabled
+          );
+
+          const activeOverlayFrame = sample.tEased >= 0.5 ? toFrame : fromFrame;
+          updateTurfOverlay(mode, activeOverlayFrame.zonas, activeOverlayFrame.flechas);
+
+          // Fast path: move existing meshes in place if all IDs match, otherwise rebuild cleanly
+          const targets = dynamicTargetsRef.current;
+          const allMatch =
+            sample.players.every((p) => targets.has(`p:${p.id}`)) &&
+            sample.balls.every((b) => targets.has(`b:${b.id}`)) &&
+            targets.size === sample.players.length + sample.balls.length;
+
+          if (allMatch) {
+            for (const p of sample.players) {
+              const entry = targets.get(`p:${p.id}`);
+              if (entry) {
+                const wx = normToWorldX(p.x);
+                const wz = normToWorldZ(p.y);
+                entry.mesh.position.x = wx;
+                entry.mesh.position.z = wz;
+                entry.tx = wx;
+                entry.tz = wz;
+              }
+            }
+            for (const b of sample.balls) {
+              const entry = targets.get(`b:${b.id}`);
+              if (entry) {
+                const wx = normToWorldX(b.x);
+                const wz = normToWorldZ(b.y);
+                entry.mesh.position.x = wx;
+                entry.mesh.position.z = wz;
+                entry.tx = wx;
+                entry.tz = wz;
+              }
+            }
+          } else {
+            populateEntitiesGroup(
+              entitiesGroup,
+              sample.players,
+              sample.balls,
+              eqList,
+              appearance,
+              new Map(),
+              targets,
+              true
+            );
+          }
+
+          renderer.render(scene, camera);
+        },
+        restoreLiveFrame: () => {
+          isExporting3DRef.current = false;
+          const renderer = rendererRef.current;
+          const scene = sceneRef.current;
+          const camera = cameraRef.current;
+          const entitiesGroup = entitiesGroupRef.current;
+          if (!renderer || !scene || !camera || !entitiesGroup) return;
+
+          const live = latestPropsRef.current;
+          lastTurfOverlayKeyRef.current = '';
+          updateTurfOverlay(live.pitchMode, live.zones, live.arrows);
+          populateEntitiesGroup(
+            entitiesGroup,
+            live.players,
+            live.balls,
+            live.equipment,
+            live.teamAppearance,
+            new Map(),
+            dynamicTargetsRef.current,
+            true
+          );
+          renderer.render(scene, camera);
+        },
+      }),
+      []
+    );
+
+    // Initialize WebGLRenderer (with preserveDrawingBuffer: true), Scene, Lights, OrbitControls
+    useEffect(() => {
+      const container = containerRef.current;
+      if (!container) return;
+
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x020617);
+      scene.fog = new THREE.FogExp2(0x020617, 0.0038);
+      sceneRef.current = scene;
+
+      const w = Math.max(1, container.clientWidth);
+      const h = Math.max(1, container.clientHeight);
+      const camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 400);
+      camera.position.set(...CAMERA_PRESETS.tribuna.pos);
+      cameraRef.current = camera;
+
+      const renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        preserveDrawingBuffer: true,
+        powerPreference: 'high-performance',
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(w, h);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      container.appendChild(renderer.domElement);
+      rendererRef.current = renderer;
+
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.maxPolarAngle = Math.PI / 2 - 0.04;
+      controls.minDistance = 14;
+      controls.maxDistance = 140;
+      controls.target.set(...CAMERA_PRESETS.tribuna.target);
       controls.update();
-      renderer.render(scene, camera);
-    };
-    animate();
+      controlsRef.current = controls;
 
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro.disconnect();
-      controls.dispose();
-      renderer.dispose();
-      if (renderer.domElement.parentNode === container) {
-        container.removeChild(renderer.domElement);
-      }
-    };
-  }, []);
+      // Stadium Lighting
+      const hemi = new THREE.HemisphereLight(0xf8fafc, 0x064e3b, 0.9);
+      scene.add(hemi);
 
-  // Update Camera Preset smoothly
-  useEffect(() => {
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl) return;
-    const cfg = CAMERA_PRESETS[preset];
-    cam.position.set(...cfg.pos);
-    ctrl.target.set(...cfg.target);
-    ctrl.update();
-  }, [preset]);
+      const sun = new THREE.DirectionalLight(0xffffff, 1.25);
+      sun.position.set(28, 65, 35);
+      sun.castShadow = true;
+      sun.shadow.mapSize.width = 1024;
+      sun.shadow.mapSize.height = 1024;
+      sun.shadow.camera.left = -60;
+      sun.shadow.camera.right = 60;
+      sun.shadow.camera.top = 45;
+      sun.shadow.camera.bottom = -45;
+      scene.add(sun);
 
-  // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows change
-  useEffect(() => {
-    const turfMesh = turfMeshRef.current;
-    const goalsGroup = goalsGroupRef.current;
-    if (!turfMesh || !goalsGroup) return;
+      // Base stadium surround
+      const surroundGeo = new THREE.PlaneGeometry(WORLD_W + 24, WORLD_D + 20);
+      surroundGeo.rotateX(-Math.PI / 2);
+      const surroundMat = new THREE.MeshStandardMaterial({ color: 0x062c1c, roughness: 0.95 });
+      const surround = new THREE.Mesh(surroundGeo, surroundMat);
+      surround.position.y = -0.08;
+      scene.add(surround);
 
-    const mat = turfMesh.material as THREE.MeshStandardMaterial;
-    if (mat.map) mat.map.dispose();
-    mat.map = buildTurfCanvasTexture(pitchMode, zones, arrows);
-    mat.needsUpdate = true;
+      // Turf Plane
+      const turfGeo = new THREE.PlaneGeometry(WORLD_W, WORLD_D);
+      turfGeo.rotateX(-Math.PI / 2);
+      const turfMat = new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.02 });
+      const turfMesh = new THREE.Mesh(turfGeo, turfMat);
+      turfMesh.receiveShadow = true;
+      scene.add(turfMesh);
+      turfMeshRef.current = turfMesh;
 
-    while (goalsGroup.children.length > 0) {
-      goalsGroup.remove(goalsGroup.children[0]);
-    }
+      const goalsGroup = new THREE.Group();
+      scene.add(goalsGroup);
+      goalsGroupRef.current = goalsGroup;
 
-    if (pitchMode === 'f11') {
-      const gLeft = buildRegulationGoal3D(7.6, 2.7, 2.2, false);
-      gLeft.position.set(normToWorldX(3.5), 0, 0);
-      const gRight = buildRegulationGoal3D(7.6, 2.7, 2.2, true);
-      gRight.position.set(normToWorldX(96.5), 0, 0);
-      goalsGroup.add(gLeft, gRight);
-    } else if (pitchMode === 'f9') {
-      const gLeft = buildRegulationGoal3D(7.0, 2.4, 2.0, false);
-      gLeft.position.set(normToWorldX(5.5), 0, 0);
-      const gRight = buildRegulationGoal3D(7.0, 2.4, 2.0, true);
-      gRight.position.set(normToWorldX(94.5), 0, 0);
-      goalsGroup.add(gLeft, gRight);
-    } else if (pitchMode === 'media') {
-      const gRight = buildRegulationGoal3D(10.0, 3.0, 2.6, true);
-      gRight.position.set(normToWorldX(95.5), 0, 0);
-      goalsGroup.add(gRight);
-    } else if (pitchMode === 'area') {
-      const gRight = buildRegulationGoal3D(15.0, 4.0, 3.6, true);
-      gRight.position.set(normToWorldX(93.5), 0, 0);
-      goalsGroup.add(gRight);
-    }
-  }, [pitchMode, zones, arrows]);
+      const entitiesGroup = new THREE.Group();
+      scene.add(entitiesGroup);
+      entitiesGroupRef.current = entitiesGroup;
 
-  // Sync Players, Technical Staff, Balls, and Equipment in real time
-  useEffect(() => {
-    const group = entitiesGroupRef.current;
-    if (!group) return;
-
-    const prevPositions = new Map<string, { x: number; z: number }>();
-    for (const [key, val] of dynamicTargetsRef.current.entries()) {
-      prevPositions.set(key, { x: val.mesh.position.x, z: val.mesh.position.z });
-    }
-
-    while (group.children.length > 0) {
-      group.remove(group.children[0]);
-    }
-    dynamicTargetsRef.current.clear();
-
-    // 1. Players & Technical Staff
-    for (const p of players) {
-      const isStaff = p.rolEntidad === 'staff';
-      const fillHex = p.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
-      const textHex = p.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
-
-      const figure = new THREE.Group();
-
-      // Base ring
-      const baseGeo = new THREE.CylinderGeometry(1.1, 1.2, 0.22, isStaff ? 6 : 18);
-      const baseMat = new THREE.MeshStandardMaterial({
-        color: isStaff ? 0x0f172a : new THREE.Color(fillHex),
-        roughness: 0.4,
+      const ro = new ResizeObserver(() => {
+        const nw = Math.max(1, container.clientWidth);
+        const nh = Math.max(1, container.clientHeight);
+        camera.aspect = nw / nh;
+        camera.updateProjectionMatrix();
+        renderer.setSize(nw, nh);
       });
-      const base = new THREE.Mesh(baseGeo, baseMat);
-      base.position.y = 0.11;
-      base.castShadow = true;
-      figure.add(base);
+      ro.observe(container);
 
-      // Torso
-      const bodyGeo = new THREE.CylinderGeometry(0.65, 0.85, isStaff ? 2.1 : 1.9, 12);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: isStaff ? 0x1e293b : new THREE.Color(fillHex),
-        roughness: 0.5,
-      });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
-      body.position.y = 1.15;
-      body.castShadow = true;
-      figure.add(body);
+      let rafId = 0;
+      const animate = () => {
+        rafId = requestAnimationFrame(animate);
+        if (isExporting3DRef.current) {
+          controls.update();
+          return;
+        }
+        const lerpAlpha = latestPropsRef.current.isPlaying ? 0.14 : 0.32;
+        for (const entry of dynamicTargetsRef.current.values()) {
+          entry.mesh.position.x += (entry.tx - entry.mesh.position.x) * lerpAlpha;
+          entry.mesh.position.z += (entry.tz - entry.mesh.position.z) * lerpAlpha;
+        }
+        controls.update();
+        renderer.render(scene, camera);
+      };
+      animate();
 
-      if (isStaff) {
-        // Golden tactical vest collar for staff differentiation
-        const collarGeo = new THREE.TorusGeometry(0.68, 0.14, 8, 18);
-        collarGeo.rotateX(Math.PI / 2);
-        const collarMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 });
-        const collar = new THREE.Mesh(collarGeo, collarMat);
-        collar.position.y = 2.1;
-        figure.add(collar);
+      return () => {
+        cancelAnimationFrame(rafId);
+        ro.disconnect();
+        controls.dispose();
+        clearGroupWithDispose(goalsGroup);
+        clearGroupWithDispose(entitiesGroup);
+        disposeObject3D(scene);
+        dynamicTargetsRef.current.clear();
+        renderer.dispose();
+        rendererRef.current = null;
+        sceneRef.current = null;
+        cameraRef.current = null;
+        controlsRef.current = null;
+        turfMeshRef.current = null;
+        goalsGroupRef.current = null;
+        entitiesGroupRef.current = null;
+        lastTurfOverlayKeyRef.current = '';
+        if (renderer.domElement.parentNode === container) {
+          container.removeChild(renderer.domElement);
+        }
+      };
+    }, []);
+
+    // Update Camera Preset smoothly
+    useEffect(() => {
+      const cam = cameraRef.current;
+      const ctrl = controlsRef.current;
+      if (!cam || !ctrl) return;
+      const cfg = CAMERA_PRESETS[preset];
+      cam.position.set(...cfg.pos);
+      ctrl.target.set(...cfg.target);
+      ctrl.update();
+    }, [preset]);
+
+    // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows change
+    useEffect(() => {
+      if (isExporting3DRef.current) return;
+      const goalsGroup = goalsGroupRef.current;
+      if (!goalsGroup) return;
+
+      lastTurfOverlayKeyRef.current = '';
+      updateTurfOverlay(pitchMode, zones, arrows);
+      clearGroupWithDispose(goalsGroup);
+
+      if (pitchMode === 'f11') {
+        const gLeft = buildRegulationGoal3D(7.6, 2.7, 2.2, false);
+        gLeft.position.set(normToWorldX(3.5), 0, 0);
+        const gRight = buildRegulationGoal3D(7.6, 2.7, 2.2, true);
+        gRight.position.set(normToWorldX(96.5), 0, 0);
+        goalsGroup.add(gLeft, gRight);
+      } else if (pitchMode === 'f9') {
+        const gLeft = buildRegulationGoal3D(7.0, 2.4, 2.0, false);
+        gLeft.position.set(normToWorldX(5.5), 0, 0);
+        const gRight = buildRegulationGoal3D(7.0, 2.4, 2.0, true);
+        gRight.position.set(normToWorldX(94.5), 0, 0);
+        goalsGroup.add(gLeft, gRight);
+      } else if (pitchMode === 'media') {
+        const gRight = buildRegulationGoal3D(10.0, 3.0, 2.6, true);
+        gRight.position.set(normToWorldX(95.5), 0, 0);
+        goalsGroup.add(gRight);
+      } else if (pitchMode === 'area') {
+        const gRight = buildRegulationGoal3D(15.0, 4.0, 3.6, true);
+        gRight.position.set(normToWorldX(93.5), 0, 0);
+        goalsGroup.add(gRight);
+      }
+    }, [pitchMode, zones, arrows]);
+
+    // Sync Players, Technical Staff, Balls, and Equipment in real time
+    useEffect(() => {
+      if (isExporting3DRef.current) return;
+      const group = entitiesGroupRef.current;
+      if (!group) return;
+
+      const prevPositions = new Map<string, { x: number; z: number }>();
+      for (const [key, val] of dynamicTargetsRef.current.entries()) {
+        prevPositions.set(key, { x: val.mesh.position.x, z: val.mesh.position.z });
       }
 
-      // Head
-      const headGeo = new THREE.SphereGeometry(0.52, 14, 14);
-      const headMat = new THREE.MeshStandardMaterial({ color: 0xf1c27d, roughness: 0.6 });
-      const head = new THREE.Mesh(headGeo, headMat);
-      head.position.y = isStaff ? 2.65 : 2.5;
-      head.castShadow = true;
-      figure.add(head);
+      populateEntitiesGroup(
+        group,
+        players,
+        balls,
+        equipment,
+        teamAppearance,
+        prevPositions,
+        dynamicTargetsRef.current,
+        false
+      );
+    }, [players, balls, equipment, teamAppearance]);
 
-      // Dorsal / Staff Sigla floating badge
-      const badgeLabel = isStaff ? p.sigla || p.posicion || 'DT' : String(p.dorsal);
-      const sprite = createBadgeSprite(badgeLabel, fillHex, textHex, isStaff);
-      sprite.position.set(0, 4.3, 0);
-      figure.add(sprite);
+    return (
+      <div className="relative w-full h-full rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">
+        <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-      const tx = normToWorldX(p.x);
-      const tz = normToWorldZ(p.y);
-      const prev = prevPositions.get(`p:${p.id}`);
-      figure.position.set(prev ? prev.x : tx, 0, prev ? prev.z : tz);
-      group.add(figure);
-      dynamicTargetsRef.current.set(`p:${p.id}`, { mesh: figure, tx, tz });
-    }
+        {/* Interactive 3D Camera Presets Bar */}
+        <div className="absolute top-3 left-3 z-20 flex items-center gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-1 rounded-xl shadow-xl text-xs">
+          <span className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-400 hidden sm:inline">
+            Cámara 3D
+          </span>
+          {(
+            [
+              { id: 'aerea', label: 'Aérea', icon: <Compass className="w-3.5 h-3.5" /> },
+              { id: 'tribuna', label: 'Tribuna', icon: <Eye className="w-3.5 h-3.5" /> },
+              {
+                id: 'cesped',
+                label: 'Ras de Césped',
+                icon: <VideoCamIcon className="w-3.5 h-3.5" />,
+              },
+            ] as Array<{ id: CameraPreset3D; label: string; icon: React.ReactNode }>
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setPreset(item.id)}
+              className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all whitespace-nowrap ${
+                preset === item.id
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
 
-    // 2. Balls
-    for (const b of balls) {
-      const ballGeo = new THREE.SphereGeometry(0.62, 18, 18);
-      const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
-      const ballMesh = new THREE.Mesh(ballGeo, ballMat);
-      ballMesh.castShadow = true;
-      const tx = normToWorldX(b.x);
-      const tz = normToWorldZ(b.y);
-      const prev = prevPositions.get(`b:${b.id}`);
-      ballMesh.position.set(prev ? prev.x : tx, 0.62, prev ? prev.z : tz);
-      group.add(ballMesh);
-      dynamicTargetsRef.current.set(`b:${b.id}`, { mesh: ballMesh, tx, tz });
-    }
-
-    // 3. Training Equipment (Cones, Plates, Hurdles, Ladders, Portable Goals)
-    for (const eq of equipment) {
-      const eqGroup = new THREE.Group();
-      const s = clampEquipmentScale(eq.scale);
-      const col = new THREE.Color(eq.color || '#f97316');
-
-      if (eq.tipo === 'cono') {
-        const cone = new THREE.Mesh(
-          new THREE.ConeGeometry(0.7, 1.5, 14),
-          new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 })
-        );
-        cone.position.y = 0.75;
-        cone.castShadow = true;
-        eqGroup.add(cone);
-      } else if (eq.tipo === 'plato') {
-        const disc = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.75, 0.9, 0.22, 16),
-          new THREE.MeshStandardMaterial({ color: col, roughness: 0.45 })
-        );
-        disc.position.y = 0.11;
-        eqGroup.add(disc);
-      } else if (eq.tipo === 'valla') {
-        const barMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 });
-        const legMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4 });
-        const topBar = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.4, 8), barMat);
-        topBar.rotation.z = Math.PI / 2;
-        topBar.position.y = 1.1;
-        const l1 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.1, 8), legMat);
-        l1.position.set(-1.1, 0.55, 0);
-        const l2 = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 1.1, 8), legMat);
-        l2.position.set(1.1, 0.55, 0);
-        eqGroup.add(topBar, l1, l2);
-      } else if (eq.tipo === 'escalera') {
-        const railMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.5 });
-        const r1 = new THREE.Mesh(new THREE.BoxGeometry(5, 0.08, 0.12), railMat);
-        r1.position.set(0, 0.06, -0.7);
-        const r2 = new THREE.Mesh(new THREE.BoxGeometry(5, 0.08, 0.12), railMat);
-        r2.position.set(0, 0.06, 0.7);
-        eqGroup.add(r1, r2);
-        const rungMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
-        [-2, -1, 0, 1, 2].forEach((rx) => {
-          const rung = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.08, 1.4), rungMat);
-          rung.position.set(rx, 0.06, 0);
-          eqGroup.add(rung);
-        });
-      } else if (eq.tipo === 'arco') {
-        const miniGoal = buildRegulationGoal3D(4.6, 1.9, 1.4, true);
-        miniGoal.rotation.y = Math.PI / 2;
-        eqGroup.add(miniGoal);
-      }
-
-      eqGroup.scale.set(s, s, s);
-      eqGroup.rotation.y = -((eq.rotation || 0) * Math.PI) / 180;
-      eqGroup.position.set(normToWorldX(eq.x), 0, normToWorldZ(eq.y));
-      group.add(eqGroup);
-    }
-  }, [players, balls, equipment, teamAppearance]);
-
-  return (
-    <div className="relative w-full h-full rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">
-      <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
-
-      {/* Interactive 3D Camera Presets Bar */}
-      <div className="absolute top-3 left-3 z-20 flex items-center gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-1 rounded-xl shadow-xl text-xs">
-        <span className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-400 hidden sm:inline">
-          Cámara 3D
-        </span>
-        {(
-          [
-            { id: 'aerea', label: 'Aérea', icon: <Compass className="w-3.5 h-3.5" /> },
-            { id: 'tribuna', label: 'Tribuna', icon: <Eye className="w-3.5 h-3.5" /> },
-            { id: 'cesped', label: 'Ras de Césped', icon: <VideoCamIcon className="w-3.5 h-3.5" /> },
-          ] as Array<{ id: CameraPreset3D; label: string; icon: React.ReactNode }>
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => setPreset(item.id)}
-            className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all ${
-              preset === item.id
-                ? 'bg-emerald-600 text-white shadow'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
+        <div className="absolute bottom-3 left-3 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-[10px] text-slate-400 pointer-events-none">
+          Arrastra para orbitar · Rueda para zoom · Sincronizado con Timeline
+        </div>
       </div>
+    );
+  }
+);
 
-      <div className="absolute bottom-3 left-3 z-20 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-800 text-[10px] text-slate-400 pointer-events-none">
-        Arrastra para orbitar · Rueda para zoom · Sincronizado con Timeline
-      </div>
-    </div>
-  );
-};
+Pitch3DView.displayName = 'Pitch3DView';

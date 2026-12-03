@@ -1244,3 +1244,261 @@ export async function exportBoardAnimationToVideo(
     scratchCanvas.height = 0;
   }
 }
+
+export interface Capture3DBridge {
+  getCanvas: () => HTMLCanvasElement | null;
+  getCameraPreset: () => string;
+  renderInterpolatedFrame: (
+    fromFrame: AnimationFrame,
+    toFrame: AnimationFrame,
+    tRaw: number,
+    smartPassingEnabled?: boolean
+  ) => void;
+  restoreLiveFrame: () => void;
+}
+
+const CAMERA_PRESET_LABELS: Record<string, string> = {
+  aerea: 'Vista Aérea',
+  tribuna: 'Vista Tribuna',
+  cesped: 'Ras de Césped',
+};
+
+function draw3DWatermarkBadge(
+  ctx: CanvasRenderingContext2D,
+  preset: string,
+  step: number,
+  total: number
+) {
+  drawStepBadge(ctx, step, total);
+
+  ctx.save();
+  ctx.setLineDash([]);
+  const presetLabel = CAMERA_PRESET_LABELS[preset] || 'Vista 3D';
+  const brandText = `PIZARRA TÁCTICA IA · 3D · ${presetLabel.toUpperCase()}`;
+  ctx.font = `700 ${sv(11)}px system-ui, -apple-system, sans-serif`;
+  const w = ctx.measureText(brandText).width + sv(24);
+  const h = sv(24);
+  const x = CANVAS_W - w - sv(14);
+  const y = sv(12);
+
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+  ctx.strokeStyle = 'rgba(99, 102, 241, 0.55)';
+  ctx.lineWidth = sv(1.2);
+  drawRoundedRect(ctx, x, y, w, h, sv(12));
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(brandText, x + w / 2, y + h / 2);
+  ctx.restore();
+}
+
+/**
+ * Records the live 3D WebGL tactical scene across the full animation timeline
+ * at 30fps while preserving the user's selected 3D camera angle, compositing
+ * a clean tactical header and watermark with strict MediaStream & buffer cleanup.
+ */
+export async function exportBoardAnimation3DToVideo(
+  boardState: BoardState,
+  speed: PlaybackSpeed,
+  bridge: Capture3DBridge,
+  callbacks: VideoExportCallbacks = {},
+  abortSignal?: AbortSignal,
+  smartPassingEnabled = true
+): Promise<{ extension: 'mp4' | 'webm'; mimeType: string }> {
+  if (typeof MediaRecorder === 'undefined') {
+    throw new Error('Tu navegador no soporta la API MediaRecorder para exportar video.');
+  }
+
+  const webglCanvas = bridge.getCanvas();
+  if (!webglCanvas || webglCanvas.width === 0 || webglCanvas.height === 0) {
+    throw new Error('El lienzo WebGL 3D no está listo para grabar.');
+  }
+
+  const snapshot: BoardState = sanitizeBoardState(
+    JSON.parse(JSON.stringify(boardState)) as BoardState
+  );
+  const frames = snapshot.frames;
+  if (frames.length === 0) {
+    throw new Error('No hay fotogramas para exportar.');
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CANVAS_W;
+  canvas.height = CANVAS_H;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) {
+    canvas.width = 0;
+    canvas.height = 0;
+    throw new Error('No se pudo inicializar el contexto de composición 3D.');
+  }
+
+  const { mimeType, extension } = pickSupportedVideoMimeType();
+  const stream = canvas.captureStream(30);
+  const recorderOptions: MediaRecorderOptions = {
+    videoBitsPerSecond: 6_500_000,
+    ...(mimeType ? { mimeType } : {}),
+  };
+
+  const recorder = new MediaRecorder(stream, recorderOptions);
+  const chunks: BlobPart[] = [];
+  let rafId = 0;
+  let flushTimerId = 0;
+  let objectUrl: string | null = null;
+
+  const paint3DComposite = (
+    fromFrame: AnimationFrame,
+    toFrame: AnimationFrame,
+    tRaw: number,
+    displayStep: number
+  ) => {
+    bridge.renderInterpolatedFrame(fromFrame, toFrame, tRaw, smartPassingEnabled);
+    const src = bridge.getCanvas();
+    resetCanvasState(ctx, '#020617');
+    if (src && src.width > 0 && src.height > 0) {
+      // Aspect-preserving contain fit onto 1600x1040 recording canvas
+      const scale = Math.min(CANVAS_W / src.width, CANVAS_H / src.height);
+      const drawW = src.width * scale;
+      const drawH = src.height * scale;
+      const dx = (CANVAS_W - drawW) / 2;
+      const dy = (CANVAS_H - drawH) / 2;
+      ctx.drawImage(src, dx, dy, drawW, drawH);
+    }
+    draw3DWatermarkBadge(ctx, bridge.getCameraPreset(), displayStep, frames.length);
+  };
+
+  try {
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        chunks.push(ev.data);
+      }
+    };
+
+    const stopPromise = new Promise<void>((resolve, reject) => {
+      recorder.onstop = () => resolve();
+      recorder.onerror = (ev) => {
+        reject(new Error(`Error en MediaRecorder 3D: ${String(ev)}`));
+      };
+    });
+
+    const { segments, totalDurationMs } = buildPlaybackSegments(frames.length, speed);
+
+    paint3DComposite(frames[0], frames[0], 0, 1);
+    callbacks.onFrameIndexSync?.(0);
+    callbacks.onProgress?.(0);
+
+    recorder.start(100);
+
+    await new Promise<void>((resolve, reject) => {
+      const startTime = performance.now();
+      let lastRenderTime = -Infinity;
+      let lastSyncedFrame = 0;
+      let lastReportedPct = 0;
+      const targetFrameIntervalMs = 1000 / 32;
+
+      const tick = (now: number) => {
+        if (abortSignal?.aborted) {
+          reject(new Error('Grabación 3D cancelada por el usuario.'));
+          return;
+        }
+
+        const elapsed = now - startTime;
+
+        if (elapsed >= totalDurationMs) {
+          const lastIdx = frames.length - 1;
+          paint3DComposite(frames[lastIdx], frames[lastIdx], 1, lastIdx + 1);
+          if (lastSyncedFrame !== lastIdx) {
+            callbacks.onFrameIndexSync?.(lastIdx);
+          }
+          callbacks.onProgress?.(100);
+          flushTimerId = window.setTimeout(resolve, 60);
+          return;
+        }
+
+        if (now - lastRenderTime >= targetFrameIntervalMs) {
+          lastRenderTime = now;
+
+          let acc = 0;
+          let activeSeg = segments[segments.length - 1];
+          let segElapsed = 0;
+          for (const seg of segments) {
+            if (elapsed < acc + seg.durationMs) {
+              activeSeg = seg;
+              segElapsed = elapsed - acc;
+              break;
+            }
+            acc += seg.durationMs;
+          }
+
+          const tRaw = activeSeg.isTransition
+            ? Math.min(1, segElapsed / activeSeg.durationMs)
+            : 0;
+          const displayIdx = activeSeg.isTransition ? activeSeg.toIdx : activeSeg.fromIdx;
+
+          if (displayIdx !== lastSyncedFrame) {
+            lastSyncedFrame = displayIdx;
+            callbacks.onFrameIndexSync?.(displayIdx);
+          }
+
+          const pct = Math.min(99, Math.round((elapsed / totalDurationMs) * 100));
+          if (pct !== lastReportedPct) {
+            lastReportedPct = pct;
+            callbacks.onProgress?.(pct);
+          }
+
+          paint3DComposite(
+            frames[activeSeg.fromIdx],
+            frames[activeSeg.toIdx],
+            tRaw,
+            displayIdx + 1
+          );
+        }
+
+        rafId = requestAnimationFrame(tick);
+      };
+
+      rafId = requestAnimationFrame(tick);
+    });
+
+    if (recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    await stopPromise;
+
+    const finalMime = recorder.mimeType || mimeType || 'video/mp4';
+    const resolvedExt: 'mp4' | 'webm' = finalMime.includes('webm') ? 'webm' : extension;
+    const blob = new Blob(chunks, { type: finalMime });
+    objectUrl = URL.createObjectURL(blob);
+
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = `pizarra-tactica-3d-${new Date().toISOString().slice(0, 10)}.${resolvedExt}`;
+    a.click();
+
+    const urlToRevoke = objectUrl;
+    objectUrl = null;
+    window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 5000);
+
+    return { extension: resolvedExt, mimeType: finalMime };
+  } finally {
+    if (rafId) cancelAnimationFrame(rafId);
+    if (flushTimerId) window.clearTimeout(flushTimerId);
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // Ignore if already inactive
+      }
+    }
+    stream.getTracks().forEach((track) => track.stop());
+    chunks.length = 0;
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+    }
+    bridge.restoreLiveFrame();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}

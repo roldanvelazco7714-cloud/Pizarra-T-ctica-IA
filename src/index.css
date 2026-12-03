@@ -41,3 +41,12 @@
 .tactical-svg {
   touch-action: none;
 }
+
+/* Hide scrollbars cleanly for horizontal tablet header controls */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

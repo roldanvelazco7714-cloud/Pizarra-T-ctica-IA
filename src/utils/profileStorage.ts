@@ -5,7 +5,7 @@ import {
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
 import { sanitizeBoardState } from '../engine/polygonValidation';
-import { ensureSquadHasStaff } from './storage';
+import { migrateLegacyBoardState, migrateLegacySquad } from './storage';
 import {
   BoardState,
   SavedExercise,
@@ -46,7 +46,7 @@ function sanitizeProfile(profile: TrainerProfile): TrainerProfile {
     teamAppearance: profile.teamAppearance || DEFAULT_TEAM_APPEARANCE,
     squad:
       Array.isArray(profile.squad) && profile.squad.length > 0
-        ? ensureSquadHasStaff(profile.squad)
+        ? migrateLegacySquad(profile.squad)
         : DEFAULT_SQUAD,
     customSystems: Array.isArray(profile.customSystems) ? profile.customSystems : [],
     library: Array.isArray(profile.library)
@@ -56,7 +56,7 @@ function sanitizeProfile(profile: TrainerProfile): TrainerProfile {
             : ex
         )
       : STARTER_LIBRARY_EXERCISES,
-    boardState: sanitizeBoardState(profile.boardState || INITIAL_BOARD_STATE),
+    boardState: migrateLegacyBoardState(profile.boardState || INITIAL_BOARD_STATE),
   };
 }
 

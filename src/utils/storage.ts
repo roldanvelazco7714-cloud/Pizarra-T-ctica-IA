@@ -50,6 +50,24 @@ export function saveApiKey(key: string): void {
   }
 }
 
+const LEGACY_PROPER_NAMES = new Set<string>([
+  'Martín',
+  'López',
+  'Gómez',
+  'Silva',
+  'Acuña',
+  'Paredes',
+  'Enzo',
+  'Messi',
+  'Di María',
+  'Julián',
+  'Nico G.',
+  'Rulli',
+  'Palacios',
+  'Garnacho',
+  'Lautaro',
+]);
+
 export function ensureSquadHasStaff(squad: SquadPlayer[]): SquadPlayer[] {
   const hasStaffA = squad.some((p) => p.equipo === 'A' && p.rolEntidad === 'staff');
   const hasStaffB = squad.some((p) => p.equipo === 'B' && p.rolEntidad === 'staff');
@@ -61,6 +79,55 @@ export function ensureSquadHasStaff(squad: SquadPlayer[]): SquadPlayer[] {
   ];
 }
 
+/**
+ * Automatically migrates untouched legacy default squads containing real footballer names
+ * into the generic "Jugador 1..15" nomenclature while preserving custom user rosters and
+ * guaranteeing DT1/DT2/PF technical staff chips exist for both teams.
+ */
+export function migrateLegacySquad(squad: SquadPlayer[]): SquadPlayer[] {
+  const teamAPlayers = squad.filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff');
+  const legacyHitCount = teamAPlayers.filter((p) => LEGACY_PROPER_NAMES.has(p.nombre)).length;
+
+  let migrated = squad;
+  if (legacyHitCount >= 6) {
+    const defaultTeamA = DEFAULT_SQUAD.filter(
+      (p) => p.equipo === 'A' && p.rolEntidad !== 'staff'
+    );
+    const nonTeamA = squad.filter((p) => p.equipo !== 'A' || p.rolEntidad === 'staff');
+    migrated = [...defaultTeamA, ...nonTeamA];
+  }
+
+  return ensureSquadHasStaff(migrated);
+}
+
+/**
+ * Migrates legacy default proper names inside board keyframes into generic "Jugador <dorsal>"
+ * labels when detected, preserving any custom user-authored player names.
+ */
+export function migrateLegacyBoardState(state: BoardState): BoardState {
+  const sanitized = sanitizeBoardState(state);
+  const frames = sanitized.frames.map((frame) => {
+    const legacyHits = frame.jugadores.filter(
+      (p) => p.equipo === 'A' && p.rolEntidad !== 'staff' && LEGACY_PROPER_NAMES.has(p.nombre)
+    ).length;
+    if (legacyHits < 4) return frame;
+
+    return {
+      ...frame,
+      jugadores: frame.jugadores.map((p) =>
+        p.equipo === 'A' && p.rolEntidad !== 'staff' && LEGACY_PROPER_NAMES.has(p.nombre)
+          ? { ...p, nombre: `Jugador ${p.dorsal}` }
+          : p
+      ),
+    };
+  });
+
+  return {
+    ...sanitized,
+    frames,
+  };
+}
+
 export function loadSquad(): SquadPlayer[] {
   try {
     const parsed = safeJsonParse<SquadPlayer[]>(
@@ -68,7 +135,7 @@ export function loadSquad(): SquadPlayer[] {
       DEFAULT_SQUAD
     );
     return Array.isArray(parsed) && parsed.length > 0
-      ? ensureSquadHasStaff(parsed)
+      ? migrateLegacySquad(parsed)
       : DEFAULT_SQUAD;
   } catch {
     return DEFAULT_SQUAD;
@@ -144,7 +211,7 @@ export function loadBoardState(): BoardState {
       parsed.frames.length > 0 &&
       parsed.teamAppearance
     ) {
-      return sanitizeBoardState({
+      return migrateLegacyBoardState({
         ...INITIAL_BOARD_STATE,
         ...parsed,
         activeFrameIndex: Math.min(

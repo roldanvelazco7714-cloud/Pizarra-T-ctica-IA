@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Eye, EyeOff, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 
 const ACCESS_SESSION_KEY = 'pizarra_tactica_access_granted_v1';
@@ -34,18 +34,28 @@ export function clearAccessSession(): void {
 
 interface AccessGateProps {
   isAuthorized: boolean;
+  isSplashActive?: boolean;
   onAuthorized: () => void;
   children: React.ReactNode;
 }
 
 export const AccessGate: React.FC<AccessGateProps> = ({
   isAuthorized,
+  isSplashActive = false,
   onAuthorized,
   children,
 }) => {
   const [code, setCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Focus input smoothly only after SplashScreen finishes to prevent mobile/tablet keyboard flicker
+  useEffect(() => {
+    if (!isAuthorized && !isSplashActive) {
+      inputRef.current?.focus();
+    }
+  }, [isAuthorized, isSplashActive]);
 
   if (isAuthorized) {
     return <>{children}</>;
@@ -105,6 +115,7 @@ export const AccessGate: React.FC<AccessGateProps> = ({
             </label>
             <div className="relative">
               <input
+                ref={inputRef}
                 id="access-code-input"
                 type={showCode ? 'text' : 'password'}
                 value={code}
@@ -112,7 +123,6 @@ export const AccessGate: React.FC<AccessGateProps> = ({
                   setCode(e.target.value);
                   if (errorMsg) setErrorMsg(null);
                 }}
-                autoFocus
                 autoComplete="off"
                 placeholder="Ingresa tu código..."
                 className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl pl-3.5 pr-10 py-2.5 text-sm text-white font-mono tracking-wider"
