@@ -32,19 +32,23 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   } | null>(null);
 
   const onPitchIds = new Set(playersOnPitch.map((p) => p.id));
-  const teamACountOnPitch = playersOnPitch.filter((p) => p.equipo === 'A').length;
+  const teamACountOnPitch = playersOnPitch.filter(
+    (p) => p.equipo === 'A' && p.rolEntidad !== 'staff'
+  ).length;
 
-  // Top bar: Titulares Equipo A (supports up to 11 starters on pitch)
-  // Bottom bar: Suplentes Equipo A + Equipo B / Rival
+  // Top bar: Titulares Equipo A + Staff Técnico A
+  // Bottom bar: Suplentes Equipo A + Equipo B / Rival + Staff Técnico B
   const startersA = squad
-    .filter((p) => p.equipo === 'A' && p.esTitular)
+    .filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff' && p.esTitular)
     .sort((a, b) => a.dorsal - b.dorsal);
+  const staffA = squad.filter((p) => p.equipo === 'A' && p.rolEntidad === 'staff');
   const subsA = squad
-    .filter((p) => p.equipo === 'A' && !p.esTitular)
+    .filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff' && !p.esTitular)
     .sort((a, b) => a.dorsal - b.dorsal);
   const teamB = squad
-    .filter((p) => p.equipo === 'B')
+    .filter((p) => p.equipo === 'B' && p.rolEntidad !== 'staff')
     .sort((a, b) => a.dorsal - b.dorsal);
+  const staffB = squad.filter((p) => p.equipo === 'B' && p.rolEntidad === 'staff');
 
   const handlePointerDown = (e: React.PointerEvent, player: SquadPlayer) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -89,28 +93,43 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
 
   const renderChip = (player: SquadPlayer, team: TeamId) => {
     const isOnPitch = onPitchIds.has(player.id);
+    const isStaff = player.rolEntidad === 'staff';
     const bg = team === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
     const fg = team === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+    const badgeText = isStaff ? player.sigla || player.posicion : String(player.dorsal);
 
     return (
       <button
         key={player.id}
         type="button"
         onPointerDown={(e) => handlePointerDown(e, player)}
-        title={`${player.dorsal} ${player.nombre} (${player.posicion}) — Arrastra a la cancha o toca para ${isOnPitch ? 'quitar' : 'colocar'}`}
-        className={`group shrink-0 flex items-center gap-1.5 px-2 py-1 rounded-full border transition-all touch-none ${
+        title={`${isStaff ? `${badgeText} · ` : `${player.dorsal} `}${player.nombre} (${player.posicion}) — Arrastra a la cancha o toca para ${isOnPitch ? 'quitar' : 'colocar'}`}
+        className={`group shrink-0 flex items-center gap-1.5 px-2 py-1 ${
+          isStaff ? 'rounded-lg' : 'rounded-full'
+        } border transition-all touch-none ${
           isOnPitch
             ? 'bg-slate-800/90 border-emerald-500/70 ring-1 ring-emerald-500/30 opacity-95'
-            : 'bg-slate-900/90 border-slate-700 hover:border-slate-500'
+            : isStaff
+              ? 'bg-slate-950/95 border-amber-500/40 hover:border-amber-400'
+              : 'bg-slate-900/90 border-slate-700 hover:border-slate-500'
         }`}
       >
-        <span
-          className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold border-2 border-white/90 shadow-sm shrink-0"
-          style={{ backgroundColor: bg, color: fg }}
-        >
-          {player.dorsal}
-        </span>
-        <span className="text-xs font-semibold text-slate-100 max-w-[66px] truncate">
+        {isStaff ? (
+          <span
+            className="w-7 h-7 rounded-md flex items-center justify-center text-[10px] font-black border-2 shadow-sm shrink-0 bg-slate-900 text-amber-300"
+            style={{ borderColor: bg }}
+          >
+            {badgeText}
+          </span>
+        ) : (
+          <span
+            className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold border-2 border-white/90 shadow-sm shrink-0"
+            style={{ backgroundColor: bg, color: fg }}
+          >
+            {badgeText}
+          </span>
+        )}
+        <span className="text-xs font-semibold text-slate-100 max-w-[78px] truncate">
           {player.nombre}
         </span>
         {isOnPitch && (
@@ -139,6 +158,15 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
 
         <div className="flex-1 flex items-center gap-1.5 overflow-x-auto custom-scrollbar py-0.5">
           {startersA.map((p) => renderChip(p, 'A'))}
+          {staffA.length > 0 && (
+            <>
+              <div className="w-px h-5 bg-slate-700 shrink-0 mx-1" />
+              <span className="text-[10px] uppercase tracking-wider text-amber-400 font-bold shrink-0 px-1">
+                Staff A
+              </span>
+              {staffA.map((s) => renderChip(s, 'A'))}
+            </>
+          )}
         </div>
       </div>
     );
@@ -169,6 +197,15 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
           Rival
         </span>
         {teamB.map((p) => renderChip(p, 'B'))}
+        {staffB.length > 0 && (
+          <>
+            <div className="w-px h-5 bg-slate-700 shrink-0 mx-1" />
+            <span className="text-[10px] uppercase tracking-wider text-amber-400 font-bold shrink-0 px-1">
+              Staff B
+            </span>
+            {staffB.map((s) => renderChip(s, 'B'))}
+          </>
+        )}
       </div>
     </div>
   );

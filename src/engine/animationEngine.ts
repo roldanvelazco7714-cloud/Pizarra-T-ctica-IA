@@ -444,8 +444,11 @@ export function placeSquadPlayerInState(
   if (!frame) return { nextState: state };
 
   const exists = frame.jugadores.some((p) => p.id === player.id);
-  if (!exists && player.equipo === 'A') {
-    const teamACount = frame.jugadores.filter((p) => p.equipo === 'A').length;
+  const isStaff = player.rolEntidad === 'staff';
+  if (!exists && !isStaff && player.equipo === 'A') {
+    const teamACount = frame.jugadores.filter(
+      (p) => p.equipo === 'A' && p.rolEntidad !== 'staff'
+    ).length;
     if (teamACount >= 11) {
       return {
         nextState: state,
@@ -465,9 +468,11 @@ export function placeSquadPlayerInState(
         {
           id: player.id,
           dorsal: player.dorsal,
+          sigla: player.sigla,
           nombre: player.nombre,
           posicion: player.posicion,
           equipo: player.equipo,
+          rolEntidad: player.rolEntidad || 'jugador',
           x: safeX,
           y: safeY,
         },
@@ -646,7 +651,10 @@ export function applyTeamFormationInState(
 ): BoardState {
   return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
     ...frame,
-    jugadores: [...frame.jugadores.filter((p) => p.equipo !== team), ...placedPlayers],
+    jugadores: [
+      ...frame.jugadores.filter((p) => p.equipo !== team || p.rolEntidad === 'staff'),
+      ...placedPlayers,
+    ],
   }));
 }
 

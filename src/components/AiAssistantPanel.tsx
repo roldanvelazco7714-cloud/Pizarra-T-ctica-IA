@@ -100,6 +100,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     mimeType: string;
     previewUrl: string;
   } | null>(null);
+  const [uploadedVideo, setUploadedVideo] = useState<{
+    base64: string;
+    mimeType: string;
+    previewUrl: string;
+    fileName: string;
+    sizeMb: string;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [retryStatus, setRetryStatus] = useState<string | null>(null);
@@ -113,6 +120,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const requestAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const videoPreviewUrlRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
 
   const showTimedToast = (msg: string) => {
@@ -136,6 +144,15 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   }, [uploadedImg]);
 
   useEffect(() => {
+    const prevUrl = videoPreviewUrlRef.current;
+    const nextUrl = uploadedVideo?.previewUrl ?? null;
+    if (prevUrl && prevUrl !== nextUrl && prevUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    videoPreviewUrlRef.current = nextUrl;
+  }, [uploadedVideo]);
+
+  useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
       requestAbortRef.current?.abort();
@@ -144,6 +161,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       }
       if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
         URL.revokeObjectURL(previewUrlRef.current);
+      }
+      if (videoPreviewUrlRef.current && videoPreviewUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(videoPreviewUrlRef.current);
       }
     };
   }, []);
@@ -286,12 +306,63 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       img.src = objectUrl;
     });
 
+  const readFileAsBase64 = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        resolve(res.split(',')[1] || '');
+      };
+      reader.onerror = () => reject(new Error('No se pudo leer el archivo seleccionado.'));
+      reader.readAsDataURL(file);
+    });
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setError(null);
+
+    const lowerName = file.name.toLowerCase();
+    const isVideo =
+      file.type.startsWith('video/') ||
+      lowerName.endsWith('.mp4') ||
+      lowerName.endsWith('.webm') ||
+      lowerName.endsWith('.mov');
+
+    if (isVideo) {
+      const MAX_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB
+      if (file.size > MAX_VIDEO_BYTES) {
+        setError('El video supera el límite máximo de 25 MB. Recorta o comprime el clip antes de subirlo.');
+        return;
+      }
+      try {
+        const base64 = await readFileAsBase64(file);
+        const mimeType =
+          file.type ||
+          (lowerName.endsWith('.webm')
+            ? 'video/webm'
+            : lowerName.endsWith('.mov')
+              ? 'video/quicktime'
+              : 'video/mp4');
+        const previewUrl = URL.createObjectURL(file);
+        setUploadedImg(null);
+        setUploadedVideo({
+          base64,
+          mimeType,
+          previewUrl,
+          fileName: file.name,
+          sizeMb: (file.size / (1024 * 1024)).toFixed(1),
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Error al procesar el video.');
+      }
+      return;
+    }
+
     try {
       const compressed = await downscaleImageFile(file);
+      setUploadedVideo(null);
       setUploadedImg(compressed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al cargar la imagen.');
@@ -347,6 +418,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
             : null,
+          uploadedVideo: uploadedVideo
+            ? {
+                base64: uploadedVideo.base64,
+                mimeType: uploadedVideo.mimeType,
+                fileName: uploadedVideo.fileName,
+              }
+            : null,
           boardCapture,
           onRetry: (attempt, maxAttempts, delayMs) => {
             setRetryStatus(
@@ -360,6 +438,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setRetryStatus(null);
       setResult(data);
       onResultGenerated?.(data);
+      if (uploadedVideo && data.escenarios.length > 0) {
+        onLoadScenario(data.escenarios[0]);
+        showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
+      }
     } catch (err) {
       setRetryStatus(null);
       setError(
@@ -652,12 +734,41 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             </div>
           )}
 
+          {/* Uploaded Video Mini-Player Preview (Directive 6) */}
+          {uploadedVideo && (
+            <div className="relative rounded-xl overflow-hidden border border-emerald-500/50 bg-slate-950 p-1.5 space-y-1">
+              <video
+                src={uploadedVideo.previewUrl}
+                controls
+                muted
+                playsInline
+                className="w-full max-h-36 rounded-lg bg-black object-contain"
+              />
+              <div className="flex items-center justify-between px-1 text-[10px] text-slate-300">
+                <span className="truncate font-semibold max-w-[200px]">
+                  {uploadedVideo.fileName}
+                </span>
+                <span className="text-emerald-400 font-mono shrink-0">
+                  {uploadedVideo.sizeMb} MB / 25 MB
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUploadedVideo(null)}
+                title="Quitar video"
+                className="absolute top-2.5 right-2.5 p-1 rounded-full bg-slate-900/90 text-slate-200 hover:text-red-400 border border-slate-700"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Action Buttons */}
           <div className="grid grid-cols-2 gap-2">
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -668,7 +779,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               className="min-h-[42px] px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
             >
               <ImagePlus className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>Subir Foto/Diagrama</span>
+              <span>Subir Foto / Video</span>
             </button>
 
             <button

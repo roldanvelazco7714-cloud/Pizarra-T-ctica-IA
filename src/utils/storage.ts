@@ -1,5 +1,7 @@
 import {
   DEFAULT_SQUAD,
+  DEFAULT_STAFF_A,
+  DEFAULT_STAFF_B,
   INITIAL_BOARD_STATE,
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
@@ -48,13 +50,26 @@ export function saveApiKey(key: string): void {
   }
 }
 
+export function ensureSquadHasStaff(squad: SquadPlayer[]): SquadPlayer[] {
+  const hasStaffA = squad.some((p) => p.equipo === 'A' && p.rolEntidad === 'staff');
+  const hasStaffB = squad.some((p) => p.equipo === 'B' && p.rolEntidad === 'staff');
+  if (hasStaffA && hasStaffB) return squad;
+  return [
+    ...squad,
+    ...(hasStaffA ? [] : DEFAULT_STAFF_A),
+    ...(hasStaffB ? [] : DEFAULT_STAFF_B),
+  ];
+}
+
 export function loadSquad(): SquadPlayer[] {
   try {
     const parsed = safeJsonParse<SquadPlayer[]>(
       localStorage.getItem(STORAGE_KEYS.SQUAD),
       DEFAULT_SQUAD
     );
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_SQUAD;
+    return Array.isArray(parsed) && parsed.length > 0
+      ? ensureSquadHasStaff(parsed)
+      : DEFAULT_SQUAD;
   } catch {
     return DEFAULT_SQUAD;
   }

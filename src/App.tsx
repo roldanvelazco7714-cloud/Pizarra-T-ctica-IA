@@ -19,6 +19,7 @@ import {
   Clapperboard,
   PenTool,
   FilePlus2,
+  Box,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -96,6 +97,8 @@ import {
 import { exportBoardAnimationToVideo } from './utils/exportVideo';
 import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
+import { Pitch3DView } from './components/Pitch3DView';
+import { SplashScreen } from './components/SplashScreen';
 import { PlayerDock } from './components/PlayerDock';
 import { LeftToolbar } from './components/LeftToolbar';
 import { TimelineBar } from './components/TimelineBar';
@@ -115,6 +118,7 @@ const PITCH_MODE_LABELS: Array<{ id: PitchMode; label: string; short: string }> 
   { id: 'f11', label: 'Fútbol 11', short: 'F11' },
   { id: 'f9', label: 'Fútbol 9', short: 'F9' },
   { id: 'media', label: 'Media Cancha', short: '1/2' },
+  { id: 'area', label: 'Área Grande', short: 'Área' },
   { id: 'liso', label: 'Campo Liso', short: 'Liso' },
 ];
 
@@ -160,6 +164,8 @@ export function App() {
     profiles.find((p) => p.id === activeProfileId) || profiles[0];
 
   // Tool & UI States
+  const [showSplash, setShowSplash] = useState(true);
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
   const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
   const [drawColor, setDrawColor] = useState<string>('#ffffff');
@@ -965,6 +971,8 @@ export function App() {
 
   return (
     <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
+
       {/* TOP APP BAR */}
       <header className="shrink-0 h-12 bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2 z-30">
         {/* Brand */}
@@ -1008,6 +1016,38 @@ export function App() {
                 </button>
               );
             })}
+          </div>
+
+          <div
+            className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5"
+            title="Alternar visualización 2D / 3D en tiempo real"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('2d')}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition-all ${
+                viewMode === '2d'
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              2D
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedItem(null);
+                setViewMode('3d');
+              }}
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                viewMode === '3d'
+                  ? 'bg-indigo-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Box className="w-3 h-3" />
+              <span>3D</span>
+            </button>
           </div>
 
           <div
@@ -1175,45 +1215,58 @@ export function App() {
             onOpenSquadModal={handleOpenSquadModal}
           />
 
-          {/* Central Tactical Pitch Container */}
+          {/* Central Tactical Pitch Container (2D SVG / Real-Time 3D WebGL) */}
           <div className="flex-1 min-h-0 p-1.5 sm:p-2.5 flex items-center justify-center relative overflow-hidden">
-            <PitchSVG
-              svgRef={svgRef}
-              boardCaptureRef={boardContainerRef}
-              activeFrameId={currentFrame.id}
-              pitchMode={boardState.pitchMode}
-              toolMode={toolMode}
-              zoneShape={zoneShape}
-              drawColor={drawColor}
-              shapeFillColor={shapeFillColor}
-              shapeStrokeColor={shapeStrokeColor}
-              shapeFillOpacity={shapeFillOpacity}
-              players={currentFrame.jugadores}
-              balls={currentFrame.pelotas}
-              equipment={boardState.equipment}
-              arrows={currentFrame.flechas}
-              zones={currentFrame.zonas}
-              texts={currentFrame.textos || []}
-              teamAppearance={boardState.teamAppearance}
-              isPlaying={isPlaying}
-              cleanCaptureMode={isCapturingClean || isExportingVideo}
-              transitionMs={transitionMs}
-              selectedItem={selectedItem}
-              onSelectItem={setSelectedItem}
-              onMovePlayer={handleMovePlayer}
-              onMoveBall={handleMoveBall}
-              onMoveEquipment={handleMoveEquipment}
-              onAddArrow={handleAddArrow}
-              onAddZone={handleAddZone}
-              onAddText={handleAddText}
-              onMoveText={handleMoveText}
-              onDeleteText={handleDeleteText}
-              onDeleteArrow={handleDeleteArrow}
-              onDeleteZone={handleDeleteZone}
-              onDeleteEquipment={handleDeleteEquipment}
-              onDeleteBall={handleDeleteBall}
-              onRemovePlayerFromPitch={handleRemovePlayerFromPitch}
-            />
+            {viewMode === '3d' ? (
+              <Pitch3DView
+                pitchMode={boardState.pitchMode}
+                players={currentFrame.jugadores}
+                balls={currentFrame.pelotas}
+                equipment={boardState.equipment}
+                arrows={currentFrame.flechas}
+                zones={currentFrame.zonas}
+                teamAppearance={boardState.teamAppearance}
+                isPlaying={isPlaying}
+              />
+            ) : (
+              <PitchSVG
+                svgRef={svgRef}
+                boardCaptureRef={boardContainerRef}
+                activeFrameId={currentFrame.id}
+                pitchMode={boardState.pitchMode}
+                toolMode={toolMode}
+                zoneShape={zoneShape}
+                drawColor={drawColor}
+                shapeFillColor={shapeFillColor}
+                shapeStrokeColor={shapeStrokeColor}
+                shapeFillOpacity={shapeFillOpacity}
+                players={currentFrame.jugadores}
+                balls={currentFrame.pelotas}
+                equipment={boardState.equipment}
+                arrows={currentFrame.flechas}
+                zones={currentFrame.zonas}
+                texts={currentFrame.textos || []}
+                teamAppearance={boardState.teamAppearance}
+                isPlaying={isPlaying}
+                cleanCaptureMode={isCapturingClean || isExportingVideo}
+                transitionMs={transitionMs}
+                selectedItem={selectedItem}
+                onSelectItem={setSelectedItem}
+                onMovePlayer={handleMovePlayer}
+                onMoveBall={handleMoveBall}
+                onMoveEquipment={handleMoveEquipment}
+                onAddArrow={handleAddArrow}
+                onAddZone={handleAddZone}
+                onAddText={handleAddText}
+                onMoveText={handleMoveText}
+                onDeleteText={handleDeleteText}
+                onDeleteArrow={handleDeleteArrow}
+                onDeleteZone={handleDeleteZone}
+                onDeleteEquipment={handleDeleteEquipment}
+                onDeleteBall={handleDeleteBall}
+                onRemovePlayerFromPitch={handleRemovePlayerFromPitch}
+              />
+            )}
 
             {/* Contextual Action Pill for Selected Item (Anchor Lock, Volumetric Scale, Rotate, Delete) */}
             {selectedItem && toolMode === 'mover' && !isPlaying && !isExportingVideo && (
@@ -1423,21 +1476,35 @@ export function App() {
           style={{ left: externalDrag.x, top: externalDrag.y }}
         >
           {externalDrag.kind === 'player' ? (
-            <div
-              className="w-10 h-10 rounded-full border-2 border-white shadow-2xl flex items-center justify-center font-extrabold text-sm"
-              style={{
-                backgroundColor:
-                  externalDrag.player.equipo === 'A'
-                    ? boardState.teamAppearance.colorA
-                    : boardState.teamAppearance.colorB,
-                color:
-                  externalDrag.player.equipo === 'A'
-                    ? boardState.teamAppearance.colorTextoA
-                    : boardState.teamAppearance.colorTextoB,
-              }}
-            >
-              {externalDrag.player.dorsal}
-            </div>
+            externalDrag.player.rolEntidad === 'staff' ? (
+              <div
+                className="w-10 h-10 rounded-lg border-2 shadow-2xl flex items-center justify-center font-black text-xs bg-slate-900 text-amber-300"
+                style={{
+                  borderColor:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorA
+                      : boardState.teamAppearance.colorB,
+                }}
+              >
+                {externalDrag.player.sigla || externalDrag.player.posicion}
+              </div>
+            ) : (
+              <div
+                className="w-10 h-10 rounded-full border-2 border-white shadow-2xl flex items-center justify-center font-extrabold text-sm"
+                style={{
+                  backgroundColor:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorA
+                      : boardState.teamAppearance.colorB,
+                  color:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorTextoA
+                      : boardState.teamAppearance.colorTextoB,
+                }}
+              >
+                {externalDrag.player.dorsal}
+              </div>
+            )
           ) : (
             <div className="px-3 py-1.5 rounded-full bg-emerald-600 text-white border border-white/80 text-xs font-bold shadow-2xl uppercase">
               + {externalDrag.eqType}

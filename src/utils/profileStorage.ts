@@ -5,6 +5,7 @@ import {
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
 import { sanitizeBoardState } from '../engine/polygonValidation';
+import { ensureSquadHasStaff } from './storage';
 import {
   BoardState,
   SavedExercise,
@@ -43,7 +44,10 @@ function sanitizeProfile(profile: TrainerProfile): TrainerProfile {
       ...(profile.preferences || {}),
     },
     teamAppearance: profile.teamAppearance || DEFAULT_TEAM_APPEARANCE,
-    squad: Array.isArray(profile.squad) && profile.squad.length > 0 ? profile.squad : DEFAULT_SQUAD,
+    squad:
+      Array.isArray(profile.squad) && profile.squad.length > 0
+        ? ensureSquadHasStaff(profile.squad)
+        : DEFAULT_SQUAD,
     customSystems: Array.isArray(profile.customSystems) ? profile.customSystems : [],
     library: Array.isArray(profile.library)
       ? profile.library.map((ex) =>

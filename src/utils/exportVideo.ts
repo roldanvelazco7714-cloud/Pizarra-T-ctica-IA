@@ -338,6 +338,51 @@ function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode
     ctx.beginPath();
     ctx.arc(sv(955), sv(620), sv(18), Math.PI, Math.PI * 1.5);
     ctx.stroke();
+  } else if (pitchMode === 'area') {
+    ctx.lineWidth = sv(3.2);
+    ctx.beginPath();
+    ctx.moveTo(sv(35), sv(25));
+    ctx.lineTo(sv(935), sv(25));
+    ctx.lineTo(sv(935), sv(625));
+    ctx.lineTo(sv(35), sv(625));
+    ctx.stroke();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.lineWidth = sv(1.8);
+    ctx.setLineDash([sv(10), sv(8)]);
+    ctx.beginPath();
+    ctx.moveTo(sv(35), sv(25));
+    ctx.lineTo(sv(35), sv(625));
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.lineWidth = sv(3);
+    ctx.strokeRect(sv(395), sv(75), sv(540), sv(500));
+    ctx.strokeRect(sv(755), sv(195), sv(180), sv(260));
+    ctx.beginPath();
+    ctx.arc(sv(575), sv(325), sv(5), 0, Math.PI * 2);
+    ctx.fill();
+
+    const areaArcAngle = Math.acos(180 / 215);
+    ctx.beginPath();
+    ctx.arc(sv(575), sv(325), sv(215), Math.PI - areaArcAngle, Math.PI + areaArcAngle);
+    ctx.stroke();
+
+    drawGoalNetPattern(ctx, sv(935), sv(250), sv(36), sv(150), '#ffffff', sv(4));
+
+    ctx.lineWidth = sv(2.6);
+    ctx.beginPath();
+    ctx.arc(sv(935), sv(25), sv(26), Math.PI / 2, Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(sv(935), sv(625), sv(26), Math.PI, Math.PI * 1.5);
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.48)';
+    ctx.font = `700 ${sv(13)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('ÁREA GRANDE — PELOTA PARADA', sv(485), sv(46));
   } else {
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
     ctx.lineWidth = sv(2.2);
@@ -681,24 +726,47 @@ function drawPlayers(
     ctx.lineDashOffset = 0;
     ctx.translate(px, py);
 
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-    ctx.beginPath();
-    ctx.arc(0, sv(3), sv(18), 0, Math.PI * 2);
-    ctx.fill();
+    if (player.rolEntidad === 'staff') {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.4)';
+      drawRoundedRect(ctx, sv(-17), sv(-14), sv(34), sv(34), sv(8));
+      ctx.fill();
 
-    ctx.fillStyle = fill;
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = sv(2.4);
-    ctx.beginPath();
-    ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = fill;
+      ctx.lineWidth = sv(3);
+      drawRoundedRect(ctx, sv(-17), sv(-17), sv(34), sv(34), sv(8));
+      ctx.fill();
+      ctx.stroke();
 
-    ctx.fillStyle = textCol;
-    ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(player.dorsal), 0, sv(1));
+      ctx.fillStyle = '#f59e0b';
+      drawRoundedRect(ctx, sv(-11), sv(-17), sv(22), sv(4), sv(2));
+      ctx.fill();
+
+      ctx.fillStyle = '#fde68a';
+      ctx.font = `900 ${sv(11.5)}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(player.sigla || player.posicion || 'DT', 0, sv(2));
+    } else {
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+      ctx.beginPath();
+      ctx.arc(0, sv(3), sv(18), 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = sv(2.4);
+      ctx.beginPath();
+      ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = textCol;
+      ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(player.dorsal), 0, sv(1));
+    }
 
     const shortName = getDisplayPlayerName(player.nombre);
     if (shortName) {

@@ -197,6 +197,48 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode }>(({ pitchMode }) => (
       </>
     )}
 
+    {pitchMode === 'area' && (
+      <>
+        {/* Último tercio a escala ampliada — Pelota Parada */}
+        <path d="M 35 25 L 935 25 L 935 625 L 35 625" strokeWidth="3.2" />
+        <line x1="35" y1="25" x2="35" y2="625" strokeWidth="1.8" strokeOpacity="0.35" strokeDasharray="10 8" />
+        {/* Área Grande */}
+        <rect x="395" y="75" width="540" height="500" strokeWidth="3" />
+        {/* Área Chica */}
+        <rect x="755" y="195" width="180" height="260" strokeWidth="3" />
+        {/* Punto Penal */}
+        <circle cx="575" cy="325" r="5" fill="#ffffff" stroke="none" />
+        {/* Semicírculo / Medialuna */}
+        <path d="M 395 207.4 A 215 215 0 0 0 395 442.6" strokeWidth="3" />
+        {/* Arco reglamentario 3D de alto contraste */}
+        <g>
+          <rect x="935" y="248" width="38" height="154" fill="#020617" fillOpacity="0.38" stroke="none" />
+          <rect x="935" y="250" width="36" height="150" fill="url(#goal-net)" fillOpacity="0.6" stroke="#cbd5e1" strokeWidth="1.6" strokeOpacity="0.78" />
+          <line x1="935" y1="250" x2="971" y2="258" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
+          <line x1="935" y1="400" x2="971" y2="392" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
+          <path d="M 971 250 L 935 250 L 935 400 L 971 400" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+          <circle cx="935" cy="250" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+          <circle cx="935" cy="400" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+        </g>
+        {/* Vértices de Córner */}
+        <path d="M 909 25 A 26 26 0 0 0 935 51" strokeWidth="2.6" />
+        <path d="M 935 599 A 26 26 0 0 0 909 625" strokeWidth="2.6" />
+        <text
+          x="485"
+          y="46"
+          textAnchor="middle"
+          fill="#ffffff"
+          fillOpacity="0.48"
+          stroke="none"
+          fontSize="13"
+          fontWeight="700"
+          letterSpacing="3"
+        >
+          ÁREA GRANDE — PELOTA PARADA
+        </text>
+      </>
+    )}
+
     {pitchMode === 'liso' && (
       <>
         <rect x="35" y="30" width="930" height="590" strokeWidth="2.2" strokeOpacity="0.55" strokeDasharray="10 6" />
@@ -1229,40 +1271,84 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                         : 'pointer-events-none'
                   }
                 >
-                  <circle cx="0" cy="3" r="18" fill="#000000" fillOpacity="0.38" />
-                  {isSelected && (
-                    <circle
-                      cx="0"
-                      cy="0"
-                      r="23"
-                      fill="none"
-                      stroke="#facc15"
-                      strokeWidth="2.5"
-                      strokeDasharray="4 3"
-                    />
+                  {player.rolEntidad === 'staff' ? (
+                    <>
+                      <rect x="-17" y="-14" width="34" height="34" rx="8" fill="#000000" fillOpacity="0.4" />
+                      {isSelected && (
+                        <rect
+                          x="-22"
+                          y="-22"
+                          width="44"
+                          height="44"
+                          rx="11"
+                          fill="none"
+                          stroke="#facc15"
+                          strokeWidth="2.5"
+                          strokeDasharray="4 3"
+                        />
+                      )}
+                      <rect
+                        x="-17"
+                        y="-17"
+                        width="34"
+                        height="34"
+                        rx="8"
+                        fill="#0f172a"
+                        stroke={fillColor}
+                        strokeWidth="3"
+                      />
+                      <rect x="-11" y="-17" width="22" height="4" rx="2" fill="#f59e0b" />
+                      <text
+                        x="0"
+                        y="2"
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill="#fde68a"
+                        fontSize="11.5"
+                        fontWeight="900"
+                        fontFamily="system-ui, -apple-system, sans-serif"
+                      >
+                        {player.sigla || player.posicion || 'DT'}
+                      </text>
+                    </>
+                  ) : (
+                    <>
+                      <circle cx="0" cy="3" r="18" fill="#000000" fillOpacity="0.38" />
+                      {isSelected && (
+                        <circle
+                          cx="0"
+                          cy="0"
+                          r="23"
+                          fill="none"
+                          stroke="#facc15"
+                          strokeWidth="2.5"
+                          strokeDasharray="4 3"
+                        />
+                      )}
+
+                      <circle
+                        cx="0"
+                        cy="0"
+                        r="18"
+                        fill={fillColor}
+                        stroke="#ffffff"
+                        strokeWidth="2.4"
+                      />
+
+                      <text
+                        x="0"
+                        y="1"
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={textColor}
+                        fontSize="14"
+                        fontWeight="800"
+                        fontFamily="system-ui, -apple-system, sans-serif"
+                      >
+                        {player.dorsal}
+                      </text>
+                    </>
                   )}
-
-                  <circle
-                    cx="0"
-                    cy="0"
-                    r="18"
-                    fill={fillColor}
-                    stroke="#ffffff"
-                    strokeWidth="2.4"
-                  />
-
-                  <text
-                    x="0"
-                    y="1"
-                    textAnchor="middle"
-                    dominantBaseline="central"
-                    fill={textColor}
-                    fontSize="14"
-                    fontWeight="800"
-                    fontFamily="system-ui, -apple-system, sans-serif"
-                  >
-                    {player.dorsal}
-                  </text>
 
                   {player.anchored && !cleanCaptureMode && (
                     <g transform="translate(14, -14)">

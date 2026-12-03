@@ -36,6 +36,7 @@ const PITCH_NAMES: Record<PitchMode, string> = {
   f11: 'Fútbol 11 Completo',
   f9: 'Fútbol 9',
   media: 'Media Cancha',
+  area: 'Área Grande (Pelota Parada)',
   liso: 'Campo Liso (Entrenamiento)',
 };
 

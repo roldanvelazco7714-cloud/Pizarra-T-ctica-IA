@@ -1,4 +1,4 @@
-export type PitchMode = 'f11' | 'f9' | 'media' | 'liso';
+export type PitchMode = 'f11' | 'f9' | 'media' | 'area' | 'liso';
 
 export type BoardWorkMode = 'static' | 'animation';
 
@@ -18,21 +18,27 @@ export type EquipmentType = 'pelota' | 'cono' | 'plato' | 'valla' | 'escalera' |
 
 export type TeamId = 'A' | 'B';
 
+export type EntityRole = 'jugador' | 'staff';
+
 export interface SquadPlayer {
   id: string;
   dorsal: number;
+  sigla?: string; // e.g. 'DT1', 'DT2', 'PF' for technical staff
   nombre: string;
   posicion: string;
   equipo: TeamId;
   esTitular: boolean;
+  rolEntidad?: EntityRole;
 }
 
 export interface PitchPlayer {
   id: string;
   dorsal: number;
+  sigla?: string; // e.g. 'DT1', 'DT2', 'PF' for technical staff
   nombre: string;
   posicion?: string;
   equipo: TeamId;
+  rolEntidad?: EntityRole;
   x: number; // 0..100 normalized
   y: number; // 0..100 normalized
   anchored?: boolean; // kinematic lock in keyframes

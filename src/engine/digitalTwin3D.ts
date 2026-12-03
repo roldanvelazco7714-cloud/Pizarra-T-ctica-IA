@@ -75,8 +75,15 @@ export function buildDigitalTwinScene3D(
   const clean = sanitizeBoardState(boardState);
   const frame = clean.frames[frameIndex] || clean.frames[0];
 
-  const lengthM = clean.pitchMode === 'f9' ? 75 : clean.pitchMode === 'media' ? 52.5 : FIFA_PITCH_LENGTH_M;
-  const widthM = clean.pitchMode === 'f9' ? 50 : FIFA_PITCH_WIDTH_M;
+  const lengthM =
+    clean.pitchMode === 'f9'
+      ? 75
+      : clean.pitchMode === 'media'
+        ? 52.5
+        : clean.pitchMode === 'area'
+          ? 36
+          : FIFA_PITCH_LENGTH_M;
+  const widthM = clean.pitchMode === 'f9' ? 50 : clean.pitchMode === 'area' ? 56 : FIFA_PITCH_WIDTH_M;
 
   const entities: DigitalTwinEntity3D[] = [];
 

@@ -43,11 +43,15 @@ export const SquadModal: React.FC<SquadModalProps> = ({
   if (!isOpen) return null;
 
   const teamPlayers = squad
-    .filter((p) => p.equipo === activeTab)
+    .filter((p) => p.equipo === activeTab && p.rolEntidad !== 'staff')
     .sort((a, b) => {
       if (a.esTitular !== b.esTitular) return a.esTitular ? -1 : 1;
       return a.dorsal - b.dorsal;
     });
+
+  const teamStaff = squad.filter(
+    (p) => p.equipo === activeTab && p.rolEntidad === 'staff'
+  );
 
   const handleAddPlayer = (e: React.FormEvent) => {
     e.preventDefault();
@@ -389,6 +393,38 @@ export const SquadModal: React.FC<SquadModalProps> = ({
               </div>
             ))}
           </div>
+          {/* Technical Staff List (Directive 3) */}
+          {teamStaff.length > 0 && (
+            <div className="pt-2 border-t border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-amber-300">
+                  Cuerpo Técnico ({teamStaff.length})
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Fichas diferenciadas para zona técnica / estaciones
+                </span>
+              </div>
+              {teamStaff.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center gap-2 bg-slate-950/90 border border-amber-500/30 rounded-xl px-2.5 py-1.5"
+                >
+                  <span className="w-12 py-1 rounded-md bg-slate-900 border border-amber-500/50 text-[11px] font-black text-amber-300 text-center">
+                    {s.sigla || s.posicion}
+                  </span>
+                  <input
+                    type="text"
+                    value={s.nombre}
+                    onChange={(e) => handleEditPlayerField(s.id, 'nombre', e.target.value)}
+                    className="flex-1 min-w-[90px] bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs text-white"
+                  />
+                  <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-amber-950/60 border border-amber-500/40 text-amber-300">
+                    Staff
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </div>

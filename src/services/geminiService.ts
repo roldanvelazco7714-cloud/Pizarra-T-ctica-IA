@@ -155,7 +155,7 @@ function formatGeminiError(err: unknown): string {
   return msg || `Error inesperado al consultar ${GEMINI_MODEL_ID}.`;
 }
 
-const VALID_PITCH_MODES = new Set<PitchMode>(['f11', 'f9', 'media', 'liso']);
+const VALID_PITCH_MODES = new Set<PitchMode>(['f11', 'f9', 'media', 'area', 'liso']);
 const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'pelota',
   'cono',
@@ -284,7 +284,7 @@ const EXERCISE_RESPONSE_SCHEMA: Schema = {
           descripcion: { type: Type.STRING },
           tipoCancha: {
             type: Type.STRING,
-            enum: ['f11', 'f9', 'media', 'liso'],
+            enum: ['f11', 'f9', 'media', 'area', 'liso'],
           },
           materialesEnCancha: {
             type: Type.ARRAY,
@@ -383,7 +383,9 @@ REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
 - x=0 es la línea de fondo izquierda (arco Equipo A) y x=100 es la línea de fondo derecha (arco Equipo B).
 - y=0 es la banda superior y y=100 es la banda inferior. Mantén jugadores y materiales dentro de x:[5..95], y:[8..92].
 - Si tipoCancha es "media", la línea de mediocampo está a la izquierda (x≈5) y el arco grande está a la derecha (x≈95).
+- Si tipoCancha es "area", es una vista ampliada del último tercio (pelota parada) con el arco reglamentario único a la derecha (x≈93.5), área grande entre x:40..93.5 y punto penal en x≈57.5, y=50.
 - Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la animación entre pasos sea fluida y realista.
+- Cuando recibas un VIDEO (ya sea una animación de pizarra digital 2D/3D como TacticalPad o una grabación real de entrenamiento en campo), analiza la secuencia cronológica completa: identifica los grupos/equipos por el color de su indumentaria o pechera (Equipo A vs Equipo B), rastrea la trayectoria del balón y los desplazamientos tácticos, y devuelve al menos 3 a 5 fotogramas clave cronológicos (Paso 1, Paso 2, Paso 3...) con coordenadas (x, y) normalizadas (0..100) y flechas de pase/movimiento para poblar automáticamente la línea de tiempo de animación.
 - Incluye siempre al menos 2 escenarios (por ejemplo "Ejercicio Base" y "Variante / Progresión") y al menos 2 o 3 fotogramas por escenario mostrando la secuencia táctica (pases con flechas tipo "pase" en #ffffff o #38bdf8, y desmarques/coberturas con flechas tipo "movimiento" en #facc15).
 - Todo el texto debe estar en español técnico futbolístico claro y práctico.`;
 
@@ -397,6 +399,7 @@ export interface CoachAiPromptInput {
   materialesDisponibles?: string;
   pitchModeActual?: PitchMode;
   uploadedImage?: { base64: string; mimeType: string } | null;
+  uploadedVideo?: { base64: string; mimeType: string; fileName?: string } | null;
   boardCapture?: { base64: string; mimeType: string } | null;
   onRetry?: (attempt: number, maxAttempts: number, delayMs: number) => void;
 }
@@ -506,6 +509,10 @@ export async function generateTacticalExercise(
     input.uploadedImage
       ? 'Se adjunta una foto/diagrama táctico de referencia. Interprétalo y transfórmalo en un ejercicio estructurado y animable.\n\n'
       : ''
+  }${
+    input.uploadedVideo
+      ? 'Misión de Video Multimodal: Se adjunta un archivo de video (puede ser una animación de pizarra digital 2D/3D como TacticalPad o una grabación real de entrenamiento en campo). Identifica a los equipos/grupos por color de indumentaria o pechera, rastrea la trayectoria del balón y reconstruye la jugada en una secuencia cronológica de fotogramas clave (Paso 1, Paso 2, Paso 3, Paso 4...) con coordenadas (x, y) normalizadas (0..100) listas para reproducirse en la línea de tiempo.\n\n'
+      : ''
   }Parámetros del Entrenador:
 ${structuredContext || '- Diseño libre según solicitud.'}
 
@@ -531,6 +538,15 @@ ${input.prompt.trim() || 'Diseña una tarea táctica coherente, práctica y prog
       inlineData: {
         data: input.uploadedImage.base64,
         mimeType: input.uploadedImage.mimeType || 'image/jpeg',
+      },
+    });
+  }
+
+  if (input.uploadedVideo?.base64) {
+    parts.push({
+      inlineData: {
+        data: input.uploadedVideo.base64,
+        mimeType: input.uploadedVideo.mimeType || 'video/mp4',
       },
     });
   }

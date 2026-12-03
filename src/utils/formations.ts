@@ -76,7 +76,7 @@ export function applySystemToTeam(
   pitchMode: PitchMode
 ): PitchPlayer[] {
   const teamRoster = squad
-    .filter((p) => p.equipo === team)
+    .filter((p) => p.equipo === team && p.rolEntidad !== 'staff')
     .sort((a, b) => {
       if (a.esTitular !== b.esTitular) return a.esTitular ? -1 : 1;
       return a.dorsal - b.dorsal;
