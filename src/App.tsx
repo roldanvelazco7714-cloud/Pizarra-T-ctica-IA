@@ -20,6 +20,7 @@ import {
   PenTool,
   FilePlus2,
   Box,
+  LogOut,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -99,6 +100,11 @@ import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
 import { Pitch3DView } from './components/Pitch3DView';
 import { SplashScreen } from './components/SplashScreen';
+import {
+  AccessGate,
+  clearAccessSession,
+  isAccessSessionAuthorized,
+} from './components/AccessGate';
 import { PlayerDock } from './components/PlayerDock';
 import { LeftToolbar } from './components/LeftToolbar';
 import { TimelineBar } from './components/TimelineBar';
@@ -165,6 +171,9 @@ export function App() {
 
   // Tool & UI States
   const [showSplash, setShowSplash] = useState(true);
+  const [isAccessAuthorized, setIsAccessAuthorized] = useState<boolean>(() =>
+    isAccessSessionAuthorized()
+  );
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
   const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
@@ -969,11 +978,23 @@ export function App() {
             ? Boolean((currentFrame.textos || []).find((t) => t.id === selectedItem.id)?.anchored)
             : false;
 
+  const handleLockSession = useCallback(() => {
+    stopPlayback();
+    setSelectedItem(null);
+    clearAccessSession();
+    setIsAccessAuthorized(false);
+  }, [stopPlayback]);
+
   return (
-    <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+    <>
       {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
 
-      {/* TOP APP BAR */}
+      <AccessGate
+        isAuthorized={isAccessAuthorized}
+        onAuthorized={() => setIsAccessAuthorized(true)}
+      >
+        <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+          {/* TOP APP BAR */}
       <header className="shrink-0 h-12 bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-2 z-30">
         {/* Brand */}
         <div className="flex items-center gap-2 min-w-0">
@@ -1160,6 +1181,15 @@ export function App() {
             className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
           >
             <Settings className={`w-4 h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLockSession}
+            title="Cerrar sesión / Bloquear acceso"
+            className="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
+          >
+            <LogOut className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -1589,7 +1619,9 @@ export function App() {
           handleTotalDeterministicReset();
         }}
       />
-    </div>
+        </div>
+      </AccessGate>
+    </>
   );
 }
 
