@@ -103,6 +103,8 @@ import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
 import { Pitch3DView, Pitch3DViewHandle } from './components/Pitch3DView';
 import { SplashScreen } from './components/SplashScreen';
+import { FieldSelectorPopover } from './components/FieldSelectorPopover';
+import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
 import {
   AccessGate,
   clearAccessSession,
@@ -122,14 +124,6 @@ import { ConfirmNewProjectModal } from './components/Modals/ConfirmNewProjectMod
 type ExternalDragPayload =
   | { kind: 'player'; player: SquadPlayer; x: number; y: number }
   | { kind: 'equipment'; eqType: EquipmentType; x: number; y: number };
-
-const PITCH_MODE_LABELS: Array<{ id: PitchMode; label: string; short: string }> = [
-  { id: 'f11', label: 'Fútbol 11', short: 'F11' },
-  { id: 'f9', label: 'Fútbol 9', short: 'F9' },
-  { id: 'media', label: 'Media Cancha', short: '1/2' },
-  { id: 'area', label: 'Área Grande', short: 'Área' },
-  { id: 'liso', label: 'Campo Liso', short: 'Liso' },
-];
 
 export function App() {
   // Persistent States & Modular Trainer Profile Bootstrapping (Directive 11)
@@ -179,6 +173,7 @@ export function App() {
   );
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
+  const [placementEquipment, setPlacementEquipment] = useState<EquipmentType | null>(null);
   const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
   const [drawColor, setDrawColor] = useState<string>('#ffffff');
   const [shapeFillColor, setShapeFillColor] = useState<string>('#4ade80');
@@ -231,6 +226,7 @@ export function App() {
 
   const clearSelectionOnPlaybackStart = useCallback(() => {
     setSelectedItem(null);
+    setPlacementEquipment(null);
   }, []);
 
   const {
@@ -388,6 +384,7 @@ export function App() {
           valla: '#38bdf8',
           escalera: '#facc15',
           arco: '#ffffff',
+          estaca: '#facc15',
         };
         setBoardState((prev) => ({
           ...prev,
@@ -559,19 +556,36 @@ export function App() {
   }, [updateActiveFrame]);
 
   const handleSelectTool = useCallback((t: ToolMode) => {
+    setPlacementEquipment(null);
     setToolMode(t);
     if (t !== 'mover') setSelectedItem(null);
   }, []);
 
-  const handleStartDragEquipment = useCallback(
-    (eqType: EquipmentType, x: number, y: number) => {
-      setExternalDrag({ kind: 'equipment', eqType, x, y });
+  const handleSelectEquipmentForPlacement = useCallback(
+    (eqType: EquipmentType) => {
+      setSelectedItem(null);
+      setToolMode('mover');
+      if (viewMode === '3d') {
+        addEquipmentAt(eqType, 50, 50);
+        showToast('Material agregado al centro del campo 3D');
+        return;
+      }
+      setPlacementEquipment(eqType);
     },
-    []
+    [viewMode, addEquipmentAt, showToast]
+  );
+
+  const handlePlaceEquipmentOnPitch = useCallback(
+    (eqType: EquipmentType, x: number, y: number) => {
+      addEquipmentAt(eqType, x, y);
+      setPlacementEquipment(null);
+    },
+    [addEquipmentAt]
   );
 
   const handleTapEquipment = useCallback(
     (eqType: EquipmentType) => {
+      setPlacementEquipment(null);
       addEquipmentAt(eqType, 50, 50);
     },
     [addEquipmentAt]
@@ -1059,30 +1073,14 @@ export function App() {
               )}
             </div>
 
-            {/* Instant Pitch Mode Switcher + 2D|3D + Static/Animation Work Mode Toggle (scroll-safe on tablet) */}
+            {/* Unified Field Selector Popover + 2D|3D + Static/Animation Work Mode Toggle */}
             <div className="flex-1 min-w-0 flex items-center justify-start xl:justify-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-              <div className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5">
-                {PITCH_MODE_LABELS.map((mode) => {
-                  const active = boardState.pitchMode === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      onClick={() =>
-                        setBoardState((prev) => ({ ...prev, pitchMode: mode.id }))
-                      }
-                      className={`shrink-0 whitespace-nowrap px-2 sm:px-2.5 py-1.5 rounded-lg text-[11px] sm:text-xs font-bold transition-all ${
-                        active
-                          ? 'bg-emerald-600 text-white shadow'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <span className="hidden lg:inline">{mode.label}</span>
-                      <span className="lg:hidden">{mode.short}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <FieldSelectorPopover
+                value={boardState.pitchMode}
+                onChange={(mode: PitchMode) =>
+                  setBoardState((prev) => ({ ...prev, pitchMode: mode }))
+                }
+              />
 
               <div
                 className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5"
@@ -1269,10 +1267,11 @@ export function App() {
           onSelectShapeStrokeColor={setShapeStrokeColor}
           shapeFillOpacity={shapeFillOpacity}
           onChangeShapeFillOpacity={setShapeFillOpacity}
+          activePlacementType={placementEquipment}
+          onSelectEquipmentForPlacement={handleSelectEquipmentForPlacement}
+          onAddEquipmentToCenter={handleTapEquipment}
           onUndoDrawing={handleUndoDrawing}
           onClearDrawings={handleClearDrawings}
-          onStartDragEquipment={handleStartDragEquipment}
-          onTapEquipment={handleTapEquipment}
           onOpenSquadModal={handleOpenSquadModal}
           onOpenFormationsModal={handleOpenFormationsModal}
         />
@@ -1326,6 +1325,8 @@ export function App() {
                 isPlaying={isPlaying}
                 cleanCaptureMode={isCapturingClean || isExportingVideo}
                 transitionMs={transitionMs}
+                placementEquipment={placementEquipment}
+                onPlaceEquipmentAt={handlePlaceEquipmentOnPitch}
                 selectedItem={selectedItem}
                 onSelectItem={setSelectedItem}
                 onMovePlayer={handleMovePlayer}
@@ -1466,6 +1467,26 @@ export function App() {
                   className="p-1 text-slate-400 hover:text-white"
                 >
                   <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Equipment Placement Mode Banner */}
+            {placementEquipment && viewMode === '2d' && !isPlaying && !isExportingVideo && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-amber-400/70 text-amber-200 px-3 py-1.5 rounded-full shadow-xl text-xs font-semibold flex items-center gap-2">
+                <span>
+                  Toca la cancha para ubicar:{' '}
+                  <strong className="text-white">
+                    {EQUIPMENT_CATALOG.find((e) => e.type === placementEquipment)?.label ||
+                      placementEquipment}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlacementEquipment(null)}
+                  className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                >
+                  Cancelar
                 </button>
               </div>
             )}

@@ -519,6 +519,20 @@ function populateEntitiesGroup(
       const miniGoal = buildRegulationGoal3D(4.6, 1.9, 1.4, true);
       miniGoal.rotation.y = Math.PI / 2;
       eqGroup.add(miniGoal);
+    } else if (eq.tipo === 'estaca') {
+      const dummyMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.4 });
+      const baseMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.5 });
+      const basePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.72, 0.16, 14), baseMat);
+      basePlate.position.y = 0.08;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.7, 10), baseMat);
+      pole.position.y = 0.45;
+      const torso = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.55, 0.24), dummyMat);
+      torso.position.y = 1.52;
+      torso.castShadow = true;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 12), dummyMat);
+      head.position.y = 2.65;
+      head.castShadow = true;
+      eqGroup.add(basePlate, pole, torso, head);
     }
 
     eqGroup.scale.set(s, s, s);

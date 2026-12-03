@@ -636,6 +636,47 @@ function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[
       ctx.arc(sv(26), sv(9), sv(3.4), 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    } else if (eq.tipo === 'estaca') {
+      const col = eq.color || '#facc15';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+      ctx.beginPath();
+      ctx.ellipse(0, sv(14), sv(11), sv(4), 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = sv(1);
+      drawRoundedRect(ctx, sv(-8), sv(10), sv(16), sv(3.5), sv(1.5));
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = col;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = sv(1.6);
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sv(-7), sv(10));
+      ctx.lineTo(sv(-9), sv(-4));
+      ctx.quadraticCurveTo(sv(-9), sv(-8), sv(-4), sv(-8));
+      ctx.lineTo(sv(4), sv(-8));
+      ctx.quadraticCurveTo(sv(9), sv(-8), sv(9), sv(-4));
+      ctx.lineTo(sv(7), sv(10));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, sv(-13), sv(4.5), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+      ctx.lineWidth = sv(2);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sv(-6), sv(-1));
+      ctx.lineTo(sv(6), sv(-1));
+      ctx.stroke();
     }
 
     ctx.restore();

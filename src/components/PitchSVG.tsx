@@ -1,5 +1,6 @@
 import React, { useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import {
+  EquipmentType,
   PitchArrow,
   PitchBall,
   PitchEquipment,
@@ -58,6 +59,8 @@ interface PitchSVGProps {
   isPlaying: boolean;
   cleanCaptureMode?: boolean;
   transitionMs: number;
+  placementEquipment?: EquipmentType | null;
+  onPlaceEquipmentAt?: (type: EquipmentType, x: number, y: number) => void;
   selectedItem: { kind: 'player' | 'ball' | 'equipment' | 'text'; id: string } | null;
   onSelectItem: (item: { kind: 'player' | 'ball' | 'equipment' | 'text'; id: string } | null) => void;
   onMovePlayer: (id: string, x: number, y: number) => void;
@@ -310,6 +313,8 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   isPlaying,
   cleanCaptureMode = false,
   transitionMs,
+  placementEquipment = null,
+  onPlaceEquipmentAt,
   selectedItem,
   onSelectItem,
   onMovePlayer,
@@ -467,6 +472,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     refreshCachedCtm();
     const coords = getCoords(e);
+
+    if (placementEquipment && onPlaceEquipmentAt) {
+      onPlaceEquipmentAt(placementEquipment, coords.x, coords.y);
+      return;
+    }
 
     if (toolMode === 'mover') {
       onSelectItem(null);
@@ -817,13 +827,15 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           preserveAspectRatio="xMidYMid meet"
           className={`tactical-svg block w-full h-full ${
-            toolMode === 'mover'
-              ? dragging
-                ? 'cursor-grabbing'
-                : 'cursor-default'
-              : toolMode === 'borrador'
-                ? 'cursor-not-allowed'
-                : 'cursor-crosshair'
+            placementEquipment
+              ? 'cursor-crosshair'
+              : toolMode === 'mover'
+                ? dragging
+                  ? 'cursor-grabbing'
+                  : 'cursor-default'
+                : toolMode === 'borrador'
+                  ? 'cursor-not-allowed'
+                  : 'cursor-crosshair'
           }`}
           onPointerDown={handleBackgroundPointerDown}
           onPointerMove={handlePointerMove}
@@ -1183,6 +1195,34 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                       {/* Postes frontales fijos con borde oscuro de contraste */}
                       <circle cx="-26" cy="9" r="3.4" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
                       <circle cx="26" cy="9" r="3.4" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+                    </g>
+                  )}
+
+                  {eq.tipo === 'estaca' && (
+                    <g>
+                      {/* Sombra en el césped */}
+                      <ellipse cx="0" cy="14" rx="11" ry="4" fill="#000000" fillOpacity="0.38" />
+                      {/* Base / soporte de pica */}
+                      <rect x="-8" y="10" width="16" height="3.5" rx="1.5" fill="#cbd5e1" stroke="#0f172a" strokeWidth="1" />
+                      {/* Silueta de muñeco de barrera / estaca táctica */}
+                      <path
+                        d="M -7 10 L -9 -4 Q -9 -8 -4 -8 L 4 -8 Q 9 -8 9 -4 L 7 10 Z"
+                        fill={eq.color || '#facc15'}
+                        stroke="#0f172a"
+                        strokeWidth="1.6"
+                        strokeLinejoin="round"
+                      />
+                      {/* Cabeza del muñeco */}
+                      <circle
+                        cx="0"
+                        cy="-13"
+                        r="4.5"
+                        fill={eq.color || '#facc15'}
+                        stroke="#0f172a"
+                        strokeWidth="1.5"
+                      />
+                      {/* Banda reflectante central */}
+                      <line x1="-6" y1="-1" x2="6" y2="-1" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" strokeOpacity="0.9" />
                     </g>
                   )}
 

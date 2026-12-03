@@ -163,6 +163,7 @@ const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'valla',
   'escalera',
   'arco',
+  'estaca',
 ]);
 
 function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseResponse {
@@ -293,7 +294,7 @@ const EXERCISE_RESPONSE_SCHEMA: Schema = {
               properties: {
                 tipo: {
                   type: Type.STRING,
-                  enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera'],
+                  enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
                 },
                 x: { type: Type.NUMBER },
                 y: { type: Type.NUMBER },

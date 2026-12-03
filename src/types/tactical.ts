@@ -14,7 +14,14 @@ export type ToolMode =
 
 export type ZoneShapeMode = 'rect' | 'polygon' | 'ellipse';
 
-export type EquipmentType = 'pelota' | 'cono' | 'plato' | 'valla' | 'escalera' | 'arco';
+export type EquipmentType =
+  | 'pelota'
+  | 'cono'
+  | 'plato'
+  | 'valla'
+  | 'escalera'
+  | 'arco'
+  | 'estaca';
 
 export type TeamId = 'A' | 'B';
 
