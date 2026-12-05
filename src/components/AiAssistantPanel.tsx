@@ -54,6 +54,7 @@ interface AiAssistantPanelProps {
   apiKey: string;
   pitchMode: PitchMode;
   teamAppearance: TeamAppearance;
+  playerPhotos?: Readonly<Record<string, string>>;
   trainerContextMemory?: string;
   onOpenSettings: () => void;
   onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
@@ -71,6 +72,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   apiKey,
   pitchMode,
   teamAppearance,
+  playerPhotos,
   trainerContextMemory,
   onOpenSettings,
   onCaptureBoard,
@@ -919,8 +921,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
               <button
                 type="button"
-                onClick={() => {
-                  exportGeminiResponseToPdf(result, teamAppearance);
+                onClick={async () => {
+                  await exportGeminiResponseToPdf(result, teamAppearance, playerPhotos);
                   showTimedToast('Ficha metodológica PDF descargada');
                 }}
                 className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"

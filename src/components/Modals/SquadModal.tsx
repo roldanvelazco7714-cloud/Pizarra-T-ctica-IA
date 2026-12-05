@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { X, UserPlus, Trash2, Upload, Check, RotateCcw } from 'lucide-react';
+import { X, UserPlus, Trash2, Upload, Check, RotateCcw, IdCard } from 'lucide-react';
 import { SquadPlayer, TeamAppearance, TeamId } from '../../types/tactical';
 import { DEFAULT_SQUAD, DEFAULT_TEAM_APPEARANCE } from '../../data/defaultData';
+import { PlayerProfileModal } from './PlayerProfileModal';
 
 interface SquadModalProps {
   isOpen: boolean;
   onClose: () => void;
   squad: SquadPlayer[];
-  onUpdateSquad: (squad: SquadPlayer[]) => void;
+  onUpdateSquad: (squad: SquadPlayer[]) => boolean | void;
   teamAppearance: TeamAppearance;
   onUpdateTeamAppearance: (appearance: TeamAppearance) => void;
 }
@@ -39,8 +40,12 @@ export const SquadModal: React.FC<SquadModalProps> = ({
   const [esTitular, setEsTitular] = useState(true);
   const [bulkText, setBulkText] = useState('');
   const [showBulk, setShowBulk] = useState(false);
+  const [profilePlayerId, setProfilePlayerId] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const selectedProfilePlayer =
+    profilePlayerId ? squad.find((p) => p.id === profilePlayerId) || null : null;
 
   const teamPlayers = squad
     .filter((p) => p.equipo === activeTab && p.rolEntidad !== 'staff')
@@ -151,8 +156,9 @@ export const SquadModal: React.FC<SquadModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+    <>
+      <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3">
+        <div className="bg-slate-900 border border-slate-700 rounded-2xl w-[95vw] max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
           <div>
@@ -349,49 +355,72 @@ export const SquadModal: React.FC<SquadModalProps> = ({
 
           {/* Player List */}
           <div className="space-y-1.5">
-            {teamPlayers.map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2.5 py-1.5"
-              >
-                <input
-                  type="number"
-                  value={p.dorsal}
-                  onChange={(e) => handleEditPlayerField(p.id, 'dorsal', e.target.value)}
-                  className="w-12 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-xs font-bold text-center text-white"
-                />
-                <input
-                  type="text"
-                  value={p.nombre}
-                  onChange={(e) => handleEditPlayerField(p.id, 'nombre', e.target.value)}
-                  className="flex-1 min-w-[90px] bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs text-white"
-                />
-                <input
-                  type="text"
-                  value={p.posicion}
-                  onChange={(e) => handleEditPlayerField(p.id, 'posicion', e.target.value)}
-                  className="w-16 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-xs text-slate-300 text-center uppercase"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleToggleStarter(p.id)}
-                  className={`px-2 py-1 rounded-md text-[11px] font-bold border ${
-                    p.esTitular
-                      ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-400'
-                  }`}
+            {teamPlayers.map((p) => {
+              const physicalStatus = p.perfilFisico?.estadoFisico;
+              return (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 bg-slate-950/80 border border-slate-800 rounded-xl px-2 sm:px-2.5 py-1.5"
                 >
-                  {p.esTitular ? 'Titular' : 'Suplente'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeletePlayer(p.id)}
-                  className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
+                  <input
+                    type="number"
+                    value={p.dorsal}
+                    onChange={(e) => handleEditPlayerField(p.id, 'dorsal', e.target.value)}
+                    className="w-11 sm:w-12 bg-slate-900 border border-slate-700 rounded-md px-1 py-1 text-xs font-bold text-center text-white"
+                  />
+                  <input
+                    type="text"
+                    value={p.nombre}
+                    onChange={(e) => handleEditPlayerField(p.id, 'nombre', e.target.value)}
+                    className="flex-1 min-w-[90px] bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={p.posicion}
+                    onChange={(e) => handleEditPlayerField(p.id, 'posicion', e.target.value)}
+                    className="w-14 sm:w-16 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-xs text-slate-300 text-center uppercase"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStarter(p.id)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-bold border touch-manipulation ${
+                      p.esTitular
+                        ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {p.esTitular ? 'Titular' : 'Suplente'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfilePlayerId(p.id)}
+                    title="Abrir Ficha Individual y Preparación Física"
+                    className="px-2 py-1 rounded-md text-[11px] font-semibold border border-sky-500/40 bg-sky-600/15 hover:bg-sky-600/30 text-sky-300 flex items-center gap-1 touch-manipulation shrink-0"
+                  >
+                    <IdCard className="w-3.5 h-3.5" />
+                    <span>Ficha</span>
+                    {(p.fotoDataUrl || (physicalStatus && physicalStatus !== 'Apto')) && (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          physicalStatus === 'Lesionado'
+                            ? 'bg-red-400'
+                            : physicalStatus === 'Diferenciado'
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePlayer(p.id)}
+                    className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 touch-manipulation"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
           {/* Technical Staff List (Directive 3) */}
           {teamStaff.length > 0 && (
@@ -428,5 +457,18 @@ export const SquadModal: React.FC<SquadModalProps> = ({
         </div>
       </div>
     </div>
+
+    <PlayerProfileModal
+      isOpen={Boolean(selectedProfilePlayer)}
+      player={selectedProfilePlayer}
+      teamAppearance={teamAppearance}
+      onClose={() => setProfilePlayerId(null)}
+      onSave={(updatedPlayer) =>
+        onUpdateSquad(
+          squad.map((item) => (item.id === updatedPlayer.id ? updatedPlayer : item))
+        )
+      }
+    />
+    </>
   );
 };

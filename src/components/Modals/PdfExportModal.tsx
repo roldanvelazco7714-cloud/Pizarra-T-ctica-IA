@@ -12,6 +12,7 @@ interface PdfExportModalProps {
   onClose: () => void;
   boardState: BoardState;
   lastAiResult: GeminiExerciseResponse | null;
+  playerPhotos?: Readonly<Record<string, string>>;
   onExportSuccess: (message: string) => void;
 }
 
@@ -28,6 +29,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   onClose,
   boardState,
   lastAiResult,
+  playerPhotos,
   onExportSuccess,
 }) => {
   const [titulo, setTitulo] = useState('Sesión Táctica de Entrenamiento');
@@ -125,16 +127,17 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     0
   );
 
-  const handleDownload = (e: React.FormEvent) => {
+  const handleDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     try {
-      exportTacticalMethodologyPdf({
+      await exportTacticalMethodologyPdf({
         titulo: titulo.trim() || 'Ficha Metodológica',
         categoriaEquipo: categoriaEquipo.trim() || undefined,
         modalidadLabel: PITCH_NAMES[boardState.pitchMode],
         notasCuerpoTecnico: notasCuerpoTecnico.trim() || undefined,
         teamAppearance: boardState.teamAppearance,
+        playerPhotos,
         metodologia: {
           objetivoPrincipal: objetivo.trim(),
           organizacion: organizacion.trim(),
@@ -156,8 +159,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-[95vw] max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
           <div className="flex items-center gap-2">
             <FileText className="w-5 h-5 text-amber-400" />

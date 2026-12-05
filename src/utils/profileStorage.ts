@@ -5,7 +5,12 @@ import {
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
 import { sanitizeBoardState } from '../engine/polygonValidation';
-import { migrateLegacyBoardState, migrateLegacySquad } from './storage';
+import {
+  isQuotaExceededError,
+  migrateLegacyBoardState,
+  migrateLegacySquad,
+  sanitizeSquad,
+} from './storage';
 import {
   BoardState,
   SavedExercise,
@@ -37,6 +42,7 @@ export const DEFAULT_TRAINER_PREFERENCES: TrainerProfilePreferences = {
 };
 
 function sanitizeProfile(profile: TrainerProfile): TrainerProfile {
+  const cleanSquad = sanitizeSquad(profile.squad);
   return {
     ...profile,
     preferences: {
@@ -44,10 +50,7 @@ function sanitizeProfile(profile: TrainerProfile): TrainerProfile {
       ...(profile.preferences || {}),
     },
     teamAppearance: profile.teamAppearance || DEFAULT_TEAM_APPEARANCE,
-    squad:
-      Array.isArray(profile.squad) && profile.squad.length > 0
-        ? migrateLegacySquad(profile.squad)
-        : DEFAULT_SQUAD,
+    squad: cleanSquad.length > 0 ? migrateLegacySquad(cleanSquad) : DEFAULT_SQUAD,
     customSystems: Array.isArray(profile.customSystems) ? profile.customSystems : [],
     library: Array.isArray(profile.library)
       ? profile.library.map((ex) =>
@@ -100,8 +103,21 @@ export const localProfilePersistenceAdapter: ProfilePersistenceAdapter = {
     try {
       const clean = profiles.map(sanitizeProfile);
       localStorage.setItem(PROFILES_KEY, JSON.stringify(clean));
-    } catch {
-      // Ignore quota errors
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        // Fallback: persist profiles without embedded base64 photos so session state never fails
+        try {
+          const compact = profiles.map((prof) =>
+            sanitizeProfile({
+              ...prof,
+              squad: prof.squad.map(({ fotoDataUrl: _omit, ...rest }) => rest),
+            })
+          );
+          localStorage.setItem(PROFILES_KEY, JSON.stringify(compact));
+        } catch {
+          // Ignore nested quota errors
+        }
+      }
     }
   },
   getActiveProfileId(): string | null {

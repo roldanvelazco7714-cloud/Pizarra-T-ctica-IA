@@ -31,6 +31,7 @@ import {
   sanitizeTextAnnotations,
   sanitizeZones,
 } from '../engine/polygonValidation';
+import { preloadAvatarImages } from './imageCompression';
 
 const CANVAS_W = 1600;
 const CANVAS_H = 1040;
@@ -749,7 +750,8 @@ function drawArrowsWithAlpha(
 function drawPlayers(
   ctx: CanvasRenderingContext2D,
   players: Array<PitchPlayer & { alpha?: number }>,
-  teamAppearance: TeamAppearance
+  teamAppearance: TeamAppearance,
+  avatarImages?: ReadonlyMap<string, HTMLImageElement>
 ) {
   for (const player of players) {
     const alpha = player.alpha ?? 1;
@@ -765,6 +767,10 @@ function drawPlayers(
     ctx.globalAlpha = alpha;
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
     ctx.translate(px, py);
 
     if (player.rolEntidad === 'staff') {
@@ -789,24 +795,87 @@ function drawPlayers(
       ctx.textBaseline = 'middle';
       ctx.fillText(player.sigla || player.posicion || 'DT', 0, sv(2));
     } else {
+      const avatarImg = avatarImages?.get(player.id);
       ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
       ctx.beginPath();
       ctx.arc(0, sv(3), sv(18), 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = fill;
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = sv(2.4);
-      ctx.beginPath();
-      ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      if (avatarImg && avatarImg.naturalWidth > 0) {
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(17), 0, Math.PI * 2);
+        ctx.fill();
 
-      ctx.fillStyle = textCol;
-      ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(player.dorsal), 0, sv(1));
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(16.5), 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+
+        const imgW = avatarImg.naturalWidth;
+        const imgH = avatarImg.naturalHeight;
+        const side = Math.min(imgW, imgH);
+        const srcX = (imgW - side) / 2;
+        const srcY = (imgH - side) / 2;
+        ctx.drawImage(
+          avatarImg,
+          srcX,
+          srcY,
+          side,
+          side,
+          sv(-16.5),
+          sv(-16.5),
+          sv(33),
+          sv(33)
+        );
+        ctx.restore();
+
+        // Team color border ring + outer white crisp rim
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = sv(3.2);
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(17.5), 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+        ctx.lineWidth = sv(1.2);
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(19), 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Small dorsal badge at bottom-right
+        ctx.save();
+        ctx.translate(sv(13), sv(12));
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = sv(1.4);
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(7.5), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = textCol;
+        ctx.font = `900 ${sv(8.8)}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(player.dorsal), 0, sv(0.5));
+        ctx.restore();
+      } else {
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = sv(2.4);
+        ctx.beginPath();
+        ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = textCol;
+        ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(player.dorsal), 0, sv(1));
+      }
     }
 
     const shortName = getDisplayPlayerName(player.nombre);
@@ -1015,7 +1084,8 @@ function renderInterpolatedBoard(
   toFrame: AnimationFrame,
   tRaw: number,
   displayStep: number,
-  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D }
+  scratch?: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D },
+  avatarImages?: ReadonlyMap<string, HTMLImageElement>
 ) {
   resetCanvasState(ctx, '#020617');
   const sample = resolveInterpolatedSample(fromFrame, toFrame, tRaw, displayStep - 1);
@@ -1030,7 +1100,7 @@ function renderInterpolatedBoard(
     scratch
   );
 
-  drawPlayers(ctx, sample.players, boardState.teamAppearance);
+  drawPlayers(ctx, sample.players, boardState.teamAppearance, avatarImages);
   drawBalls(ctx, sample.balls);
   drawTextAnnotationsDirect(ctx, sample.tEased >= 0.5 ? toFrame.textos : fromFrame.textos);
   drawStepBadge(ctx, displayStep, boardState.frames.length);
@@ -1039,12 +1109,13 @@ function renderInterpolatedBoard(
 /**
  * Renders a single clean diagram snapshot (without selection rings or UI overlays)
  * onto the deterministic high-res 1600x1040 Canvas 2D engine and returns a JPEG data URL
- * ready for embedding in jsPDF documents. Releases the canvas buffer immediately after encoding.
+ * ready for embedding in jsPDF or PPTX documents. Releases the canvas buffer immediately after encoding.
  */
 export function renderBoardSnapshotToDataUrl(
   boardState: BoardState,
   frameIndex = 0,
-  showStepBadge = true
+  showStepBadge = true,
+  avatarImages?: ReadonlyMap<string, HTMLImageElement>
 ): string {
   const safeState = sanitizeBoardState(boardState);
   const frame = safeState.frames[frameIndex] || safeState.frames[0];
@@ -1064,7 +1135,8 @@ export function renderBoardSnapshotToDataUrl(
     drawPlayers(
       ctx,
       frame.jugadores.map((p) => ({ ...p, alpha: 1 })),
-      safeState.teamAppearance
+      safeState.teamAppearance,
+      avatarImages
     );
     drawBalls(
       ctx,
@@ -1081,6 +1153,22 @@ export function renderBoardSnapshotToDataUrl(
   }
 }
 
+/**
+ * Async helper that preloads squad player avatar images before rendering a snapshot
+ * onto the deterministic Canvas 2D engine.
+ */
+export async function renderBoardSnapshotToDataUrlAsync(
+  boardState: BoardState,
+  frameIndex = 0,
+  showStepBadge = true,
+  playerPhotos?: Readonly<Record<string, string>>,
+  preloadedAvatars?: ReadonlyMap<string, HTMLImageElement>
+): Promise<string> {
+  const avatars =
+    preloadedAvatars ?? (playerPhotos ? await preloadAvatarImages(playerPhotos) : undefined);
+  return renderBoardSnapshotToDataUrl(boardState, frameIndex, showStepBadge, avatars);
+}
+
 export interface VideoExportCallbacks {
   onFrameIndexSync?: (frameIndex: number) => void;
   onProgress?: (percent: number) => void;
@@ -1095,7 +1183,8 @@ export async function exportBoardAnimationToVideo(
   boardState: BoardState,
   speed: PlaybackSpeed,
   callbacks: VideoExportCallbacks = {},
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  playerPhotos?: Readonly<Record<string, string>>
 ): Promise<{ extension: 'mp4' | 'webm'; mimeType: string }> {
   if (typeof MediaRecorder === 'undefined') {
     throw new Error('Tu navegador no soporta la API MediaRecorder para exportar video.');
@@ -1108,6 +1197,11 @@ export async function exportBoardAnimationToVideo(
   const frames = snapshot.frames;
   if (frames.length === 0) {
     throw new Error('No hay fotogramas para exportar.');
+  }
+
+  const avatarImages = playerPhotos ? await preloadAvatarImages(playerPhotos) : undefined;
+  if (abortSignal?.aborted) {
+    throw new Error('Grabación cancelada por el usuario.');
   }
 
   const canvas = document.createElement('canvas');
@@ -1156,7 +1250,7 @@ export async function exportBoardAnimationToVideo(
     const { segments, totalDurationMs } = buildPlaybackSegments(frames.length, speed);
 
     // Paint clean initial frame before starting recorder
-    renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch);
+    renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch, avatarImages);
     callbacks.onFrameIndexSync?.(0);
     callbacks.onProgress?.(0);
 
@@ -1186,7 +1280,8 @@ export async function exportBoardAnimationToVideo(
             frames[lastIdx],
             1,
             lastIdx + 1,
-            scratch
+            scratch,
+            avatarImages
           );
           if (lastSyncedFrame !== lastIdx) {
             callbacks.onFrameIndexSync?.(lastIdx);
@@ -1234,7 +1329,8 @@ export async function exportBoardAnimationToVideo(
             frames[activeSeg.toIdx],
             tRaw,
             displayIdx + 1,
-            scratch
+            scratch,
+            avatarImages
           );
         }
 

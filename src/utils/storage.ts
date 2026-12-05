@@ -6,8 +6,13 @@ import {
   STARTER_LIBRARY_EXERCISES,
 } from '../data/defaultData';
 import { sanitizeBoardState } from '../engine/polygonValidation';
+import { isValidImageDataUrl } from './imageCompression';
 import {
   BoardState,
+  PhysicalLoadRecord,
+  PhysicalStatus,
+  PlayerPhysicalProfile,
+  PreferredFoot,
   SavedExercise,
   SquadPlayer,
   TacticalSystem,
@@ -21,6 +26,27 @@ const STORAGE_KEYS = {
   BOARD_STATE: 'pizarra_tactica_board_state_v1',
 } as const;
 
+export function isQuotaExceededError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    return (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014
+    );
+  }
+  if (typeof err === 'object' && err !== null) {
+    const record = err as { name?: unknown; code?: unknown };
+    return (
+      record.name === 'QuotaExceededError' ||
+      record.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      record.code === 22 ||
+      record.code === 1014
+    );
+  }
+  return false;
+}
+
 function safeJsonParse<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback;
   try {
@@ -28,6 +54,152 @@ function safeJsonParse<T>(raw: string | null, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+const VALID_FEET = new Set<PreferredFoot>(['Derecho', 'Izquierdo', 'Ambidiestro']);
+const VALID_PHYSICAL_STATUS = new Set<PhysicalStatus>(['Apto', 'Diferenciado', 'Lesionado']);
+
+function sanitizeLoadRecord(raw: unknown, idx: number): PhysicalLoadRecord | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const obj = raw as Record<string, unknown>;
+  const rpeRaw = typeof obj.rpe === 'number' && Number.isFinite(obj.rpe) ? obj.rpe : 5;
+  const minRaw = typeof obj.minutos === 'number' && Number.isFinite(obj.minutos) ? obj.minutos : 0;
+  return {
+    id:
+      typeof obj.id === 'string' && obj.id.trim()
+        ? obj.id.trim()
+        : `load-${Date.now()}-${idx}`,
+    fecha:
+      typeof obj.fecha === 'string' && obj.fecha.trim()
+        ? obj.fecha.trim().slice(0, 20)
+        : new Date().toISOString().slice(0, 10),
+    rpe: Math.round(Math.max(1, Math.min(10, rpeRaw))),
+    minutos: Math.round(Math.max(0, Math.min(600, minRaw))),
+    notas: typeof obj.notas === 'string' ? obj.notas.trim().slice(0, 240) : '',
+  };
+}
+
+function sanitizePhysicalProfile(raw: unknown): PlayerPhysicalProfile | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const pesoKg =
+    typeof obj.pesoKg === 'number' && Number.isFinite(obj.pesoKg) && obj.pesoKg > 0 && obj.pesoKg <= 250
+      ? Number(obj.pesoKg.toFixed(1))
+      : undefined;
+  const alturaCm =
+    typeof obj.alturaCm === 'number' &&
+    Number.isFinite(obj.alturaCm) &&
+    obj.alturaCm >= 50 &&
+    obj.alturaCm <= 250
+      ? Math.round(obj.alturaCm)
+      : undefined;
+  const estadoFisico =
+    typeof obj.estadoFisico === 'string' &&
+    VALID_PHYSICAL_STATUS.has(obj.estadoFisico as PhysicalStatus)
+      ? (obj.estadoFisico as PhysicalStatus)
+      : undefined;
+  const historialCargas = Array.isArray(obj.historialCargas)
+    ? obj.historialCargas
+        .map((rec, idx) => sanitizeLoadRecord(rec, idx))
+        .filter((rec): rec is PhysicalLoadRecord => rec !== null)
+    : undefined;
+
+  if (
+    pesoKg === undefined &&
+    alturaCm === undefined &&
+    estadoFisico === undefined &&
+    (!historialCargas || historialCargas.length === 0)
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(pesoKg !== undefined ? { pesoKg } : {}),
+    ...(alturaCm !== undefined ? { alturaCm } : {}),
+    ...(estadoFisico !== undefined ? { estadoFisico } : {}),
+    ...(historialCargas !== undefined ? { historialCargas } : {}),
+  };
+}
+
+export function sanitizeSquadPlayer(raw: unknown): SquadPlayer | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.id !== 'string' || !obj.id.trim()) return null;
+
+  const dorsal =
+    typeof obj.dorsal === 'number' && Number.isFinite(obj.dorsal)
+      ? Math.max(0, Math.min(99, Math.round(obj.dorsal)))
+      : 0;
+  const nombre =
+    typeof obj.nombre === 'string' && obj.nombre.trim()
+      ? obj.nombre.trim().slice(0, 32)
+      : `Jugador ${dorsal || 1}`;
+  const posicion =
+    typeof obj.posicion === 'string' && obj.posicion.trim()
+      ? obj.posicion.trim().toUpperCase().slice(0, 10)
+      : 'JUG';
+  const equipo = obj.equipo === 'B' ? 'B' : 'A';
+  const esTitular = typeof obj.esTitular === 'boolean' ? obj.esTitular : true;
+  const rolEntidad = obj.rolEntidad === 'staff' ? 'staff' : 'jugador';
+  const sigla =
+    typeof obj.sigla === 'string' && obj.sigla.trim()
+      ? obj.sigla.trim().slice(0, 6)
+      : undefined;
+  const apellido =
+    typeof obj.apellido === 'string' && obj.apellido.trim()
+      ? obj.apellido.trim().slice(0, 40)
+      : undefined;
+  const edad =
+    typeof obj.edad === 'number' && Number.isFinite(obj.edad) && obj.edad >= 4 && obj.edad <= 80
+      ? Math.round(obj.edad)
+      : undefined;
+  const fechaNacimiento =
+    typeof obj.fechaNacimiento === 'string' && obj.fechaNacimiento.trim()
+      ? obj.fechaNacimiento.trim().slice(0, 20)
+      : undefined;
+  const categoria =
+    typeof obj.categoria === 'string' && obj.categoria.trim()
+      ? obj.categoria.trim().slice(0, 32)
+      : undefined;
+  const pieHabil =
+    typeof obj.pieHabil === 'string' && VALID_FEET.has(obj.pieHabil as PreferredFoot)
+      ? (obj.pieHabil as PreferredFoot)
+      : undefined;
+  const observacionesTecnicas =
+    typeof obj.observacionesTecnicas === 'string' && obj.observacionesTecnicas.trim()
+      ? obj.observacionesTecnicas.trim().slice(0, 600)
+      : undefined;
+  const fotoDataUrl = isValidImageDataUrl(obj.fotoDataUrl) ? obj.fotoDataUrl : undefined;
+  const perfilFisico = sanitizePhysicalProfile(obj.perfilFisico);
+
+  return {
+    id: obj.id.trim(),
+    dorsal,
+    ...(sigla !== undefined ? { sigla } : {}),
+    nombre,
+    ...(apellido !== undefined ? { apellido } : {}),
+    ...(edad !== undefined ? { edad } : {}),
+    ...(fechaNacimiento !== undefined ? { fechaNacimiento } : {}),
+    ...(categoria !== undefined ? { categoria } : {}),
+    posicion,
+    ...(pieHabil !== undefined ? { pieHabil } : {}),
+    ...(observacionesTecnicas !== undefined ? { observacionesTecnicas } : {}),
+    ...(fotoDataUrl !== undefined ? { fotoDataUrl } : {}),
+    ...(perfilFisico !== undefined ? { perfilFisico } : {}),
+    equipo,
+    esTitular,
+    rolEntidad,
+  };
+}
+
+export function sanitizeSquad(raw: unknown): SquadPlayer[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SquadPlayer[] = [];
+  for (const item of raw) {
+    const clean = sanitizeSquadPlayer(item);
+    if (clean) out.push(clean);
+  }
+  return out;
 }
 
 export function loadApiKey(): string {
@@ -84,16 +256,21 @@ export function ensureSquadHasStaff(squad: SquadPlayer[]): SquadPlayer[] {
  * into the generic "Jugador 1..15" nomenclature while preserving custom user rosters and
  * guaranteeing DT1/DT2/PF technical staff chips exist for both teams.
  */
-export function migrateLegacySquad(squad: SquadPlayer[]): SquadPlayer[] {
-  const teamAPlayers = squad.filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff');
+export function migrateLegacySquad(rawSquad: unknown): SquadPlayer[] {
+  const sanitized = sanitizeSquad(rawSquad);
+  if (sanitized.length === 0) {
+    return DEFAULT_SQUAD;
+  }
+
+  const teamAPlayers = sanitized.filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff');
   const legacyHitCount = teamAPlayers.filter((p) => LEGACY_PROPER_NAMES.has(p.nombre)).length;
 
-  let migrated = squad;
+  let migrated = sanitized;
   if (legacyHitCount >= 6) {
     const defaultTeamA = DEFAULT_SQUAD.filter(
       (p) => p.equipo === 'A' && p.rolEntidad !== 'staff'
     );
-    const nonTeamA = squad.filter((p) => p.equipo !== 'A' || p.rolEntidad === 'staff');
+    const nonTeamA = sanitized.filter((p) => p.equipo !== 'A' || p.rolEntidad === 'staff');
     migrated = [...defaultTeamA, ...nonTeamA];
   }
 
@@ -130,23 +307,24 @@ export function migrateLegacyBoardState(state: BoardState): BoardState {
 
 export function loadSquad(): SquadPlayer[] {
   try {
-    const parsed = safeJsonParse<SquadPlayer[]>(
+    const parsed = safeJsonParse<unknown>(
       localStorage.getItem(STORAGE_KEYS.SQUAD),
       DEFAULT_SQUAD
     );
-    return Array.isArray(parsed) && parsed.length > 0
-      ? migrateLegacySquad(parsed)
-      : DEFAULT_SQUAD;
+    const cleaned = sanitizeSquad(parsed);
+    return cleaned.length > 0 ? migrateLegacySquad(cleaned) : DEFAULT_SQUAD;
   } catch {
     return DEFAULT_SQUAD;
   }
 }
 
-export function saveSquad(squad: SquadPlayer[]): void {
+export function saveSquad(squad: SquadPlayer[]): { ok: boolean; quotaExceeded: boolean } {
   try {
-    localStorage.setItem(STORAGE_KEYS.SQUAD, JSON.stringify(squad));
-  } catch {
-    // Ignore quota errors
+    const sanitized = sanitizeSquad(squad);
+    localStorage.setItem(STORAGE_KEYS.SQUAD, JSON.stringify(sanitized));
+    return { ok: true, quotaExceeded: false };
+  } catch (err) {
+    return { ok: false, quotaExceeded: isQuotaExceededError(err) };
   }
 }
 

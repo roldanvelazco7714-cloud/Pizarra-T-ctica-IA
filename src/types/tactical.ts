@@ -27,12 +27,39 @@ export type TeamId = 'A' | 'B';
 
 export type EntityRole = 'jugador' | 'staff';
 
+export type PreferredFoot = 'Derecho' | 'Izquierdo' | 'Ambidiestro';
+
+export type PhysicalStatus = 'Apto' | 'Diferenciado' | 'Lesionado';
+
+export interface PhysicalLoadRecord {
+  id: string;
+  fecha: string;
+  rpe: number;
+  minutos: number;
+  notas: string;
+}
+
+export interface PlayerPhysicalProfile {
+  pesoKg?: number;
+  alturaCm?: number;
+  estadoFisico?: PhysicalStatus;
+  historialCargas?: PhysicalLoadRecord[];
+}
+
 export interface SquadPlayer {
   id: string;
   dorsal: number;
   sigla?: string; // e.g. 'DT1', 'DT2', 'PF' for technical staff
   nombre: string;
+  apellido?: string;
+  edad?: number;
+  fechaNacimiento?: string;
+  categoria?: string;
   posicion: string;
+  pieHabil?: PreferredFoot;
+  observacionesTecnicas?: string;
+  fotoDataUrl?: string;
+  perfilFisico?: PlayerPhysicalProfile;
   equipo: TeamId;
   esTitular: boolean;
   rolEntidad?: EntityRole;
@@ -49,6 +76,7 @@ export interface PitchPlayer {
   x: number; // 0..100 normalized
   y: number; // 0..100 normalized
   anchored?: boolean; // kinematic lock in keyframes
+  fotoDataUrl?: string;
 }
 
 export interface PitchBall {

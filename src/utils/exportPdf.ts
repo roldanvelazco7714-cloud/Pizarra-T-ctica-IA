@@ -9,11 +9,13 @@ import {
   GeminiScenario,
   PitchMode,
   SavedExercise,
+  SquadPlayer,
   TeamAppearance,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from './coordinates';
 import { sanitizeBoardState } from '../engine/polygonValidation';
 import { renderBoardSnapshotToDataUrl } from './exportVideo';
+import { computeBmi, isValidImageDataUrl, preloadAvatarImages } from './imageCompression';
 
 export interface PdfVariantItem {
   nombre: string;
@@ -28,6 +30,7 @@ export interface PdfMethodologyDossier {
   modalidadLabel?: string;
   notasCuerpoTecnico?: string;
   teamAppearance?: TeamAppearance;
+  playerPhotos?: Readonly<Record<string, string>>;
   metodologia: GeminiMethodology;
   variantes: PdfVariantItem[];
 }
@@ -152,7 +155,13 @@ export function scenarioToBoardState(
   };
 }
 
-export function exportTacticalMethodologyPdf(dossier: PdfMethodologyDossier): void {
+export async function exportTacticalMethodologyPdf(
+  dossier: PdfMethodologyDossier
+): Promise<void> {
+  const avatarImages = dossier.playerPhotos
+    ? await preloadAvatarImages(dossier.playerPhotos)
+    : undefined;
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -513,7 +522,7 @@ export function exportTacticalMethodologyPdf(dossier: PdfMethodologyDossier): vo
         const imgW = contentW;
         const imgH = imgW * (650 / 1000); // exact 1000:650 aspect ratio (~118.3mm)
         ensureSpace(imgH + 11);
-        const dataUrl = renderBoardSnapshotToDataUrl(variante.boardState, 0, false);
+        const dataUrl = renderBoardSnapshotToDataUrl(variante.boardState, 0, false, avatarImages);
         if (dataUrl) {
           doc.setDrawColor(148, 163, 184);
           doc.roundedRect(margin - 0.4, y - 0.4, imgW + 0.8, imgH + 0.8, 1.5, 1.5, 'S');
@@ -547,7 +556,12 @@ export function exportTacticalMethodologyPdf(dossier: PdfMethodologyDossier): vo
             const idx = i + col;
             if (idx >= frames.length) break;
             const xPos = margin + col * (cardW + colGap);
-            const dataUrl = renderBoardSnapshotToDataUrl(variante.boardState, idx, true);
+            const dataUrl = renderBoardSnapshotToDataUrl(
+              variante.boardState,
+              idx,
+              true,
+              avatarImages
+            );
             if (dataUrl) {
               doc.setDrawColor(148, 163, 184);
               doc.roundedRect(xPos - 0.3, y - 0.3, cardW + 0.6, cardH + 0.6, 1.5, 1.5, 'S');
@@ -625,15 +639,17 @@ export function exportTacticalMethodologyPdf(dossier: PdfMethodologyDossier): vo
   doc.save(`${safeSlug || 'ficha-metodologica'}-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
-export function exportGeminiResponseToPdf(
+export async function exportGeminiResponseToPdf(
   response: GeminiExerciseResponse,
-  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE
-): void {
+  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
+  playerPhotos?: Readonly<Record<string, string>>
+): Promise<void> {
   const firstPitch = response.escenarios[0]?.tipoCancha || 'f11';
-  exportTacticalMethodologyPdf({
+  await exportTacticalMethodologyPdf({
     titulo: response.titulo,
     modalidadLabel: PITCH_NAMES[firstPitch],
     teamAppearance,
+    playerPhotos,
     metodologia: response.metodologia,
     variantes: response.escenarios.map((esc) => ({
       nombre: esc.nombre,
@@ -643,10 +659,11 @@ export function exportGeminiResponseToPdf(
   });
 }
 
-export function exportSavedExerciseToPdf(
+export async function exportSavedExerciseToPdf(
   exercise: SavedExercise,
-  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE
-): void {
+  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
+  playerPhotos?: Readonly<Record<string, string>>
+): Promise<void> {
   const variantes: PdfVariantItem[] = [];
   if (exercise.boardSnapshot) {
     variantes.push({
@@ -664,11 +681,12 @@ export function exportSavedExerciseToPdf(
     });
   }
 
-  exportTacticalMethodologyPdf({
+  await exportTacticalMethodologyPdf({
     titulo: exercise.titulo,
     fecha: exercise.fechaCreacion,
     modalidadLabel: PITCH_NAMES[exercise.modalidad],
     teamAppearance,
+    playerPhotos,
     metodologia: exercise.metodologia || {
       objetivoPrincipal: 'Trabajo técnico-táctico en pizarra.',
       organizacion: 'Según distribución gráfica en diagrama.',
@@ -679,4 +697,363 @@ export function exportSavedExerciseToPdf(
     },
     variantes,
   });
+}
+
+/**
+ * Generates a clean 1-page A4 Individual Player & Physical Preparation (PF) PDF sheet
+ * containing player photo (or dorsal badge), technical profile, biometrics, and load table.
+ */
+export function exportPlayerProfilePdf(
+  player: SquadPlayer,
+  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE
+): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const pageW = doc.internal.pageSize.getWidth(); // 210
+  const pageH = doc.internal.pageSize.getHeight(); // 297
+  const margin = 14;
+  const contentW = pageW - margin * 2; // 182
+  const teamRgb =
+    player.equipo === 'A'
+      ? hexToRgb(teamAppearance.colorA, [37, 99, 235])
+      : hexToRgb(teamAppearance.colorB, [220, 38, 38]);
+  const teamName = sanitizePdfText(
+    player.equipo === 'A'
+      ? teamAppearance.nombreA || 'Equipo A'
+      : teamAppearance.nombreB || 'Equipo B'
+  );
+  const fullName = sanitizePdfText(
+    [player.nombre, player.apellido].filter(Boolean).join(' ') || `Jugador ${player.dorsal}`
+  );
+  const categoryLabel = sanitizePdfText(player.categoria || 'Plantel Principal');
+
+  let y = 14;
+
+  // --- HEADER BANNER ---
+  const bannerH = 26;
+  doc.setFillColor(15, 23, 42);
+  doc.roundedRect(margin, y, contentW, bannerH, 3, 3, 'F');
+  doc.setFillColor(teamRgb[0], teamRgb[1], teamRgb[2]);
+  doc.rect(margin, y, 3.5, bannerH, 'F');
+
+  doc.setTextColor(52, 211, 153);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.text(
+    'PIZARRA TÁCTICA IA  •  FICHA INDIVIDUAL DE JUGADOR & PREPARACIÓN FÍSICA',
+    margin + 7,
+    y + 6.5
+  );
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(15);
+  doc.text(fullName.slice(0, 42), margin + 7, y + 14.5);
+
+  doc.setTextColor(203, 213, 225);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    `${teamName}  •  Dorsal #${player.dorsal}  •  Posición: ${sanitizePdfText(player.posicion)}  •  Categoría: ${categoryLabel}`,
+    margin + 7,
+    y + 21.2
+  );
+
+  // Dorsal circle badge on right side of banner
+  doc.setFillColor(teamRgb[0], teamRgb[1], teamRgb[2]);
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(0.7);
+  doc.circle(margin + contentW - 12, y + bannerH / 2, 7.5, 'FD');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text(String(player.dorsal), margin + contentW - 12, y + bannerH / 2 + 1.4, {
+    align: 'center',
+  });
+  doc.setLineWidth(0.2);
+
+  y += bannerH + 6;
+
+  // --- PROFILE CARD (PHOTO + TECHNICAL DETAILS) ---
+  const profileH = 48;
+  const photoBoxSize = 40;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, contentW, profileH, 2.5, 2.5, 'FD');
+
+  const photoX = margin + 4;
+  const photoY = y + 4;
+  doc.setFillColor(15, 23, 42);
+  doc.setDrawColor(teamRgb[0], teamRgb[1], teamRgb[2]);
+  doc.setLineWidth(0.9);
+  doc.roundedRect(photoX, photoY, photoBoxSize, photoBoxSize, 2, 2, 'FD');
+  doc.setLineWidth(0.2);
+
+  let drewPhoto = false;
+  if (isValidImageDataUrl(player.fotoDataUrl)) {
+    try {
+      doc.addImage(
+        player.fotoDataUrl,
+        'JPEG',
+        photoX + 0.6,
+        photoY + 0.6,
+        photoBoxSize - 1.2,
+        photoBoxSize - 1.2,
+        undefined,
+        'FAST'
+      );
+      drewPhoto = true;
+    } catch {
+      drewPhoto = false;
+    }
+  }
+  if (!drewPhoto) {
+    doc.setFillColor(teamRgb[0], teamRgb[1], teamRgb[2]);
+    doc.setDrawColor(255, 255, 255);
+    doc.circle(photoX + photoBoxSize / 2, photoY + photoBoxSize / 2, 11, 'FD');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.text(
+      String(player.dorsal),
+      photoX + photoBoxSize / 2,
+      photoY + photoBoxSize / 2 + 1.8,
+      { align: 'center' }
+    );
+  }
+
+  const infoX = photoX + photoBoxSize + 6;
+  const infoColW = (contentW - photoBoxSize - 14) / 2;
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('PERFIL TÉCNICO Y DEPORTIVO', infoX, y + 7);
+
+  const infoFields: Array<[string, string]> = [
+    ['Nombre completo', fullName],
+    ['Posición principal', sanitizePdfText(player.posicion || 'JUG')],
+    [
+      'Edad / Nac.',
+      player.edad !== undefined || player.fechaNacimiento
+        ? sanitizePdfText(
+            [
+              player.edad !== undefined ? `${player.edad} años` : '',
+              player.fechaNacimiento ? `(${player.fechaNacimiento})` : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          )
+        : 'No registrado',
+    ],
+    ['Categoría', categoryLabel],
+    ['Pie hábil', sanitizePdfText(player.pieHabil || 'No especificado')],
+    ['Rol en plantel', player.esTitular ? 'Titular' : 'Suplente'],
+  ];
+
+  infoFields.forEach(([label, val], idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const fx = infoX + col * (infoColW + 3);
+    const fy = y + 14 + row * 11;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text(label.toUpperCase(), fx, fy);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(val.slice(0, 30), fx, fy + 4.3);
+  });
+
+  y += profileH + 5;
+
+  // --- TECHNICAL OBSERVATIONS ---
+  const obsText = sanitizePdfText(
+    player.observacionesTecnicas || 'Sin observaciones técnicas registradas.'
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  const obsLines = doc.splitTextToSize(obsText, contentW - 10).slice(0, 4);
+  const obsH = 11 + obsLines.length * 4.2 + 2;
+
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, y, contentW, obsH, 2.2, 2.2, 'FD');
+  doc.setFillColor(14, 165, 233);
+  doc.rect(margin, y, 2.4, obsH, 'F');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.6);
+  doc.setTextColor(15, 23, 42);
+  doc.text('OBSERVACIONES TÉCNICAS Y TÁCTICAS', margin + 6, y + 6.2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.8);
+  doc.setTextColor(51, 65, 85);
+  obsLines.forEach((line: string, i: number) => {
+    doc.text(line, margin + 6, y + 11.2 + i * 4.2);
+  });
+
+  y += obsH + 6;
+
+  // --- PHYSICAL PREPARATION (PF) BIOMETRICS ---
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('PREPARACIÓN FÍSICA (PF) — BIOMETRÍA Y ESTADO', margin, y);
+  y += 4;
+
+  const pf = player.perfilFisico;
+  const bmi = computeBmi(pf?.pesoKg, pf?.alturaCm);
+  const status = pf?.estadoFisico || 'Apto';
+  const statusColors: Record<string, { bg: [number, number, number]; fg: [number, number, number] }> =
+    {
+      Apto: { bg: [220, 252, 231], fg: [21, 128, 61] },
+      Diferenciado: { bg: [254, 243, 199], fg: [180, 83, 9] },
+      Lesionado: { bg: [254, 226, 226], fg: [185, 28, 28] },
+    };
+  const stCol = statusColors[status] || statusColors.Apto;
+
+  const kpiGap = 4;
+  const kpiW = (contentW - kpiGap * 3) / 4;
+  const kpiH = 18;
+  const kpis: Array<{
+    label: string;
+    value: string;
+    bg?: [number, number, number];
+    fg?: [number, number, number];
+  }> = [
+    { label: 'PESO CORPORAL', value: pf?.pesoKg ? `${pf.pesoKg} kg` : '—' },
+    { label: 'ALTURA', value: pf?.alturaCm ? `${pf.alturaCm} cm` : '—' },
+    { label: 'IMC CALCULADO', value: bmi !== null ? `${bmi} kg/m²` : '—' },
+    { label: 'ESTADO FÍSICO', value: status, bg: stCol.bg, fg: stCol.fg },
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const kx = margin + idx * (kpiW + kpiGap);
+    const bg = kpi.bg || [248, 250, 252];
+    const fg = kpi.fg || [15, 23, 42];
+    doc.setFillColor(bg[0], bg[1], bg[2]);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(kx, y, kpiW, kpiH, 2, 2, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(kpi.label, kx + kpiW / 2, y + 6, { align: 'center' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(fg[0], fg[1], fg[2]);
+    doc.text(kpi.value, kx + kpiW / 2, y + 13.5, { align: 'center' });
+  });
+
+  y += kpiH + 7;
+
+  // --- PHYSICAL LOAD HISTORY TABLE ---
+  const records = (pf?.historialCargas || [])
+    .slice()
+    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+  const displayedRecords = records.slice(0, 12);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`HISTORIAL DE CARGAS FÍSICAS (${records.length} registro/s)`, margin, y);
+  y += 4;
+
+  if (displayedRecords.length === 0) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, y, contentW, 14, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('No se registran sesiones de carga física todavía.', margin + contentW / 2, y + 8.5, {
+      align: 'center',
+    });
+  } else {
+    const colFecha = margin + 3;
+    const colRpe = margin + 32;
+    const colMin = margin + 54;
+    const colSrpe = margin + 78;
+    const colNotas = margin + 104;
+    const rowH = 7.4;
+
+    // Table Header
+    doc.setFillColor(15, 23, 42);
+    doc.roundedRect(margin, y, contentW, 7.5, 1.5, 1.5, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.6);
+    doc.setTextColor(226, 232, 240);
+    doc.text('FECHA', colFecha, y + 5);
+    doc.text('RPE (1-10)', colRpe, y + 5);
+    doc.text('MINUTOS', colMin, y + 5);
+    doc.text('CARGA (UA)', colSrpe, y + 5);
+    doc.text('NOTAS DEL PREPARADOR FÍSICO', colNotas, y + 5);
+    y += 7.5;
+
+    displayedRecords.forEach((rec, idx) => {
+      if (y + rowH > pageH - 22) return;
+      doc.setFillColor(idx % 2 === 0 ? 248 : 255, idx % 2 === 0 ? 250 : 255, idx % 2 === 0 ? 252 : 255);
+      doc.setDrawColor(226, 232, 240);
+      doc.rect(margin, y, contentW, rowH, 'FD');
+
+      const srpe = rec.rpe * rec.minutos;
+      const notesClean = sanitizePdfText(rec.notas || '—').slice(0, 44);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(30, 41, 59);
+      doc.text(sanitizePdfText(rec.fecha), colFecha, y + 5);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`${rec.rpe}/10`, colRpe + 4, y + 5);
+      doc.setFont('helvetica', 'normal');
+      doc.text(`${rec.minutos} min`, colMin + 2, y + 5);
+      doc.text(`${srpe} UA`, colSrpe + 2, y + 5);
+      doc.text(notesClean, colNotas, y + 5);
+
+      y += rowH;
+    });
+
+    const totalMins = records.reduce((acc, r) => acc + r.minutos, 0);
+    const avgRpe = (records.reduce((acc, r) => acc + r.rpe, 0) / records.length).toFixed(1);
+    y += 5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.2);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      `Resumen acumulado: ${records.length} sesión(es)  •  Volumen total: ${totalMins} min  •  RPE promedio: ${avgRpe}/10`,
+      margin,
+      y
+    );
+  }
+
+  // --- FOOTER ---
+  doc.setDrawColor(226, 232, 240);
+  doc.line(margin, pageH - 12, margin + contentW, pageH - 12);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Pizarra Táctica IA — Ficha Individual & Control PF', margin, pageH - 7);
+  doc.text(`Emitido: ${new Date().toISOString().slice(0, 10)}`, margin + contentW, pageH - 7, {
+    align: 'right',
+  });
+
+  const safeSlug = fullName
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 32);
+
+  doc.save(`ficha-jugador-${player.dorsal}-${safeSlug || 'perfil'}.pdf`);
 }

@@ -222,11 +222,12 @@ export const EquipmentSelectorPopover: React.FC<EquipmentSelectorPopoverProps> =
           <div
             className={
               isMobile
-                ? 'fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 touch-manipulation'
+                ? 'fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5 touch-manipulation'
                 : 'fixed inset-0 z-50 pointer-events-none'
             }
             onPointerDown={(e) => {
               if (isMobile && e.target === e.currentTarget) {
+                e.preventDefault();
                 e.stopPropagation();
                 setIsOpen(false);
               }
@@ -248,7 +249,7 @@ export const EquipmentSelectorPopover: React.FC<EquipmentSelectorPopoverProps> =
                     }
               }
               className={`pointer-events-auto bg-slate-900/95 backdrop-blur-md border border-slate-700/90 rounded-2xl shadow-2xl shadow-black/75 overflow-hidden touch-manipulation ${
-                isMobile ? 'w-[92vw] max-w-md max-h-[80vh] flex flex-col' : 'max-h-[82vh] flex flex-col'
+                isMobile ? 'w-[95vw] max-w-md max-h-[90dvh] flex flex-col' : 'max-h-[82vh] flex flex-col'
               }`}
             >
               <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">

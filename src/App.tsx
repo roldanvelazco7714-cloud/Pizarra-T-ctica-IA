@@ -1,8 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  Download,
-  Video,
-  FileText,
   BookOpen,
   Settings,
   Sparkles,
@@ -11,7 +8,6 @@ import {
   WifiOff,
   CheckCircle2,
   X,
-  Loader2,
   Lock,
   Unlock,
   Minus,
@@ -99,11 +95,14 @@ import {
   exportBoardAnimation3DToVideo,
   exportBoardAnimationToVideo,
 } from './utils/exportVideo';
+import { exportBoardToPptx } from './utils/exportPptx';
+import { buildPlayerPhotoMap } from './utils/imageCompression';
 import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
 import { Pitch3DView, Pitch3DViewHandle } from './components/Pitch3DView';
 import { SplashScreen } from './components/SplashScreen';
 import { FieldSelectorPopover } from './components/FieldSelectorPopover';
+import { ExportMenuPopover } from './components/ExportMenuPopover';
 import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
 import {
   AccessGate,
@@ -122,8 +121,22 @@ import { PdfExportModal } from './components/Modals/PdfExportModal';
 import { ConfirmNewProjectModal } from './components/Modals/ConfirmNewProjectModal';
 
 type ExternalDragPayload =
-  | { kind: 'player'; player: SquadPlayer; x: number; y: number }
-  | { kind: 'equipment'; eqType: EquipmentType; x: number; y: number };
+  | {
+      kind: 'player';
+      player: SquadPlayer;
+      x: number;
+      y: number;
+      pointerId?: number;
+      releaseCapture?: () => void;
+    }
+  | {
+      kind: 'equipment';
+      eqType: EquipmentType;
+      x: number;
+      y: number;
+      pointerId?: number;
+      releaseCapture?: () => void;
+    };
 
 export function App() {
   // Persistent States & Modular Trainer Profile Bootstrapping (Directive 11)
@@ -204,8 +217,11 @@ export function App() {
   );
   const [externalDrag, setExternalDrag] = useState<ExternalDragPayload | null>(null);
   const [isExportingVideo, setIsExportingVideo] = useState(false);
+  const [isExportingPptx, setIsExportingPptx] = useState(false);
   const [isCapturingClean, setIsCapturingClean] = useState(false);
   const [videoExportProgress, setVideoExportProgress] = useState(0);
+
+  const playerPhotos = useMemo(() => buildPlayerPhotoMap(squad), [squad]);
 
   const videoAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -279,9 +295,37 @@ export function App() {
     isExportingVideo,
   ]);
 
-  useEffect(() => {
-    saveSquad(squad);
-  }, [squad]);
+  const handleUpdateSquad = useCallback(
+    (nextSquad: SquadPlayer[]): boolean => {
+      const res = saveSquad(nextSquad);
+      if (!res.ok && res.quotaExceeded) {
+        showToast(
+          'Almacenamiento lleno (QuotaExceededError): quita o reemplaza fotos antiguas para guardar.'
+        );
+        return false;
+      }
+      setSquad(nextSquad);
+      const squadMap = new Map(nextSquad.map((s) => [s.id, s]));
+      setBoardState((prev) => ({
+        ...prev,
+        frames: prev.frames.map((frame) => ({
+          ...frame,
+          jugadores: frame.jugadores.map((p) => {
+            const match = squadMap.get(p.id);
+            if (!match) return p;
+            return {
+              ...p,
+              dorsal: match.dorsal,
+              nombre: match.nombre,
+              posicion: match.posicion,
+            };
+          }),
+        })),
+      }));
+      return true;
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     saveCustomSystems(customSystems);
@@ -411,10 +455,22 @@ export function App() {
     if (!externalDrag) return;
 
     const handleMove = (e: PointerEvent) => {
+      if (
+        externalDrag.pointerId !== undefined &&
+        e.pointerId !== externalDrag.pointerId
+      ) {
+        return;
+      }
       setExternalDrag((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
     };
 
     const handleUp = (e: PointerEvent) => {
+      if (
+        externalDrag.pointerId !== undefined &&
+        e.pointerId !== externalDrag.pointerId
+      ) {
+        return;
+      }
       const svg = svgRef.current;
       if (svg && isClientInsideSvgPitch(svg, e.clientX, e.clientY)) {
         const coords = clientToNormCoords(svg, e.clientX, e.clientY);
@@ -424,6 +480,7 @@ export function App() {
           addEquipmentAt(externalDrag.eqType, coords.x, coords.y);
         }
       }
+      externalDrag.releaseCapture?.();
       setExternalDrag(null);
     };
 
@@ -592,8 +649,14 @@ export function App() {
   );
 
   const handleStartDragPlayer = useCallback(
-    (player: SquadPlayer, x: number, y: number) => {
-      setExternalDrag({ kind: 'player', player, x, y });
+    (
+      player: SquadPlayer,
+      x: number,
+      y: number,
+      pointerId?: number,
+      releaseCapture?: () => void
+    ) => {
+      setExternalDrag({ kind: 'player', player, x, y, pointerId, releaseCapture });
     },
     []
   );
@@ -762,7 +825,8 @@ export function App() {
               cleanBoard,
               speed,
               exportCallbacks,
-              controller.signal
+              controller.signal,
+              playerPhotos
             );
 
       showToast(
@@ -778,6 +842,32 @@ export function App() {
       setExternalPreviewFrameIndex(null);
       setIsExportingVideo(false);
       setVideoExportProgress(0);
+    }
+  };
+
+  // Export PowerPoint / Google Slides (.pptx) via lazy-loaded pptxgenjs
+  const handleExportPptx = async () => {
+    if (isExportingPptx || isExportingVideo) return;
+    stopPlayback();
+    setSelectedItem(null);
+    setIsExportingPptx(true);
+    try {
+      const { slideCount, mode } = await exportBoardToPptx({
+        boardState,
+        playerPhotos,
+        lastAiResult,
+      });
+      showToast(
+        mode === 'animation'
+          ? `Presentación .pptx exportada (${slideCount} diapositivas)`
+          : 'Presentación .pptx exportada (16:9)'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'No se pudo exportar la presentación .pptx'
+      );
+    } finally {
+      setIsExportingPptx(false);
     }
   };
 
@@ -842,6 +932,7 @@ export function App() {
       setActiveProfileId(target.id);
       localProfilePersistenceAdapter.setActiveProfileId(target.id);
       setSquad(target.squad);
+      saveSquad(target.squad);
       setCustomSystems(target.customSystems);
       setLibrary(target.library);
       setBoardState(sanitizeBoardState(target.boardState));
@@ -860,6 +951,7 @@ export function App() {
       setActiveProfileId(created.id);
       localProfilePersistenceAdapter.setActiveProfileId(created.id);
       setSquad(created.squad);
+      saveSquad(created.squad);
       setCustomSystems(created.customSystems);
       setLibrary(created.library);
       setBoardState(created.boardState);
@@ -1052,13 +1144,13 @@ export function App() {
       >
         <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
           {/* TOP APP BAR — Shielded against tablet/desktop brand wrapping & left-edge clipping */}
-          <header className="shrink-0 h-12 min-h-[48px] bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 flex items-center justify-between gap-3 z-30 overflow-hidden">
+          <header className="shrink-0 h-11 md:h-12 min-h-[44px] md:min-h-[48px] bg-slate-950 border-b border-slate-800 px-1.5 sm:px-3 md:px-4 flex items-center justify-between gap-1.5 sm:gap-2.5 z-30 overflow-hidden">
             {/* Brand (strictly non-shrinking & single-line) */}
-            <div className="shrink-0 min-w-max flex items-center gap-2 whitespace-nowrap">
-              <div className="w-8 h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
-                <img src="/icon.svg" alt="Logo" className="w-6 h-6" />
+            <div className="shrink-0 min-w-max flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
+              <div className="w-7 h-7 md:w-8 md:h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
+                <img src="/icon.svg" alt="Logo" className="w-5 h-5 md:w-6 md:h-6" />
               </div>
-              <div className="hidden md:block leading-tight whitespace-nowrap">
+              <div className="hidden md:block leading-tight whitespace-nowrap shrink-0">
                 <h1 className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
                   Pizarra Táctica IA
                 </h1>
@@ -1067,14 +1159,14 @@ export function App() {
                 </p>
               </div>
               {isOffline && (
-                <span className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/70 border border-amber-600/60 text-amber-300 text-[10px] font-bold whitespace-nowrap">
+                <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-600/60 text-amber-300 text-[10px] font-bold whitespace-nowrap">
                   <WifiOff className="w-3 h-3" /> Offline
                 </span>
               )}
             </div>
 
             {/* Unified Field Selector Popover + 2D|3D + Static/Animation Work Mode Toggle */}
-            <div className="flex-1 min-w-0 pl-2 flex items-center justify-start lg:justify-center lg:[justify-content:safe_center] gap-2 overflow-x-auto no-scrollbar py-0.5">
+            <div className="flex-1 min-w-0 pl-0.5 sm:pl-2 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
               <FieldSelectorPopover
                 value={boardState.pitchMode}
                 onChange={(mode: PitchMode) =>
@@ -1083,13 +1175,13 @@ export function App() {
               />
 
               <div
-                className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5"
+                className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
                 title="Alternar visualización 2D / 3D en tiempo real"
               >
                 <button
                   type="button"
                   onClick={() => setViewMode('2d')}
-                  className={`shrink-0 whitespace-nowrap px-2 py-1.5 rounded-lg text-[11px] font-extrabold transition-all ${
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-1.5 md:px-2 py-1 md:py-1.5 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
                     viewMode === '2d'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
@@ -1103,7 +1195,7 @@ export function App() {
                     setSelectedItem(null);
                     setViewMode('3d');
                   }}
-                  className={`shrink-0 whitespace-nowrap px-2 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-1.5 md:px-2 py-1 md:py-1.5 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
                     viewMode === '3d'
                       ? 'bg-indigo-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
@@ -1115,13 +1207,13 @@ export function App() {
               </div>
 
               <div
-                className="shrink-0 hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5"
+                className="shrink-0 hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
                 title="Separación de Modos: Pizarra Estática (edición libre) vs Modo Animación (timeline)"
               >
                 <button
                   type="button"
                   onClick={() => handleSetBoardWorkMode('static')}
-                  className={`shrink-0 whitespace-nowrap px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
                     boardWorkMode === 'static'
                       ? 'bg-sky-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
@@ -1133,7 +1225,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => handleSetBoardWorkMode('animation')}
-                  className={`shrink-0 whitespace-nowrap px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
                     boardWorkMode === 'animation'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
@@ -1146,74 +1238,38 @@ export function App() {
             </div>
 
             {/* Action Buttons */}
-            <div className="shrink-0 flex items-center gap-1 sm:gap-1.5">
+            <div className="shrink-0 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
           <button
             type="button"
             onClick={() => setLibraryModalOpen(true)}
             title="Biblioteca de Ejercicios"
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] md:text-xs font-semibold flex items-center gap-1.5"
           >
-            <BookOpen className="w-4 h-4 text-emerald-400" />
+            <BookOpen className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 shrink-0" />
             <span className="hidden lg:inline">Biblioteca</span>
           </button>
 
-          <button
-            type="button"
-            onClick={handleExportPng}
-            disabled={isExportingVideo}
-            title="Exportar Pizarra a PNG de Alta Resolución"
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Download className="w-4 h-4 text-sky-400" />
-            <span className="hidden lg:inline">Exportar PNG</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPdfModalOpen(true)}
-            disabled={isExportingVideo}
-            title="Exportar Ficha Metodológica y Diagramas a PDF"
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
-          >
-            <FileText className="w-4 h-4 text-amber-400" />
-            <span className="hidden lg:inline">Exportar PDF</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleExportVideo}
-            title={
-              isExportingVideo
-                ? 'Cancelar grabación de video'
-                : 'Exportar secuencia animada a Video MP4'
-            }
-            className={`min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all ${
-              isExportingVideo
-                ? 'bg-red-950/80 hover:bg-red-900 border-red-500 text-red-200 animate-pulse'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
-            }`}
-          >
-            {isExportingVideo ? (
-              <>
-                <Loader2 className="w-4 h-4 text-red-400 animate-spin" />
-                <span>Grabando {videoExportProgress}%</span>
-              </>
-            ) : (
-              <>
-                <Video className="w-4 h-4 text-rose-400" />
-                <span className="hidden lg:inline">Exportar Video</span>
-              </>
-            )}
-          </button>
+          <ExportMenuPopover
+            viewMode={viewMode}
+            boardWorkMode={boardWorkMode}
+            framesCount={boardState.frames.length}
+            isExportingVideo={isExportingVideo}
+            videoExportProgress={videoExportProgress}
+            isExportingPptx={isExportingPptx}
+            onExportPng={handleExportPng}
+            onOpenPdfModal={() => setPdfModalOpen(true)}
+            onExportVideo={handleExportVideo}
+            onExportPptx={handleExportPptx}
+          />
 
           <button
             type="button"
             onClick={() => setNewProjectModalOpen(true)}
-            disabled={isExportingVideo}
+            disabled={isExportingVideo || isExportingPptx}
             title="Nuevo Proyecto: limpia jugadores, rivales, equipamiento, zonas, textos y fotogramas"
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-[11px] md:text-xs font-semibold flex items-center gap-1.5"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-amber-400" />
+            <FilePlus2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span className="hidden xl:inline">Nuevo Proyecto</span>
           </button>
 
@@ -1221,16 +1277,16 @@ export function App() {
             type="button"
             onClick={handleOpenSettingsModal}
             title="Ajustes y Gemini API Key"
-            className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
           >
-            <Settings className={`w-4 h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
+            <Settings className={`w-3.5 h-3.5 md:w-4 md:h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
           </button>
 
           <button
             type="button"
             onClick={handleLockSession}
             title="Cerrar sesión / Bloquear acceso"
-            className="min-h-[36px] px-2 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-1.5 md:px-2 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
           >
             <LogOut className="w-3.5 h-3.5" />
           </button>
@@ -1239,13 +1295,13 @@ export function App() {
             type="button"
             onClick={() => setIsAiOpen((v) => !v)}
             title="Asistente Metodológico IA"
-            className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all ${
+            className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center gap-1 md:gap-1.5 border transition-all ${
               isAiOpen
                 ? 'bg-emerald-600 border-emerald-400 text-white shadow'
                 : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/50 text-emerald-300'
             }`}
           >
-            <Sparkles className="w-4 h-4" />
+            <Sparkles className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
             <span className="hidden sm:inline">Asistente IA</span>
           </button>
         </div>
@@ -1322,6 +1378,7 @@ export function App() {
                 zones={currentFrame.zonas}
                 texts={currentFrame.textos || []}
                 teamAppearance={boardState.teamAppearance}
+                playerPhotos={playerPhotos}
                 isPlaying={isPlaying}
                 cleanCaptureMode={isCapturingClean || isExportingVideo}
                 transitionMs={transitionMs}
@@ -1529,21 +1586,23 @@ export function App() {
               onChangeSpeed={setSpeed}
             />
           ) : (
-            <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-3 py-2 flex items-center justify-between gap-2 z-20 text-xs">
-              <div className="flex items-center gap-2 text-slate-300">
-                <PenTool className="w-4 h-4 text-sky-400 shrink-0" />
-                <span>
-                  <strong className="text-white">Pizarra Estática (Edición Libre):</strong>{' '}
-                  diseña libremente sin generar fotogramas intermedios.
+            <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-2 py-1.5 md:px-3 md:py-2 flex items-center justify-between gap-2 z-20 text-[11px] md:text-xs">
+              <div className="flex items-center gap-1.5 md:gap-2 text-slate-300 min-w-0">
+                <PenTool className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 shrink-0" />
+                <span className="truncate">
+                  <strong className="text-white">Pizarra Estática:</strong>{' '}
+                  <span className="hidden sm:inline">diseña libremente sin generar fotogramas intermedios.</span>
+                  <span className="sm:hidden">edición libre</span>
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => handleSetBoardWorkMode('animation')}
-                className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 shadow"
+                className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
               >
                 <Clapperboard className="w-3.5 h-3.5" />
-                <span>Fijar Marco Inicial y Animar</span>
+                <span className="hidden sm:inline">Fijar Marco Inicial y Animar</span>
+                <span className="sm:hidden">Animar</span>
               </button>
             </div>
           )}
@@ -1556,6 +1615,7 @@ export function App() {
           apiKey={apiKey}
           pitchMode={boardState.pitchMode}
           teamAppearance={boardState.teamAppearance}
+          playerPhotos={playerPhotos}
           trainerContextMemory={activeProfile.preferences.aiContextualMemory}
           onOpenSettings={handleOpenSettingsModal}
           onCaptureBoard={handleCaptureBoardForAi}
@@ -1584,6 +1644,35 @@ export function App() {
                 }}
               >
                 {externalDrag.player.sigla || externalDrag.player.posicion}
+              </div>
+            ) : externalDrag.player.fotoDataUrl ? (
+              <div className="relative w-10 h-10">
+                <img
+                  src={externalDrag.player.fotoDataUrl}
+                  alt={externalDrag.player.nombre}
+                  className="w-10 h-10 rounded-full object-cover border-2 shadow-2xl"
+                  style={{
+                    borderColor:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorA
+                        : boardState.teamAppearance.colorB,
+                  }}
+                />
+                <span
+                  className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-black border border-white"
+                  style={{
+                    backgroundColor:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorA
+                        : boardState.teamAppearance.colorB,
+                    color:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorTextoA
+                        : boardState.teamAppearance.colorTextoB,
+                  }}
+                >
+                  {externalDrag.player.dorsal}
+                </span>
               </div>
             ) : (
               <div
@@ -1615,7 +1704,7 @@ export function App() {
         isOpen={squadModalOpen}
         onClose={() => setSquadModalOpen(false)}
         squad={squad}
-        onUpdateSquad={setSquad}
+        onUpdateSquad={handleUpdateSquad}
         teamAppearance={boardState.teamAppearance}
         onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
           setBoardState((prev) => ({ ...prev, teamAppearance }))
@@ -1640,6 +1729,7 @@ export function App() {
         onClose={() => setLibraryModalOpen(false)}
         exercises={library}
         teamAppearance={boardState.teamAppearance}
+        playerPhotos={playerPhotos}
         onSaveCurrentBoard={handleSaveManualToLibrary}
         onLoadExercise={handleLoadExerciseFromLibrary}
         onDeleteExercise={(id) =>
@@ -1652,6 +1742,7 @@ export function App() {
         onClose={() => setPdfModalOpen(false)}
         boardState={boardState}
         lastAiResult={lastAiResult}
+        playerPhotos={playerPhotos}
         onExportSuccess={showToast}
       />
 

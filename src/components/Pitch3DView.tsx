@@ -926,18 +926,18 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
         {/* Interactive 3D Camera Presets Bar */}
-        <div className="absolute top-3 left-3 z-20 flex items-center gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-1 rounded-xl shadow-xl text-xs">
+        <div className="absolute top-2 left-2 md:top-3 md:left-3 z-20 flex items-center gap-0.5 md:gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-0.5 md:p-1 rounded-xl shadow-xl text-[10px] md:text-xs">
           <span className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-400 hidden sm:inline">
             Cámara 3D
           </span>
           {(
             [
-              { id: 'aerea', label: 'Aérea', icon: <Compass className="w-3.5 h-3.5" /> },
-              { id: 'tribuna', label: 'Tribuna', icon: <Eye className="w-3.5 h-3.5" /> },
+              { id: 'aerea', label: 'Aérea', icon: <Compass className="w-3 h-3 md:w-3.5 md:h-3.5" /> },
+              { id: 'tribuna', label: 'Tribuna', icon: <Eye className="w-3 h-3 md:w-3.5 md:h-3.5" /> },
               {
                 id: 'cesped',
                 label: 'Ras de Césped',
-                icon: <VideoCamIcon className="w-3.5 h-3.5" />,
+                icon: <VideoCamIcon className="w-3 h-3 md:w-3.5 md:h-3.5" />,
               },
             ] as Array<{ id: CameraPreset3D; label: string; icon: React.ReactNode }>
           ).map((item) => (
@@ -945,7 +945,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
               key={item.id}
               type="button"
               onClick={() => setPreset(item.id)}
-              className={`px-2.5 py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all whitespace-nowrap ${
+              className={`px-2 md:px-2.5 py-1 md:py-1.5 rounded-lg font-bold flex items-center gap-1 transition-all whitespace-nowrap touch-manipulation ${
                 preset === item.id
                   ? 'bg-emerald-600 text-white shadow'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'

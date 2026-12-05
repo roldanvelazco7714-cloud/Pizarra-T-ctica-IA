@@ -8,6 +8,7 @@ interface LibraryModalProps {
   onClose: () => void;
   exercises: SavedExercise[];
   teamAppearance: TeamAppearance;
+  playerPhotos?: Readonly<Record<string, string>>;
   onSaveCurrentBoard: (titulo: string, objetivo: string) => void;
   onLoadExercise: (exercise: SavedExercise) => void;
   onDeleteExercise: (id: string) => void;
@@ -18,6 +19,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   onClose,
   exercises,
   teamAppearance,
+  playerPhotos,
   onSaveCurrentBoard,
   onLoadExercise,
   onDeleteExercise,
@@ -36,8 +38,8 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3">
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-3">
+      <div className="bg-slate-900 border border-slate-700 rounded-2xl w-[95vw] max-w-2xl max-h-[90dvh] flex flex-col shadow-2xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
           <div className="flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-emerald-400" />
@@ -130,7 +132,9 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => exportSavedExerciseToPdf(ex, teamAppearance)}
+                        onClick={() => {
+                          void exportSavedExerciseToPdf(ex, teamAppearance, playerPhotos);
+                        }}
                         title="Exportar Ficha PDF"
                         className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-900/50 text-amber-300 border border-slate-700"
                       >

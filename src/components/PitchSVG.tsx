@@ -56,6 +56,7 @@ interface PitchSVGProps {
   zones: PitchZone[];
   texts: PitchTextAnnotation[];
   teamAppearance: TeamAppearance;
+  playerPhotos?: Readonly<Record<string, string>>;
   isPlaying: boolean;
   cleanCaptureMode?: boolean;
   transitionMs: number;
@@ -310,6 +311,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   zones,
   texts,
   teamAppearance,
+  playerPhotos,
   isPlaying,
   cleanCaptureMode = false,
   transitionMs,
@@ -1292,6 +1294,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                 activeSelection?.kind === 'player' && activeSelection.id === player.id;
               const displayName = getDisplayPlayerName(player.nombre);
               const pillW = computePlayerLabelWidth(displayName, 1);
+              const photoUrl =
+                player.rolEntidad !== 'staff'
+                  ? playerPhotos?.[player.id] || player.fotoDataUrl
+                  : undefined;
+              const avatarClipId = `pitch-avatar-${player.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
               return (
                 <g
@@ -1366,27 +1373,88 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                         />
                       )}
 
-                      <circle
-                        cx="0"
-                        cy="0"
-                        r="18"
-                        fill={fillColor}
-                        stroke="#ffffff"
-                        strokeWidth="2.4"
-                      />
+                      {photoUrl ? (
+                        <>
+                          <defs>
+                            <clipPath id={avatarClipId}>
+                              <circle cx="0" cy="0" r="16.5" />
+                            </clipPath>
+                          </defs>
+                          <circle cx="0" cy="0" r="17" fill="#0f172a" />
+                          <image
+                            href={photoUrl}
+                            x="-16.5"
+                            y="-16.5"
+                            width="33"
+                            height="33"
+                            preserveAspectRatio="xMidYMid slice"
+                            clipPath={`url(#${avatarClipId})`}
+                          />
+                          <circle
+                            cx="0"
+                            cy="0"
+                            r="17.5"
+                            fill="none"
+                            stroke={fillColor}
+                            strokeWidth="3.2"
+                          />
+                          <circle
+                            cx="0"
+                            cy="0"
+                            r="19"
+                            fill="none"
+                            stroke="#ffffff"
+                            strokeWidth="1.2"
+                            strokeOpacity="0.92"
+                          />
+                          <g transform="translate(13, 12)">
+                            <circle
+                              cx="0"
+                              cy="0"
+                              r="7.5"
+                              fill={fillColor}
+                              stroke="#ffffff"
+                              strokeWidth="1.4"
+                            />
+                            <text
+                              x="0"
+                              y="0.5"
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              fill={textColor}
+                              fontSize="8.8"
+                              fontWeight="900"
+                              fontFamily="system-ui, -apple-system, sans-serif"
+                            >
+                              {player.dorsal}
+                            </text>
+                          </g>
+                        </>
+                      ) : (
+                        <>
+                          <circle
+                            cx="0"
+                            cy="0"
+                            r="18"
+                            fill={fillColor}
+                            stroke="#ffffff"
+                            strokeWidth="2.4"
+                          />
 
-                      <text
-                        x="0"
-                        y="1"
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        fill={textColor}
-                        fontSize="14"
-                        fontWeight="800"
-                        fontFamily="system-ui, -apple-system, sans-serif"
-                      >
-                        {player.dorsal}
-                      </text>
+                          <text
+                            x="0"
+                            y="1"
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fill={textColor}
+                            fontSize="14"
+                            fontWeight="800"
+                            fontFamily="system-ui, -apple-system, sans-serif"
+                          >
+                            {player.dorsal}
+                          </text>
+                        </>
+                      )}
                     </>
                   )}
 

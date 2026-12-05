@@ -149,11 +149,12 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
 
     const rect = triggerRef.current.getBoundingClientRect();
     const panelWidth = Math.min(440, window.innerWidth - 24);
+    const panelHeight = Math.min(440, window.innerHeight - 24);
     const clampedLeft = Math.max(
       12,
       Math.min(rect.left, window.innerWidth - panelWidth - 12)
     );
-    const top = Math.min(rect.bottom + 8, window.innerHeight - 120);
+    const top = Math.max(12, Math.min(rect.bottom + 8, window.innerHeight - panelHeight - 12));
     setCoords({ top, left: clampedLeft });
   }, []);
 
@@ -211,23 +212,23 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-label={`Seleccionar campo. Activo: ${activeField.label}`}
-        className={`shrink-0 min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 whitespace-nowrap touch-manipulation transition-all ${
+        className={`shrink-0 min-h-[32px] md:min-h-[38px] px-2 md:px-3 py-1 md:py-1.5 rounded-xl border text-[11px] md:text-xs font-bold flex items-center gap-1 md:gap-1.5 whitespace-nowrap touch-manipulation transition-all ${
           isOpen
             ? 'bg-emerald-600/25 border-emerald-400 text-white shadow-lg shadow-emerald-950/50'
             : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
         }`}
       >
-        <svg viewBox="0 0 20 14" className="w-4 h-3.5 shrink-0 text-emerald-400" fill="none">
+        <svg viewBox="0 0 20 14" className="w-3.5 h-3 md:w-4 md:h-3.5 shrink-0 text-emerald-400" fill="none">
           <rect x="1" y="1" width="18" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.6" />
           <line x1="10" y1="1" x2="10" y2="13" stroke="currentColor" strokeWidth="1.3" />
           <circle cx="10" cy="7" r="2.2" stroke="currentColor" strokeWidth="1.3" />
         </svg>
-        <span>Campos</span>
-        <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold">
+        <span className="shrink-0 whitespace-nowrap">Campos</span>
+        <span className="inline-flex items-center px-1 md:px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] md:text-[10px] font-extrabold whitespace-nowrap shrink-0">
           {activeField.shortLabel}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+          className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 shrink-0 ${
             isOpen ? 'rotate-180 text-emerald-300' : ''
           }`}
         />
@@ -239,11 +240,12 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
           <div
             className={
               isMobile
-                ? 'fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-3 touch-manipulation'
+                ? 'fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2.5 touch-manipulation'
                 : 'fixed inset-0 z-50 pointer-events-none'
             }
             onPointerDown={(e) => {
               if (isMobile && e.target === e.currentTarget) {
+                e.preventDefault();
                 e.stopPropagation();
                 setIsOpen(false);
               }
@@ -265,7 +267,7 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
                     }
               }
               className={`pointer-events-auto bg-slate-900/95 backdrop-blur-md border border-emerald-500/40 rounded-2xl shadow-2xl shadow-black/70 overflow-hidden touch-manipulation ${
-                isMobile ? 'w-[92vw] max-w-md max-h-[80vh] flex flex-col' : 'max-h-[78vh] flex flex-col'
+                isMobile ? 'w-[95vw] max-w-md max-h-[90dvh] flex flex-col' : 'max-h-[78vh] flex flex-col'
               }`}
             >
               <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60 shrink-0">
