@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, X } from 'lucide-react';
+import { Check, ChevronDown, FlipHorizontal2, X } from 'lucide-react';
 import { PitchMode } from '../types/tactical';
 
 interface FieldOption {
@@ -117,13 +117,18 @@ const FIELD_OPTIONS: FieldOption[] = [
 
 interface FieldSelectorPopoverProps {
   value: PitchMode;
+  isPitchFlipped: boolean;
   onChange: (mode: PitchMode) => void;
+  onTogglePitchFlip: () => void;
 }
 
 export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
   value,
+  isPitchFlipped,
   onChange,
+  onTogglePitchFlip,
 }) => {
+  const canFlip = value === 'media' || value === 'area';
   const [isOpen, setIsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
@@ -149,7 +154,7 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
 
     const rect = triggerRef.current.getBoundingClientRect();
     const panelWidth = Math.min(440, window.innerWidth - 24);
-    const panelHeight = Math.min(440, window.innerHeight - 24);
+    const panelHeight = Math.min(500, window.innerHeight - 24);
     const clampedLeft = Math.max(
       12,
       Math.min(rect.left, window.innerWidth - panelWidth - 12)
@@ -303,7 +308,13 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
                           : 'bg-slate-950/70 hover:bg-slate-800/80 border-slate-800 hover:border-slate-600'
                       }`}
                     >
-                      <div className="w-20 h-[52px] shrink-0 rounded-lg border border-emerald-700/60 overflow-hidden shadow">
+                      <div
+                        className={`w-20 h-[52px] shrink-0 rounded-lg border border-emerald-700/60 overflow-hidden shadow transition-transform ${
+                          isPitchFlipped && (opt.id === 'media' || opt.id === 'area')
+                            ? '-scale-x-100'
+                            : ''
+                        }`}
+                      >
                         {opt.renderThumb()}
                       </div>
                       <div className="flex-1 min-w-0">
@@ -317,13 +328,53 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
                             </span>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                        <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
                           {opt.description}
                         </p>
                       </div>
                     </button>
                   );
                 })}
+              </div>
+
+              <div className="p-2.5 border-t border-slate-800 bg-slate-950/75 shrink-0">
+                <button
+                  type="button"
+                  disabled={!canFlip}
+                  onClick={onTogglePitchFlip}
+                  aria-label={
+                    canFlip
+                      ? `Invertir campo horizontalmente. Arco actual a la ${
+                          isPitchFlipped ? 'izquierda' : 'derecha'
+                        }`
+                      : 'Invertir campo disponible únicamente en Media Cancha y Área Grande'
+                  }
+                  aria-pressed={canFlip ? isPitchFlipped : false}
+                  title={
+                    canFlip
+                      ? 'Invierte la orientación del arco (izquierda / derecha) sin mover las fichas'
+                      : 'Disponible solo en Media Cancha y Área Grande (los campos completos son simétricos)'
+                  }
+                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all touch-manipulation ${
+                    !canFlip
+                      ? 'bg-slate-900/50 border-slate-800 text-slate-400 opacity-65 cursor-not-allowed'
+                      : isPitchFlipped
+                        ? 'bg-sky-700 hover:bg-sky-600 border-sky-400 text-white shadow'
+                        : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <FlipHorizontal2 className="w-4 h-4 shrink-0" />
+                    <span>Invertir campo</span>
+                  </span>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-950/75 border border-white/15">
+                    {canFlip
+                      ? isPitchFlipped
+                        ? 'Arco: Izquierda'
+                        : 'Arco: Derecha'
+                      : 'Solo Media / Área'}
+                  </span>
+                </button>
               </div>
             </div>
           </div>,

@@ -43,6 +43,7 @@ interface PitchSVGProps {
   boardCaptureRef?: React.RefObject<HTMLDivElement>;
   activeFrameId?: string;
   pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
   toolMode: ToolMode;
   zoneShape: ZoneShapeMode;
   drawColor: string;
@@ -79,8 +80,16 @@ interface PitchSVGProps {
   onRemovePlayerFromPitch: (id: string) => void;
 }
 
-const PitchMarkings = React.memo<{ pitchMode: PitchMode }>(({ pitchMode }) => (
-  <g pointerEvents="none" stroke="#ffffff" strokeOpacity="0.92" fill="none">
+const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolean }>(
+  ({ pitchMode, isPitchFlipped = false }) => {
+    const flipAsymmetric =
+      isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
+    const flipTransform = flipAsymmetric
+      ? `translate(${VIEW_W}, 0) scale(-1, 1)`
+      : undefined;
+
+    return (
+      <g pointerEvents="none" stroke="#ffffff" strokeOpacity="0.92" fill="none">
     {pitchMode === 'f11' && (
       <>
         <rect x="35" y="30" width="930" height="590" strokeWidth="2.8" />
@@ -178,7 +187,7 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode }>(({ pitchMode }) => (
     )}
 
     {pitchMode === 'media' && (
-      <>
+      <g transform={flipTransform}>
         <rect x="40" y="30" width="915" height="590" strokeWidth="3" />
         <path d="M 40 215 A 110 110 0 0 1 40 435" strokeWidth="2.8" />
         <circle cx="40" cy="325" r="4.5" fill="#ffffff" stroke="none" />
@@ -198,37 +207,39 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode }>(({ pitchMode }) => (
         </g>
         <path d="M 937 30 A 18 18 0 0 0 955 48" strokeWidth="2.2" />
         <path d="M 955 602 A 18 18 0 0 0 937 620" strokeWidth="2.2" />
-      </>
+      </g>
     )}
 
     {pitchMode === 'area' && (
       <>
-        {/* Último tercio a escala ampliada — Pelota Parada */}
-        <path d="M 35 25 L 935 25 L 935 625 L 35 625" strokeWidth="3.2" />
-        <line x1="35" y1="25" x2="35" y2="625" strokeWidth="1.8" strokeOpacity="0.35" strokeDasharray="10 8" />
-        {/* Área Grande */}
-        <rect x="395" y="75" width="540" height="500" strokeWidth="3" />
-        {/* Área Chica */}
-        <rect x="755" y="195" width="180" height="260" strokeWidth="3" />
-        {/* Punto Penal */}
-        <circle cx="575" cy="325" r="5" fill="#ffffff" stroke="none" />
-        {/* Semicírculo / Medialuna */}
-        <path d="M 395 207.4 A 215 215 0 0 0 395 442.6" strokeWidth="3" />
-        {/* Arco reglamentario 3D de alto contraste */}
-        <g>
-          <rect x="935" y="248" width="38" height="154" fill="#020617" fillOpacity="0.38" stroke="none" />
-          <rect x="935" y="250" width="36" height="150" fill="url(#goal-net)" fillOpacity="0.6" stroke="#cbd5e1" strokeWidth="1.6" strokeOpacity="0.78" />
-          <line x1="935" y1="250" x2="971" y2="258" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
-          <line x1="935" y1="400" x2="971" y2="392" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
-          <path d="M 971 250 L 935 250 L 935 400 L 971 400" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
-          <circle cx="935" cy="250" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
-          <circle cx="935" cy="400" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+        <g transform={flipTransform}>
+          {/* Último tercio a escala ampliada — Pelota Parada */}
+          <path d="M 35 25 L 935 25 L 935 625 L 35 625" strokeWidth="3.2" />
+          <line x1="35" y1="25" x2="35" y2="625" strokeWidth="1.8" strokeOpacity="0.35" strokeDasharray="10 8" />
+          {/* Área Grande */}
+          <rect x="395" y="75" width="540" height="500" strokeWidth="3" />
+          {/* Área Chica */}
+          <rect x="755" y="195" width="180" height="260" strokeWidth="3" />
+          {/* Punto Penal */}
+          <circle cx="575" cy="325" r="5" fill="#ffffff" stroke="none" />
+          {/* Semicírculo / Medialuna */}
+          <path d="M 395 207.4 A 215 215 0 0 0 395 442.6" strokeWidth="3" />
+          {/* Arco reglamentario 3D de alto contraste */}
+          <g>
+            <rect x="935" y="248" width="38" height="154" fill="#020617" fillOpacity="0.38" stroke="none" />
+            <rect x="935" y="250" width="36" height="150" fill="url(#goal-net)" fillOpacity="0.6" stroke="#cbd5e1" strokeWidth="1.6" strokeOpacity="0.78" />
+            <line x1="935" y1="250" x2="971" y2="258" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
+            <line x1="935" y1="400" x2="971" y2="392" stroke="#e2e8f0" strokeWidth="1.8" strokeOpacity="0.8" />
+            <path d="M 971 250 L 935 250 L 935 400 L 971 400" stroke="#ffffff" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="935" cy="250" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+            <circle cx="935" cy="400" r="3.6" fill="#ffffff" stroke="#0f172a" strokeWidth="1.1" />
+          </g>
+          {/* Vértices de Córner */}
+          <path d="M 909 25 A 26 26 0 0 0 935 51" strokeWidth="2.6" />
+          <path d="M 935 599 A 26 26 0 0 0 909 625" strokeWidth="2.6" />
         </g>
-        {/* Vértices de Córner */}
-        <path d="M 909 25 A 26 26 0 0 0 935 51" strokeWidth="2.6" />
-        <path d="M 935 599 A 26 26 0 0 0 909 625" strokeWidth="2.6" />
         <text
-          x="485"
+          x={flipAsymmetric ? 515 : 485}
           y="46"
           textAnchor="middle"
           fill="#ffffff"
@@ -255,7 +266,9 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode }>(({ pitchMode }) => (
       </>
     )}
   </g>
-));
+    );
+  }
+);
 PitchMarkings.displayName = 'PitchMarkings';
 
 const StaticTurfLayer = React.memo(() => (
@@ -298,6 +311,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   boardCaptureRef,
   activeFrameId,
   pitchMode,
+  isPitchFlipped = false,
   toolMode,
   zoneShape,
   drawColor,
@@ -847,7 +861,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           <StaticTurfLayer />
 
           {/* PITCH MARKINGS LAYER */}
-          <PitchMarkings pitchMode={pitchMode} />
+          <PitchMarkings pitchMode={pitchMode} isPitchFlipped={isPitchFlipped} />
 
           {/* TACTICAL ZONES LAYER */}
           <g>

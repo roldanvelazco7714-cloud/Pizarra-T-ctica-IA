@@ -175,7 +175,13 @@ function drawGoalNetPattern(
   ctx.restore();
 }
 
-function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode) {
+function drawPitchBackground(
+  ctx: CanvasRenderingContext2D,
+  pitchMode: PitchMode,
+  isPitchFlipped = false
+) {
+  const flipAsymmetric =
+    isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
   const stripeW = sv(50);
   for (let i = 0; i < 20; i++) {
     ctx.fillStyle = i % 2 === 0 ? '#0d663f' : '#0b5b38';
@@ -309,6 +315,11 @@ function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode
     ctx.textAlign = 'center';
     ctx.fillText('FÚTBOL 9 — CAMPO ADAPTADO', sv(500), sv(43));
   } else if (pitchMode === 'media') {
+    if (flipAsymmetric) {
+      ctx.save();
+      ctx.translate(CANVAS_W, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.lineWidth = sv(3);
     ctx.strokeRect(sv(40), sv(30), sv(915), sv(590));
     ctx.lineWidth = sv(2.8);
@@ -339,7 +350,15 @@ function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode
     ctx.beginPath();
     ctx.arc(sv(955), sv(620), sv(18), Math.PI, Math.PI * 1.5);
     ctx.stroke();
+    if (flipAsymmetric) {
+      ctx.restore();
+    }
   } else if (pitchMode === 'area') {
+    if (flipAsymmetric) {
+      ctx.save();
+      ctx.translate(CANVAS_W, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.lineWidth = sv(3.2);
     ctx.beginPath();
     ctx.moveTo(sv(35), sv(25));
@@ -379,11 +398,14 @@ function drawPitchBackground(ctx: CanvasRenderingContext2D, pitchMode: PitchMode
     ctx.beginPath();
     ctx.arc(sv(935), sv(625), sv(26), Math.PI, Math.PI * 1.5);
     ctx.stroke();
+    if (flipAsymmetric) {
+      ctx.restore();
+    }
 
     ctx.fillStyle = 'rgba(255,255,255,0.48)';
     ctx.font = `700 ${sv(13)}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
-    ctx.fillText('ÁREA GRANDE — PELOTA PARADA', sv(485), sv(46));
+    ctx.fillText('ÁREA GRANDE — PELOTA PARADA', sv(flipAsymmetric ? 515 : 485), sv(46));
   } else {
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
     ctx.lineWidth = sv(2.2);
@@ -1090,7 +1112,7 @@ function renderInterpolatedBoard(
   resetCanvasState(ctx, '#020617');
   const sample = resolveInterpolatedSample(fromFrame, toFrame, tRaw, displayStep - 1);
 
-  drawPitchBackground(ctx, boardState.pitchMode);
+  drawPitchBackground(ctx, boardState.pitchMode, Boolean(boardState.isPitchFlipped));
   drawTransitionZonesAndArrows(
     ctx,
     boardState.equipment,
@@ -1128,7 +1150,7 @@ export function renderBoardSnapshotToDataUrl(
     if (!ctx) return '';
 
     resetCanvasState(ctx, '#020617');
-    drawPitchBackground(ctx, safeState.pitchMode);
+    drawPitchBackground(ctx, safeState.pitchMode, Boolean(safeState.isPitchFlipped));
     drawZonesDirect(ctx, frame.zonas);
     drawEquipment(ctx, safeState.equipment);
     drawArrowsDirect(ctx, frame.flechas);

@@ -395,8 +395,10 @@ REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
 - El campo es HORIZONTAL. Todas las coordenadas (x, y) van estrictamente de 0 a 100.
 - x=0 es la línea de fondo izquierda (arco Equipo A) y x=100 es la línea de fondo derecha (arco Equipo B).
 - y=0 es la banda superior y y=100 es la banda inferior. Mantén jugadores y materiales dentro de x:[5..95], y:[8..92].
-- Si tipoCancha es "media", la línea de mediocampo está a la izquierda (x≈5) y el arco grande está a la derecha (x≈95).
-- Si tipoCancha es "area", es una vista ampliada del último tercio (pelota parada) con el arco reglamentario único a la derecha (x≈93.5), área grande entre x:40..93.5 y punto penal en x≈57.5, y=50.
+- Si tipoCancha es "media" o "area" (o si se informa goalSide):
+  * Si goalSide === "right" (por defecto): el arco está en el borde DERECHO (x alto, ≈93.5..95) y la línea de mediocampo / círculo central está a la IZQUIERDA (x bajo, ≈5).
+  * Si goalSide === "left": el arco está en el borde IZQUIERDO (x bajo, ≈5..6.5) y la línea de mediocampo / círculo central está a la DERECHA (x alto, ≈95).
+  * El arquero (Jugador 1) y el inicio de salida de balón deben ubicarse SIEMPRE en el lado donde está el arco.
 - Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la animación entre pasos sea fluida y realista.
 - Cuando recibas un VIDEO (ya sea una animación de pizarra digital 2D/3D como TacticalPad o una grabación real de entrenamiento en campo), analiza la secuencia cronológica completa: identifica los grupos/equipos por el color de su indumentaria o pechera (Equipo A vs Equipo B), rastrea la trayectoria del balón y los desplazamientos tácticos, y devuelve al menos 3 a 5 fotogramas clave cronológicos (Paso 1, Paso 2, Paso 3...) con coordenadas (x, y) normalizadas (0..100) y flechas de pase/movimiento para poblar automáticamente la línea de tiempo de animación.
 - Incluye siempre al menos 2 escenarios (por ejemplo "Ejercicio Base" y "Variante / Progresión") y al menos 2 o 3 fotogramas por escenario mostrando la secuencia táctica (pases con flechas tipo "pase" en #ffffff o #38bdf8, y desmarques/coberturas con flechas tipo "movimiento" en #facc15).
@@ -411,6 +413,7 @@ export interface CoachAiPromptInput {
   lineasTrabajo?: string;
   materialesDisponibles?: string;
   pitchModeActual?: PitchMode;
+  goalSide?: 'right' | 'left';
   uploadedImage?: { base64: string; mimeType: string } | null;
   uploadedVideo?: { base64: string; mimeType: string; fileName?: string } | null;
   boardCapture?: { base64: string; mimeType: string } | null;
@@ -514,6 +517,13 @@ export async function generateTacticalExercise(
     input.lineasTrabajo ? `- Líneas a trabajar: ${input.lineasTrabajo}` : '',
     input.materialesDisponibles ? `- Materiales disponibles: ${input.materialesDisponibles}` : '',
     input.pitchModeActual ? `- Cancha activa actual en pantalla: ${input.pitchModeActual}` : '',
+    input.goalSide
+      ? `- Orientación del arco (goalSide): ${input.goalSide} (${
+          input.goalSide === 'left'
+            ? 'arco en el borde IZQUIERDO, x bajo (~5..6.5); mediocampo / círculo central a la DERECHA, x alto (~95)'
+            : 'arco en el borde DERECHO, x alto (~93.5..95); mediocampo / círculo central a la IZQUIERDA, x bajo (~5)'
+        })`
+      : '',
   ]
     .filter(Boolean)
     .join('\n');

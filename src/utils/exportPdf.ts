@@ -78,7 +78,8 @@ function hexToRgb(hex: string, fallback: [number, number, number]): [number, num
 
 export function scenarioToBoardState(
   scenario: GeminiScenario,
-  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE
+  teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
+  isPitchFlipped = false
 ): BoardState {
   const equipment = (scenario.materialesEnCancha || [])
     .filter((m) => m.tipo !== 'pelota')
@@ -134,6 +135,7 @@ export function scenarioToBoardState(
 
   return {
     pitchMode: scenario.tipoCancha || 'f11',
+    isPitchFlipped,
     equipment,
     teamAppearance,
     activeFrameIndex: 0,
@@ -642,7 +644,8 @@ export async function exportTacticalMethodologyPdf(
 export async function exportGeminiResponseToPdf(
   response: GeminiExerciseResponse,
   teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
-  playerPhotos?: Readonly<Record<string, string>>
+  playerPhotos?: Readonly<Record<string, string>>,
+  isPitchFlipped = false
 ): Promise<void> {
   const firstPitch = response.escenarios[0]?.tipoCancha || 'f11';
   await exportTacticalMethodologyPdf({
@@ -654,7 +657,7 @@ export async function exportGeminiResponseToPdf(
     variantes: response.escenarios.map((esc) => ({
       nombre: esc.nombre,
       descripcion: esc.descripcion,
-      boardState: scenarioToBoardState(esc, teamAppearance),
+      boardState: scenarioToBoardState(esc, teamAppearance, isPitchFlipped),
     })),
   });
 }

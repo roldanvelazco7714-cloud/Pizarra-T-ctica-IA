@@ -43,6 +43,7 @@ export interface Pitch3DViewHandle {
 
 interface Pitch3DViewProps {
   pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
   players: PitchPlayer[];
   balls: PitchBall[];
   equipment: PitchEquipment[];
@@ -102,8 +103,11 @@ function clearGroupWithDispose(group: THREE.Group): void {
 function buildTurfCanvasTexture(
   pitchMode: PitchMode,
   zones: PitchZone[],
-  arrows: PitchArrow[]
+  arrows: PitchArrow[],
+  isPitchFlipped = false
 ): THREE.CanvasTexture {
+  const flipAsymmetric =
+    isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
   const canvas = document.createElement('canvas');
   canvas.width = 1000;
   canvas.height = 650;
@@ -164,6 +168,11 @@ function buildTurfCanvasTexture(
     ctx.strokeRect(830, 185, 115, 280);
     ctx.strokeRect(903, 255, 42, 140);
   } else if (pitchMode === 'media') {
+    if (flipAsymmetric) {
+      ctx.save();
+      ctx.translate(1000, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.strokeRect(40, 30, 915, 590);
     ctx.beginPath();
     ctx.arc(40, 325, 110, -Math.PI / 2, Math.PI / 2);
@@ -177,7 +186,15 @@ function buildTurfCanvasTexture(
     ctx.beginPath();
     ctx.arc(772, 325, 122, Math.PI - mediaArc, Math.PI + mediaArc);
     ctx.stroke();
+    if (flipAsymmetric) {
+      ctx.restore();
+    }
   } else if (pitchMode === 'area') {
+    if (flipAsymmetric) {
+      ctx.save();
+      ctx.translate(1000, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.lineWidth = 3.5;
     ctx.beginPath();
     ctx.moveTo(35, 25);
@@ -200,6 +217,9 @@ function buildTurfCanvasTexture(
     ctx.beginPath();
     ctx.arc(935, 625, 26, Math.PI, Math.PI * 1.5);
     ctx.stroke();
+    if (flipAsymmetric) {
+      ctx.restore();
+    }
   } else {
     ctx.save();
     ctx.setLineDash([12, 8]);
@@ -555,6 +575,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
   (
     {
       pitchMode,
+      isPitchFlipped = false,
       players,
       balls,
       equipment,
@@ -583,6 +604,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
 
     const latestPropsRef = useRef({
       pitchMode,
+      isPitchFlipped,
       players,
       balls,
       equipment,
@@ -594,6 +616,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     });
     latestPropsRef.current = {
       pitchMode,
+      isPitchFlipped,
       players,
       balls,
       equipment,
@@ -607,11 +630,12 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     const updateTurfOverlay = (
       mode: PitchMode,
       nextZones: PitchZone[],
-      nextArrows: PitchArrow[]
+      nextArrows: PitchArrow[],
+      flipped = false
     ) => {
       const turfMesh = turfMeshRef.current;
       if (!turfMesh) return;
-      const overlayKey = `${mode}|${nextZones.map((z) => z.id).join(',')}|${nextArrows
+      const overlayKey = `${mode}|${flipped ? '1' : '0'}|${nextZones.map((z) => z.id).join(',')}|${nextArrows
         .map((a) => `${a.id}:${a.x1},${a.y1},${a.x2},${a.y2}`)
         .join(',')}`;
       if (overlayKey === lastTurfOverlayKeyRef.current) return;
@@ -619,7 +643,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
 
       const mat = turfMesh.material as THREE.MeshStandardMaterial;
       if (mat.map) mat.map.dispose();
-      mat.map = buildTurfCanvasTexture(mode, nextZones, nextArrows);
+      mat.map = buildTurfCanvasTexture(mode, nextZones, nextArrows, flipped);
       mat.needsUpdate = true;
     };
 
@@ -641,8 +665,12 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
           if (!renderer || !scene || !camera || !entitiesGroup) return;
 
           isExporting3DRef.current = true;
-          const { pitchMode: mode, equipment: eqList, teamAppearance: appearance } =
-            latestPropsRef.current;
+          const {
+            pitchMode: mode,
+            isPitchFlipped: flipped,
+            equipment: eqList,
+            teamAppearance: appearance,
+          } = latestPropsRef.current;
 
           const sample = resolveInterpolatedSample(
             fromFrame,
@@ -653,7 +681,12 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
           );
 
           const activeOverlayFrame = sample.tEased >= 0.5 ? toFrame : fromFrame;
-          updateTurfOverlay(mode, activeOverlayFrame.zonas, activeOverlayFrame.flechas);
+          updateTurfOverlay(
+            mode,
+            activeOverlayFrame.zonas,
+            activeOverlayFrame.flechas,
+            flipped
+          );
 
           // Fast path: move existing meshes in place if all IDs match, otherwise rebuild cleanly
           const targets = dynamicTargetsRef.current;
@@ -710,7 +743,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
 
           const live = latestPropsRef.current;
           lastTurfOverlayKeyRef.current = '';
-          updateTurfOverlay(live.pitchMode, live.zones, live.arrows);
+          updateTurfOverlay(live.pitchMode, live.zones, live.arrows, live.isPitchFlipped);
           populateEntitiesGroup(
             entitiesGroup,
             live.players,
@@ -865,14 +898,14 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       ctrl.update();
     }, [preset]);
 
-    // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows change
+    // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows / isPitchFlipped change
     useEffect(() => {
       if (isExporting3DRef.current) return;
       const goalsGroup = goalsGroupRef.current;
       if (!goalsGroup) return;
 
       lastTurfOverlayKeyRef.current = '';
-      updateTurfOverlay(pitchMode, zones, arrows);
+      updateTurfOverlay(pitchMode, zones, arrows, isPitchFlipped);
       clearGroupWithDispose(goalsGroup);
 
       if (pitchMode === 'f11') {
@@ -888,15 +921,15 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         gRight.position.set(normToWorldX(94.5), 0, 0);
         goalsGroup.add(gLeft, gRight);
       } else if (pitchMode === 'media') {
-        const gRight = buildRegulationGoal3D(10.0, 3.0, 2.6, true);
-        gRight.position.set(normToWorldX(95.5), 0, 0);
-        goalsGroup.add(gRight);
+        const gGoal = buildRegulationGoal3D(10.0, 3.0, 2.6, !isPitchFlipped);
+        gGoal.position.set(normToWorldX(isPitchFlipped ? 4.5 : 95.5), 0, 0);
+        goalsGroup.add(gGoal);
       } else if (pitchMode === 'area') {
-        const gRight = buildRegulationGoal3D(15.0, 4.0, 3.6, true);
-        gRight.position.set(normToWorldX(93.5), 0, 0);
-        goalsGroup.add(gRight);
+        const gGoal = buildRegulationGoal3D(15.0, 4.0, 3.6, !isPitchFlipped);
+        gGoal.position.set(normToWorldX(isPitchFlipped ? 6.5 : 93.5), 0, 0);
+        goalsGroup.add(gGoal);
       }
-    }, [pitchMode, zones, arrows]);
+    }, [pitchMode, zones, arrows, isPitchFlipped]);
 
     // Sync Players, Technical Staff, Balls, and Equipment in real time
     useEffect(() => {

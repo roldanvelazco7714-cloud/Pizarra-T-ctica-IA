@@ -160,6 +160,7 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
 
 export const INITIAL_BOARD_STATE: BoardState = {
   pitchMode: 'f11',
+  isPitchFlipped: false,
   equipment: [],
   teamAppearance: DEFAULT_TEAM_APPEARANCE,
   activeFrameIndex: 0,

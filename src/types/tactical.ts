@@ -168,6 +168,7 @@ export interface TeamAppearance {
 
 export interface BoardState {
   pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
   boardMode?: BoardWorkMode; // 'static' (free canvas) vs 'animation' (timeline keyframes)
   equipment: PitchEquipment[];
   frames: AnimationFrame[];

@@ -53,6 +53,7 @@ interface AiAssistantPanelProps {
   onClose: () => void;
   apiKey: string;
   pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
   teamAppearance: TeamAppearance;
   playerPhotos?: Readonly<Record<string, string>>;
   trainerContextMemory?: string;
@@ -71,6 +72,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onClose,
   apiKey,
   pitchMode,
+  isPitchFlipped = false,
   teamAppearance,
   playerPhotos,
   trainerContextMemory,
@@ -401,6 +403,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         ? `Contexto del Entrenador: ${trainerContextMemory.trim()}\n`
         : '';
 
+      const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
+      const shouldSendGoalSide =
+        pitchMode === 'media' ||
+        pitchMode === 'area' ||
+        espacio === 'Media cancha' ||
+        espacio === 'Área + zona de finalización';
+
       const data = await generateTacticalExercise(
         apiKey,
         {
@@ -417,6 +426,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
           pitchModeActual: pitchMode,
+          ...(shouldSendGoalSide ? { goalSide } : {}),
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
             : null,
@@ -930,7 +940,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  await exportGeminiResponseToPdf(result, teamAppearance, playerPhotos);
+                  await exportGeminiResponseToPdf(
+                    result,
+                    teamAppearance,
+                    playerPhotos,
+                    Boolean(isPitchFlipped)
+                  );
                   showTimedToast('Ficha metodológica PDF descargada');
                 }}
                 className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"

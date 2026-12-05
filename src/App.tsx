@@ -17,6 +17,7 @@ import {
   FilePlus2,
   Box,
   LogOut,
+  FlipHorizontal2,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -685,6 +686,13 @@ export function App() {
   const handleOpenFormationsModal = useCallback(() => setFormationsModalOpen(true), []);
   const handleOpenSettingsModal = useCallback(() => setSettingsModalOpen(true), []);
   const handleCloseAiPanel = useCallback(() => setIsAiOpen(false), []);
+  const handleTogglePitchFlip = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => ({
+      ...prev,
+      isPitchFlipped: !prev.isPitchFlipped,
+    }));
+  }, [stopPlayback]);
 
   // Timeline & Work Mode Handlers (Directives 5 & 6)
   const boardWorkMode: BoardWorkMode =
@@ -1193,14 +1201,38 @@ export function App() {
               )}
             </div>
 
-            {/* Unified Field Selector Popover + 2D|3D + Static/Animation Work Mode Toggle */}
-            <div className="flex-1 min-w-0 pl-0.5 sm:pl-2 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
+            {/* Unified Field Selector Popover + Flip + 2D|3D + Static/Animation Work Mode Toggle */}
+            <div className="flex-1 min-w-0 pl-0.5 sm:pl-2 flex items-center justify-start gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
               <FieldSelectorPopover
                 value={boardState.pitchMode}
+                isPitchFlipped={Boolean(boardState.isPitchFlipped)}
                 onChange={(mode: PitchMode) =>
                   setBoardState((prev) => ({ ...prev, pitchMode: mode }))
                 }
+                onTogglePitchFlip={handleTogglePitchFlip}
               />
+
+              {(boardState.pitchMode === 'media' || boardState.pitchMode === 'area') && (
+                <button
+                  type="button"
+                  onClick={handleTogglePitchFlip}
+                  aria-label={`Invertir campo horizontalmente. Arco actual a la ${
+                    boardState.isPitchFlipped ? 'izquierda' : 'derecha'
+                  }`}
+                  aria-pressed={Boolean(boardState.isPitchFlipped)}
+                  title={`Invertir campo (arco a la ${
+                    boardState.isPitchFlipped ? 'izquierda' : 'derecha'
+                  })`}
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl border text-[11px] md:text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    boardState.isPitchFlipped
+                      ? 'bg-sky-700 hover:bg-sky-600 border-sky-400 text-white shadow'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-4 h-4 shrink-0" />
+                  <span className="hidden lg:inline">Invertir campo</span>
+                </button>
+              )}
 
               <div
                 className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
@@ -1393,6 +1425,7 @@ export function App() {
                 <Pitch3DView
                   ref={pitch3DRef}
                   pitchMode={boardState.pitchMode}
+                  isPitchFlipped={Boolean(boardState.isPitchFlipped)}
                   players={currentFrame.jugadores}
                   balls={currentFrame.pelotas}
                   equipment={boardState.equipment}
@@ -1408,6 +1441,7 @@ export function App() {
                 boardCaptureRef={boardContainerRef}
                 activeFrameId={currentFrame.id}
                 pitchMode={boardState.pitchMode}
+                isPitchFlipped={Boolean(boardState.isPitchFlipped)}
                 toolMode={toolMode}
                 zoneShape={zoneShape}
                 drawColor={drawColor}
@@ -1662,6 +1696,7 @@ export function App() {
               onClose={handleCloseAiPanel}
               apiKey={apiKey}
               pitchMode={boardState.pitchMode}
+              isPitchFlipped={Boolean(boardState.isPitchFlipped)}
               teamAppearance={boardState.teamAppearance}
               playerPhotos={playerPhotos}
               trainerContextMemory={activeProfile.preferences.aiContextualMemory}

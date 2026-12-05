@@ -104,7 +104,11 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
         list.push({
           nombre: esc.nombre,
           descripcion: esc.descripcion,
-          boardState: scenarioToBoardState(esc, boardState.teamAppearance),
+          boardState: scenarioToBoardState(
+            esc,
+            boardState.teamAppearance,
+            Boolean(boardState.isPitchFlipped)
+          ),
         });
       });
     }

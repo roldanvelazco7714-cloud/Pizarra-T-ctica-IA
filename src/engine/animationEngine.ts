@@ -685,6 +685,7 @@ export function createPristineBoardState(
 ): BoardState {
   return {
     pitchMode,
+    isPitchFlipped: false,
     boardMode,
     equipment: [],
     teamAppearance: { ...teamAppearance },
