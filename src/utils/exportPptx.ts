@@ -20,6 +20,9 @@ export interface ExportPptxResult {
   mode: 'static' | 'animation';
 }
 
+const PPTX_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
 const PITCH_MODE_LABELS: Record<PitchMode, string> = {
   f11: 'Fútbol 11',
   f9: 'Fútbol 9',
@@ -76,7 +79,6 @@ export async function exportBoardToPptx(
 
   const tempDataUrls: string[] = [];
   let objectUrl: string | null = null;
-  let revokeTimerId: number | null = null;
 
   try {
     const pptx = new PptxCtor();
@@ -386,28 +388,44 @@ export async function exportBoardToPptx(
       });
     });
 
-    const rawOutput = await pptx.write({ outputType: 'blob' });
-    const blob =
-      rawOutput instanceof Blob
+    const rawOutput = await pptx.write({ outputType: 'arraybuffer' });
+    const binaryPart: BlobPart =
+      rawOutput instanceof ArrayBuffer
         ? rawOutput
-        : new Blob([rawOutput as BlobPart], {
-            type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-          });
+        : rawOutput instanceof Uint8Array
+          ? new Uint8Array(rawOutput)
+          : rawOutput instanceof Blob
+            ? await rawOutput.arrayBuffer()
+            : rawOutput;
+    const blob = new Blob([binaryPart], { type: PPTX_MIME_TYPE });
+
+    const rawSlug = buildSafeFilenameSlug(deckTitle).replace(/(?:\.pptx|\.zip)+$/gi, '');
+    const fileName = `${rawSlug || 'pizarra-tactica'}-${today}.pptx`;
 
     objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = objectUrl;
-    const slug = buildSafeFilenameSlug(deckTitle) || 'pizarra-tactica';
-    link.download = `${slug}-${today}.pptx`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
     const urlToRevoke = objectUrl;
     objectUrl = null;
-    revokeTimerId = window.setTimeout(() => {
-      URL.revokeObjectURL(urlToRevoke);
-    }, 4000);
+
+    const link = document.createElement('a');
+    link.href = urlToRevoke;
+    link.download = fileName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+
+    await new Promise<void>((resolve) => {
+      window.setTimeout(() => {
+        try {
+          link.click();
+        } finally {
+          if (link.parentNode) {
+            link.parentNode.removeChild(link);
+          }
+          window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1000);
+          resolve();
+        }
+      }, 0);
+    });
 
     return {
       slideCount: indicesToExport.length,
@@ -417,9 +435,6 @@ export async function exportBoardToPptx(
     tempDataUrls.length = 0;
     if (objectUrl) {
       URL.revokeObjectURL(objectUrl);
-      if (revokeTimerId !== null) {
-        window.clearTimeout(revokeTimerId);
-      }
     }
   }
 }
