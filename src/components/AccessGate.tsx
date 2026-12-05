@@ -1,105 +1,193 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  Mail,
+  ShieldAlert,
+  ShieldCheck,
+  UserPlus,
+  Wrench,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import {
+  isFirebaseConfigured,
+  missingFirebaseEnvVars,
+} from '../services/firebaseClient';
 
-const ACCESS_SESSION_KEY = 'pizarra_tactica_access_granted_v1';
-const DEFAULT_ACCESS_CODES = 'ROLDAN2026,AMIGO1-2026,AMIGO2-2026';
-
-function getAuthorizedCodes(): Set<string> {
-  const raw =
-    (import.meta.env?.VITE_ACCESS_CODES as string | undefined) || DEFAULT_ACCESS_CODES;
-  const list = raw
-    .split(',')
-    .map((c) => c.trim().toUpperCase())
-    .filter(Boolean);
-  return new Set(list.length > 0 ? list : DEFAULT_ACCESS_CODES.split(','));
-}
-
-export function isAccessSessionAuthorized(): boolean {
-  try {
-    const stored = sessionStorage.getItem(ACCESS_SESSION_KEY);
-    if (!stored) return false;
-    return getAuthorizedCodes().has(stored.trim().toUpperCase());
-  } catch {
-    return false;
-  }
-}
-
-export function clearAccessSession(): void {
-  try {
-    sessionStorage.removeItem(ACCESS_SESSION_KEY);
-  } catch {
-    // Ignore storage errors
-  }
-}
+type AuthTab = 'login' | 'register';
 
 interface AccessGateProps {
-  isAuthorized: boolean;
   isSplashActive?: boolean;
-  onAuthorized: () => void;
   children: React.ReactNode;
 }
 
 export const AccessGate: React.FC<AccessGateProps> = ({
-  isAuthorized,
   isSplashActive = false,
-  onAuthorized,
   children,
 }) => {
-  const [code, setCode] = useState('');
-  const [showCode, setShowCode] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const {
+    user,
+    authLoading,
+    authError,
+    clearAuthError,
+    signInWithEmail,
+    registerWithEmail,
+    signInWithGoogle,
+    resetPassword,
+  } = useAuth();
 
-  // Focus input smoothly only after SplashScreen finishes to prevent mobile/tablet keyboard flicker
+  const [tab, setTab] = useState<AuthTab>('login');
+  const [displayName, setDisplayName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (!isAuthorized && !isSplashActive) {
-      inputRef.current?.focus();
+    if (!authLoading && isFirebaseConfigured && !user && !isSplashActive) {
+      emailInputRef.current?.focus();
     }
-  }, [isAuthorized, isSplashActive]);
+  }, [authLoading, user, isSplashActive]);
 
-  if (isAuthorized) {
+  if (authLoading) {
+    return (
+      <main className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="flex flex-col items-center gap-3">
+          <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+          <p className="text-xs font-semibold text-slate-300">
+            Verificando sesión de usuario...
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!isFirebaseConfigured) {
+    return (
+      <main className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900 border border-amber-500/50 rounded-2xl p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-2.5 text-amber-300">
+            <Wrench className="w-5 h-5 shrink-0" />
+            <h1 className="text-base font-bold text-white">
+              Configuración de Firebase pendiente
+            </h1>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            Agrega las siguientes variables de entorno en <code className="text-emerald-300">.env.local</code> (o en Vercel) para habilitar el inicio de sesión obligatorio:
+          </p>
+          <ul className="space-y-1 bg-slate-950 border border-slate-800 rounded-xl p-3 text-[11px] font-mono text-amber-200">
+            {missingFirebaseEnvVars.map((envName) => (
+              <li key={envName}>{envName}</li>
+            ))}
+          </ul>
+        </div>
+      </main>
+    );
+  }
+
+  if (user) {
     return <>{children}</>;
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = code.trim().toUpperCase();
-    if (!normalized) {
-      setErrorMsg('Ingresa un Código de Acceso para continuar.');
-      return;
-    }
-
-    const authorized = getAuthorizedCodes();
-    if (!authorized.has(normalized)) {
-      setErrorMsg('Código de Acceso inválido. Verifica tus credenciales con el administrador.');
-      return;
-    }
-
-    try {
-      sessionStorage.setItem(ACCESS_SESSION_KEY, normalized);
-    } catch {
-      // Ignore storage errors
-    }
-    setErrorMsg(null);
-    setCode('');
-    onAuthorized();
+  const switchTab = (nextTab: AuthTab) => {
+    setTab(nextTab);
+    setLocalError(null);
+    setInfoMsg(null);
+    clearAuthError();
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting || googleSubmitting) return;
+
+    setLocalError(null);
+    setInfoMsg(null);
+    clearAuthError();
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setLocalError('Ingresa tu correo electrónico.');
+      return;
+    }
+    if (password.length < 6) {
+      setLocalError('La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (tab === 'register') {
+        await registerWithEmail(cleanEmail, password, displayName);
+      } else {
+        await signInWithEmail(cleanEmail, password);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    if (submitting || googleSubmitting) return;
+    setLocalError(null);
+    setInfoMsg(null);
+    clearAuthError();
+    setGoogleSubmitting(true);
+    try {
+      await signInWithGoogle();
+    } finally {
+      setGoogleSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (submitting || googleSubmitting) return;
+    setLocalError(null);
+    setInfoMsg(null);
+    clearAuthError();
+
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setLocalError('Escribe tu correo electrónico arriba para enviarte el enlace de recuperación.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const ok = await resetPassword(cleanEmail);
+      if (ok) {
+        setInfoMsg(
+          `Te enviamos un enlace para restablecer tu contraseña a ${cleanEmail}.`
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const visibleError = localError || authError;
+
   return (
-    <main className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
+    <main className="min-h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-3 sm:p-4 relative overflow-y-auto">
       <div className="absolute inset-0 pointer-events-none bg-[radial-gradient(circle_at_center,rgba(16,185,129,0.14)_0%,rgba(2,6,23,0.97)_68%)]" />
 
-      <div className="relative z-10 w-full max-w-sm bg-slate-900/95 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-6 pt-6 pb-4 text-center space-y-3 border-b border-slate-800/80 bg-slate-950/50">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-600/15 border border-emerald-500/50 flex items-center justify-center shadow-lg shadow-emerald-950/60">
+      <div className="relative z-10 w-full max-w-md bg-slate-900/95 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden my-auto">
+        <div className="px-6 pt-5 pb-4 text-center space-y-2.5 border-b border-slate-800/80 bg-slate-950/50">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-600/15 border border-emerald-500/50 flex items-center justify-center shadow-lg shadow-emerald-950/60">
             <img
               src="/icon.svg"
               alt="Escudo de acceso a Pizarra Táctica IA"
-              width={44}
-              height={44}
+              width={40}
+              height={40}
               fetchPriority="high"
               decoding="sync"
-              className="w-11 h-11"
+              className="w-10 h-10"
             />
           </div>
           <div>
@@ -107,59 +195,200 @@ export const AccessGate: React.FC<AccessGateProps> = ({
               Pizarra Táctica <span className="text-emerald-400">IA</span>
             </h1>
             <p className="text-xs text-slate-300 mt-0.5">
-              Acceso restringido a cuerpo técnico autorizado
+              Inicia sesión o regístrate para sincronizar tu cuenta y cupos en cualquier dispositivo
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          <div className="space-y-1.5">
+        {/* Auth Mode Tabs */}
+        <div className="grid grid-cols-2 p-1.5 mx-5 mt-4 rounded-xl bg-slate-950 border border-slate-800">
+          <button
+            type="button"
+            onClick={() => switchTab('login')}
+            className={`min-h-[38px] rounded-lg text-xs font-bold transition-all touch-manipulation ${
+              tab === 'login'
+                ? 'bg-emerald-700 text-white shadow'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Iniciar Sesión
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('register')}
+            className={`min-h-[38px] rounded-lg text-xs font-bold transition-all touch-manipulation ${
+              tab === 'register'
+                ? 'bg-emerald-700 text-white shadow'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Crear Cuenta Gratis
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          {tab === 'register' && (
+            <div className="space-y-1">
+              <label
+                htmlFor="auth-name-input"
+                className="block text-xs font-bold text-slate-200"
+              >
+                Nombre del Entrenador (opcional)
+              </label>
+              <input
+                id="auth-name-input"
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                autoComplete="name"
+                placeholder="Ej: DT Martín Pérez"
+                className="w-full min-h-[42px] bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl px-3.5 py-2 text-sm text-white"
+              />
+            </div>
+          )}
+
+          <div className="space-y-1">
             <label
-              htmlFor="access-code-input"
-              className="block text-xs font-bold text-slate-200 flex items-center gap-1.5"
+              htmlFor="auth-email-input"
+              className="flex items-center gap-1.5 text-xs font-bold text-slate-200"
             >
-              <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Código de Acceso</span>
+              <Mail className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Correo electrónico</span>
             </label>
+            <input
+              ref={emailInputRef}
+              id="auth-email-input"
+              type="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (localError || authError) {
+                  setLocalError(null);
+                  clearAuthError();
+                }
+              }}
+              autoComplete="email"
+              placeholder="dt@clubfutbol.com"
+              className="w-full min-h-[42px] bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl px-3.5 py-2 text-sm text-white"
+              required
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="auth-password-input"
+                className="flex items-center gap-1.5 text-xs font-bold text-slate-200"
+              >
+                <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Contraseña</span>
+              </label>
+              {tab === 'login' && (
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  className="text-[11px] font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2 touch-manipulation py-0.5"
+                >
+                  Olvidé mi contraseña
+                </button>
+              )}
+            </div>
             <div className="relative">
               <input
-                ref={inputRef}
-                id="access-code-input"
-                type={showCode ? 'text' : 'password'}
-                value={code}
+                id="auth-password-input"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
                 onChange={(e) => {
-                  setCode(e.target.value);
-                  if (errorMsg) setErrorMsg(null);
+                  setPassword(e.target.value);
+                  if (localError || authError) {
+                    setLocalError(null);
+                    clearAuthError();
+                  }
                 }}
-                autoComplete="off"
-                placeholder="Ingresa tu código..."
-                className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl pl-3.5 pr-11 py-2.5 text-sm text-white font-mono tracking-wider"
+                autoComplete={tab === 'register' ? 'new-password' : 'current-password'}
+                placeholder="Mínimo 6 caracteres"
+                className="w-full min-h-[42px] bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl pl-3.5 pr-11 py-2 text-sm text-white"
+                required
               />
               <button
                 type="button"
-                onClick={() => setShowCode((v) => !v)}
-                aria-label={showCode ? 'Ocultar código de acceso' : 'Mostrar código de acceso'}
-                title={showCode ? 'Ocultar código' : 'Mostrar código'}
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
                 className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-300 hover:text-white touch-manipulation"
               >
-                {showCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          {errorMsg && (
+          {visibleError && (
             <div className="p-2.5 rounded-xl bg-red-950/60 border border-red-700/70 text-red-200 text-xs flex items-start gap-2">
               <ShieldAlert className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+              <span>{visibleError}</span>
+            </div>
+          )}
+
+          {infoMsg && (
+            <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-600/60 text-emerald-200 text-xs flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>{infoMsg}</span>
             </div>
           )}
 
           <button
             type="submit"
-            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 transition-all touch-manipulation"
+            disabled={submitting || googleSubmitting}
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 transition-all touch-manipulation"
           >
-            <ShieldCheck className="w-4 h-4" />
-            <span>Ingresar a la Pizarra</span>
+            {submitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : tab === 'register' ? (
+              <UserPlus className="w-4 h-4" />
+            ) : (
+              <ShieldCheck className="w-4 h-4" />
+            )}
+            <span>
+              {tab === 'register' ? 'Crear Cuenta y Entrar' : 'Ingresar a la Pizarra'}
+            </span>
+          </button>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-1 border-t border-slate-800" />
+            <span className="px-3 text-[11px] font-semibold text-slate-400">
+              o continúa con
+            </span>
+            <div className="flex-1 border-t border-slate-800" />
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={submitting || googleSubmitting}
+            className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-600 text-white text-xs font-bold flex items-center justify-center gap-2.5 transition-all touch-manipulation"
+          >
+            {googleSubmitting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.25 0-6-2.19-6.98-5.14H1.01v3.14C3.05 21.22 7.21 24 12 24Z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.02 14.03c-.25-.74-.39-1.54-.39-2.36 0-.82.14-1.62.39-2.36V6.17H1.01A11.98 11.98 0 0 0 0 11.67c0 1.93.46 3.75 1.01 5.5l4.01-3.14Z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.79 0 3.4.62 4.67 1.82l3.5-3.5C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.78 1.01 6.17l4.01 3.14C6 6.94 8.75 4.75 12 4.75Z"
+                />
+              </svg>
+            )}
+            <span>Continuar con Google</span>
           </button>
         </form>
       </div>

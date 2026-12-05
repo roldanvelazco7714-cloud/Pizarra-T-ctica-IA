@@ -1,0 +1,33 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.plan == 'free'
+        && request.resource.data.usage.iaCount == 0
+        && request.resource.data.usage.savedCount == 0
+        && request.resource.data.usage.mp4Count == 0
+        && request.resource.data.usage.pdfCount == 0
+        && request.resource.data.usage.pngCount == 0
+        && request.resource.data.usage.pptCount == 0
+        && request.resource.data.usage.playerSheetDownloadCount == 0;
+
+      allow update: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.plan == resource.data.plan
+        && request.resource.data.usage.iaCount >= resource.data.usage.iaCount
+        && request.resource.data.usage.savedCount >= resource.data.usage.savedCount
+        && request.resource.data.usage.mp4Count >= resource.data.usage.mp4Count
+        && request.resource.data.usage.pdfCount >= resource.data.usage.pdfCount
+        && request.resource.data.usage.pngCount >= resource.data.usage.pngCount
+        && request.resource.data.usage.pptCount >= resource.data.usage.pptCount
+        && request.resource.data.usage.playerSheetDownloadCount >= resource.data.usage.playerSheetDownloadCount;
+
+      allow delete: if false;
+    }
+  }
+}

@@ -6,6 +6,7 @@ import {
   exportTacticalMethodologyPdf,
   scenarioToBoardState,
 } from '../../utils/exportPdf';
+import { useAuth } from '../../context/AuthContext';
 
 interface PdfExportModalProps {
   isOpen: boolean;
@@ -32,6 +33,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   playerPhotos,
   onExportSuccess,
 }) => {
+  const { canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [titulo, setTitulo] = useState('Sesión Táctica de Entrenamiento');
   const [categoriaEquipo, setCategoriaEquipo] = useState('');
   const [duracion, setDuracion] = useState('2 bloques de 12 min');
@@ -134,6 +136,10 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
   const handleDownload = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!canUseFeature('pdf')) {
+      openUpgradeModal('pdf');
+      return;
+    }
     try {
       await exportTacticalMethodologyPdf({
         titulo: titulo.trim() || 'Ficha Metodológica',
@@ -153,6 +159,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
         variantes: previewVariants,
       });
 
+      await consumeFeature('pdf');
       onExportSuccess('Ficha metodológica PDF descargada');
       onClose();
     } catch (err) {

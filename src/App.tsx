@@ -18,6 +18,7 @@ import {
   Box,
   LogOut,
   FlipHorizontal2,
+  Crown,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -76,12 +77,10 @@ import {
   synthesizeBoardFromVoiceTokens,
 } from './services/voiceTacticalParser';
 import {
-  loadApiKey,
   loadBoardState,
   loadCustomSystems,
   loadExerciseLibrary,
   loadSquad,
-  saveApiKey,
   saveBoardState,
   saveCustomSystems,
   saveExerciseLibrary,
@@ -98,18 +97,14 @@ import {
 } from './utils/exportVideo';
 import { exportBoardToPptx } from './utils/exportPptx';
 import { buildPlayerPhotoMap } from './utils/imageCompression';
-import { clearGeminiClientCache } from './services/geminiService';
+import { useAuth } from './context/AuthContext';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
 import type { Pitch3DViewHandle } from './components/Pitch3DView';
 import { SplashScreen } from './components/SplashScreen';
 import { FieldSelectorPopover } from './components/FieldSelectorPopover';
 import { ExportMenuPopover } from './components/ExportMenuPopover';
 import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
-import {
-  AccessGate,
-  clearAccessSession,
-  isAccessSessionAuthorized,
-} from './components/AccessGate';
+import { AccessGate } from './components/AccessGate';
 import { PlayerDock } from './components/PlayerDock';
 import { LeftToolbar } from './components/LeftToolbar';
 import { TimelineBar } from './components/TimelineBar';
@@ -140,6 +135,11 @@ const ConfirmNewProjectModal = lazy(() =>
     default: m.ConfirmNewProjectModal,
   }))
 );
+const UpgradeProModal = lazy(() =>
+  import('./components/Modals/UpgradeProModal').then((m) => ({
+    default: m.UpgradeProModal,
+  }))
+);
 
 type ExternalDragPayload =
   | {
@@ -160,8 +160,17 @@ type ExternalDragPayload =
     };
 
 export function App() {
+  const {
+    account,
+    signOutUser,
+    canUseFeature,
+    consumeFeature,
+    openUpgradeModal,
+    upgradeModalFeature,
+    closeUpgradeModal,
+  } = useAuth();
+
   // Persistent States & Modular Trainer Profile Bootstrapping (Directive 11)
-  const [apiKey, setApiKey] = useState<string>(() => loadApiKey());
   const initialProfileBoot = useRef<{
     profiles: TrainerProfile[];
     activeProfile: TrainerProfile;
@@ -202,9 +211,6 @@ export function App() {
 
   // Tool & UI States
   const [showSplash, setShowSplash] = useState(true);
-  const [isAccessAuthorized, setIsAccessAuthorized] = useState<boolean>(() =>
-    isAccessSessionAuthorized()
-  );
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
   const [placementEquipment, setPlacementEquipment] = useState<EquipmentType | null>(null);
@@ -771,6 +777,11 @@ export function App() {
 
   // Export PNG (supports both 2D SVG via html-to-image and 3D WebGL canvas)
   const handleExportPng = async () => {
+    if (!canUseFeature('png')) {
+      openUpgradeModal('png');
+      return;
+    }
+
     if (viewMode === '3d') {
       const glCanvas = pitch3DRef.current?.getCanvas();
       if (!glCanvas) {
@@ -784,6 +795,7 @@ export function App() {
         link.download = `pizarra-tactica-3d-${new Date().toISOString().slice(0, 10)}.png`;
         link.href = dataUrl;
         link.click();
+        await consumeFeature('png');
         showToast('Imagen 3D PNG exportada en alta resolución');
       } catch {
         showToast('No se pudo exportar la imagen 3D');
@@ -808,6 +820,7 @@ export function App() {
         },
         () => exportBoardToPng(container)
       );
+      await consumeFeature('png');
       showToast('Imagen PNG exportada en alta resolución');
     } catch {
       showToast('No se pudo exportar la imagen');
@@ -818,6 +831,11 @@ export function App() {
   const handleExportVideo = async () => {
     if (isExportingVideo) {
       videoAbortRef.current?.abort();
+      return;
+    }
+
+    if (!canUseFeature('mp4')) {
+      openUpgradeModal('mp4');
       return;
     }
 
@@ -857,6 +875,7 @@ export function App() {
               playerPhotos
             );
 
+      await consumeFeature('mp4');
       showToast(
         viewMode === '3d'
           ? `Video 3D ${extension.toUpperCase()} exportado correctamente`
@@ -876,6 +895,11 @@ export function App() {
   // Export PowerPoint / Google Slides (.pptx) via lazy-loaded pptxgenjs
   const handleExportPptx = async () => {
     if (isExportingPptx || isExportingVideo) return;
+    if (!canUseFeature('ppt')) {
+      openUpgradeModal('ppt');
+      return;
+    }
+
     stopPlayback();
     setSelectedItem(null);
     setIsExportingPptx(true);
@@ -885,6 +909,7 @@ export function App() {
         playerPhotos,
         lastAiResult,
       });
+      await consumeFeature('ppt');
       showToast(
         mode === 'animation'
           ? `Presentación .pptx exportada (${slideCount} diapositivas)`
@@ -1083,7 +1108,9 @@ export function App() {
 
   // Save AI scenario to Library
   const handleSaveAiToLibrary = useCallback(
-    (response: GeminiExerciseResponse, scenario: GeminiScenario) => {
+    async (response: GeminiExerciseResponse, scenario: GeminiScenario): Promise<boolean> => {
+      const allowed = await consumeFeature('saved');
+      if (!allowed) return false;
       const newItem: SavedExercise = {
         id: `lib-${Date.now()}`,
         titulo: `${response.titulo} — ${scenario.nombre}`,
@@ -1094,12 +1121,18 @@ export function App() {
         escenario: scenario,
       };
       setLibrary((prev) => [newItem, ...prev]);
+      return true;
     },
-    []
+    [consumeFeature]
   );
 
   // Save current manual board to Library
-  const handleSaveManualToLibrary = (titulo: string, objetivo: string) => {
+  const handleSaveManualToLibrary = async (
+    titulo: string,
+    objetivo: string
+  ): Promise<boolean> => {
+    const allowed = await consumeFeature('saved');
+    if (!allowed) return false;
     const cleanSnapshot = sanitizeBoardState(
       JSON.parse(JSON.stringify(boardState)) as BoardState
     );
@@ -1123,6 +1156,7 @@ export function App() {
     };
     setLibrary((prev) => [newItem, ...prev]);
     showToast(`"${titulo}" guardado en Biblioteca`);
+    return true;
   };
 
   // Load saved exercise from Library
@@ -1154,22 +1188,17 @@ export function App() {
             ? Boolean((currentFrame.textos || []).find((t) => t.id === selectedItem.id)?.anchored)
             : false;
 
-  const handleLockSession = useCallback(() => {
+  const handleLockSession = useCallback(async () => {
     stopPlayback();
     setSelectedItem(null);
-    clearAccessSession();
-    setIsAccessAuthorized(false);
-  }, [stopPlayback]);
+    await signOutUser();
+  }, [stopPlayback, signOutUser]);
 
   return (
     <>
       {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
 
-      <AccessGate
-        isAuthorized={isAccessAuthorized}
-        isSplashActive={showSplash}
-        onAuthorized={() => setIsAccessAuthorized(true)}
-      >
+      <AccessGate isSplashActive={showSplash}>
         <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
           {/* TOP APP BAR — Shielded against tablet/desktop brand wrapping & left-edge clipping */}
           <header className="shrink-0 h-11 md:h-12 min-h-[44px] md:min-h-[48px] bg-slate-950 border-b border-slate-800 px-1.5 sm:px-3 md:px-4 flex items-center justify-between gap-1.5 sm:gap-2.5 z-30 overflow-hidden">
@@ -1337,21 +1366,44 @@ export function App() {
             <span className="hidden xl:inline">Nuevo Proyecto</span>
           </button>
 
+          {account?.plan === 'pro' ? (
+            <span
+              title="Suscripción Plan Pro activa"
+              className="shrink-0 whitespace-nowrap min-h-[36px] px-2 md:px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-black flex items-center justify-center gap-1"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">PRO</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openUpgradeModal('ia')}
+              aria-label="Ver Plan Pro y límites gratuitos"
+              title="Plan Gratis — Actualizar a Pro"
+              className="shrink-0 whitespace-nowrap touch-manipulation min-h-[36px] px-2 md:px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200 text-[11px] font-extrabold flex items-center justify-center gap-1 transition-colors"
+            >
+              <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="hidden xl:inline">Plan Gratis</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleOpenSettingsModal}
-            aria-label="Ajustes, Perfil y Gemini API Key"
-            title="Ajustes y Gemini API Key"
+            aria-label="Ajustes, Cuenta y Perfil"
+            title="Ajustes, Cuenta y Perfil"
             className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <Settings className={`w-4 h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
+            <Settings className="w-4 h-4 text-slate-300" />
           </button>
 
           <button
             type="button"
-            onClick={handleLockSession}
-            aria-label="Cerrar sesión y bloquear acceso"
-            title="Cerrar sesión / Bloquear acceso"
+            onClick={() => {
+              void handleLockSession();
+            }}
+            aria-label="Cerrar sesión"
+            title="Cerrar sesión"
             className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1"
           >
             <LogOut className="w-4 h-4" />
@@ -1694,13 +1746,11 @@ export function App() {
             <AiAssistantPanel
               isOpen={isAiOpen}
               onClose={handleCloseAiPanel}
-              apiKey={apiKey}
               pitchMode={boardState.pitchMode}
               isPitchFlipped={Boolean(boardState.isPitchFlipped)}
               teamAppearance={boardState.teamAppearance}
               playerPhotos={playerPhotos}
               trainerContextMemory={activeProfile.preferences.aiContextualMemory}
-              onOpenSettings={handleOpenSettingsModal}
               onCaptureBoard={handleCaptureBoardForAi}
               onLoadScenario={handleLoadScenario}
               onApplyVoiceTactics={handleApplyVoiceTactics}
@@ -1846,12 +1896,6 @@ export function App() {
           <SettingsModal
             isOpen={settingsModalOpen}
             onClose={() => setSettingsModalOpen(false)}
-            apiKey={apiKey}
-            onSaveApiKey={(k) => {
-              setApiKey(k);
-              saveApiKey(k);
-              clearGeminiClientCache();
-            }}
             onResetBoardToDefault={() => {
               stopPlayback();
               setSelectedItem(null);
@@ -1875,6 +1919,15 @@ export function App() {
               setNewProjectModalOpen(false);
               handleTotalDeterministicReset();
             }}
+          />
+        )}
+
+        {upgradeModalFeature && (
+          <UpgradeProModal
+            isOpen={Boolean(upgradeModalFeature)}
+            feature={upgradeModalFeature}
+            account={account}
+            onClose={closeUpgradeModal}
           />
         )}
       </Suspense>

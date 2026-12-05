@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
-import { X, BookOpen, Save, Trash2, PlayCircle, Sparkles, FileText } from 'lucide-react';
+import { X, BookOpen, Save, Trash2, PlayCircle, Sparkles, FileText, Crown } from 'lucide-react';
 import { SavedExercise, TeamAppearance } from '../../types/tactical';
 import { exportSavedExerciseToPdf } from '../../utils/exportPdf';
+import { useAuth } from '../../context/AuthContext';
+import { FREE_PLAN_LIMITS } from '../../types/subscription';
 
 interface LibraryModalProps {
   isOpen: boolean;
@@ -9,7 +11,7 @@ interface LibraryModalProps {
   exercises: SavedExercise[];
   teamAppearance: TeamAppearance;
   playerPhotos?: Readonly<Record<string, string>>;
-  onSaveCurrentBoard: (titulo: string, objetivo: string) => void;
+  onSaveCurrentBoard: (titulo: string, objetivo: string) => Promise<boolean> | boolean | void;
   onLoadExercise: (exercise: SavedExercise) => void;
   onDeleteExercise: (id: string) => void;
 }
@@ -24,17 +26,38 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   onLoadExercise,
   onDeleteExercise,
 }) => {
+  const { account, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [newTitle, setNewTitle] = useState('');
   const [newObjective, setNewObjective] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleSave = (e: React.FormEvent) => {
+  const isPro = account?.plan === 'pro';
+  const savedCount = account?.usage.savedCount ?? 0;
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    onSaveCurrentBoard(newTitle.trim(), newObjective.trim());
-    setNewTitle('');
-    setNewObjective('');
+    if (!newTitle.trim() || isSaving) return;
+    setIsSaving(true);
+    try {
+      const saved = await onSaveCurrentBoard(newTitle.trim(), newObjective.trim());
+      if (saved !== false) {
+        setNewTitle('');
+        setNewObjective('');
+      }
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleExportExercisePdf = async (ex: SavedExercise) => {
+    if (!canUseFeature('pdf')) {
+      openUpgradeModal('pdf');
+      return;
+    }
+    await exportSavedExerciseToPdf(ex, teamAppearance, playerPhotos);
+    await consumeFeature('pdf');
   };
 
   return (
@@ -44,7 +67,22 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
           <div className="flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-emerald-400" />
             <div>
-              <h2 className="text-base font-bold text-white">Biblioteca de Ejercicios</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-white">Biblioteca de Ejercicios</h2>
+                {isPro ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-extrabold">
+                    <Crown className="w-2.5 h-2.5" /> PRO
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openUpgradeModal('saved')}
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-slate-200 touch-manipulation"
+                  >
+                    Guardados: {Math.min(savedCount, FREE_PLAN_LIMITS.saved)}/{FREE_PLAN_LIMITS.saved}
+                  </button>
+                )}
+              </div>
               <p className="text-xs text-slate-400">
                 Guarda tus pizarras y ejercicios IA offline en localStorage
               </p>
@@ -87,7 +125,8 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
               />
               <button
                 type="submit"
-                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 touch-manipulation"
+                disabled={isSaving}
+                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 touch-manipulation"
               >
                 <Save className="w-4 h-4" /> Guardar
               </button>
@@ -134,7 +173,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          void exportSavedExerciseToPdf(ex, teamAppearance, playerPhotos);
+                          void handleExportExercisePdf(ex);
                         }}
                         aria-label={`Exportar ${ex.titulo} a PDF`}
                         title="Exportar Ficha PDF"

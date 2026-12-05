@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect } from 'react';
 import {
   Sparkles,
   X,
-  Settings,
   ImagePlus,
   Camera,
   Send,
@@ -12,7 +11,6 @@ import {
   ChevronDown,
   ChevronUp,
   CheckCircle2,
-  AlertTriangle,
   Clock,
   Target,
   ClipboardList,
@@ -23,6 +21,7 @@ import {
   Mic,
   MicOff,
   Wand2,
+  Crown,
 } from 'lucide-react';
 import {
   GeminiExerciseResponse,
@@ -30,12 +29,19 @@ import {
   PitchMode,
   TeamAppearance,
 } from '../types/tactical';
-import { GEMINI_MODEL_ID, generateTacticalExercise } from '../services/geminiService';
+import {
+  GEMINI_MODEL_ID,
+  QuotaExceededError,
+  UploadedVideoFrame,
+  generateTacticalExercise,
+} from '../services/geminiService';
 import {
   ParsedVoiceTactics,
   parseTacticalVoiceCommand,
 } from '../services/voiceTacticalParser';
 import { exportGeminiResponseToPdf } from '../utils/exportPdf';
+import { useAuth } from '../context/AuthContext';
+import { FREE_PLAN_LIMITS } from '../types/subscription';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -51,38 +57,141 @@ interface SpeechRecognitionInstance {
 interface AiAssistantPanelProps {
   isOpen: boolean;
   onClose: () => void;
-  apiKey: string;
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
   teamAppearance: TeamAppearance;
   playerPhotos?: Readonly<Record<string, string>>;
   trainerContextMemory?: string;
-  onOpenSettings: () => void;
   onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
   onLoadScenario: (scenario: GeminiScenario) => void;
   onApplyVoiceTactics?: (parsed: ParsedVoiceTactics) => void;
-  onSaveToLibrary: (response: GeminiExerciseResponse, scenario: GeminiScenario) => void;
+  onSaveToLibrary: (
+    response: GeminiExerciseResponse,
+    scenario: GeminiScenario
+  ) => Promise<boolean> | boolean | void;
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
 }
 
 const QUICK_MATERIALS = ['Conos', 'Platos', 'Pelotas', 'Arcos móviles', 'Vallas', 'Escaleras'];
+const VIDEO_INLINE_MAX_BYTES = 3 * 1024 * 1024;
+const VIDEO_KEYFRAME_COUNT = 6;
+
+async function extractVideoKeyframes(
+  file: File,
+  frameCount = VIDEO_KEYFRAME_COUNT
+): Promise<{ frames: UploadedVideoFrame[]; previewUrl: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'auto';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = objectUrl;
+
+  const canvas = document.createElement('canvas');
+
+  const waitForEvent = (eventName: string, timeoutMs: number): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        cleanup();
+        reject(new Error('Tiempo de espera agotado al procesar los fotogramas del video.'));
+      }, timeoutMs);
+
+      const onSuccess = () => {
+        cleanup();
+        resolve();
+      };
+
+      const onError = () => {
+        cleanup();
+        reject(new Error('El navegador no pudo decodificar este formato de video.'));
+      };
+
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        video.removeEventListener(eventName, onSuccess);
+        video.removeEventListener('error', onError);
+      };
+
+      video.addEventListener(eventName, onSuccess, { once: true });
+      video.addEventListener('error', onError, { once: true });
+    });
+
+  try {
+    await waitForEvent('loadeddata', 12000);
+    const rawDuration = video.duration;
+    const duration =
+      Number.isFinite(rawDuration) && rawDuration > 0.1 ? rawDuration : 1;
+    const videoW = Math.max(1, video.videoWidth || 640);
+    const videoH = Math.max(1, video.videoHeight || 360);
+    const MAX_DIM = 768;
+    const scale = Math.min(1, MAX_DIM / Math.max(videoW, videoH));
+    const targetW = Math.max(1, Math.round(videoW * scale));
+    const targetH = Math.max(1, Math.round(videoH * scale));
+
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      throw new Error('No se pudo inicializar el lienzo para muestrear el video.');
+    }
+
+    const totalFrames = duration < 0.5 ? 2 : frameCount;
+    const frames: UploadedVideoFrame[] = [];
+
+    for (let i = 0; i < totalFrames; i++) {
+      const ratio = totalFrames === 1 ? 0 : i / (totalFrames - 1);
+      const targetTime = Math.min(
+        Math.max(0, duration - 0.05),
+        duration * (0.04 + ratio * 0.9)
+      );
+      video.currentTime = targetTime;
+      await waitForEvent('seeked', 5000);
+
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      const base64 = dataUrl.split(',')[1] || '';
+      if (base64) {
+        frames.push({
+          base64,
+          mimeType: 'image/jpeg',
+          timestampSec: targetTime,
+        });
+      }
+    }
+
+    if (frames.length === 0) {
+      throw new Error('No se pudieron extraer fotogramas del video seleccionado.');
+    }
+
+    return { frames, previewUrl: objectUrl };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  } finally {
+    video.removeAttribute('src');
+    video.load();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
 
 const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   isOpen,
   onClose,
-  apiKey,
   pitchMode,
   isPitchFlipped = false,
   teamAppearance,
   playerPhotos,
   trainerContextMemory,
-  onOpenSettings,
   onCaptureBoard,
   onLoadScenario,
   onApplyVoiceTactics,
   onSaveToLibrary,
   onResultGenerated,
 }) => {
+  const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [showFilters, setShowFilters] = useState(true);
   const [modalidad, setModalidad] = useState<'Fútbol 11' | 'Fútbol 9'>(
@@ -105,7 +214,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     previewUrl: string;
   } | null>(null);
   const [uploadedVideo, setUploadedVideo] = useState<{
-    base64: string;
+    base64?: string;
+    frames?: UploadedVideoFrame[];
     mimeType: string;
     previewUrl: string;
     fileName: string;
@@ -235,9 +345,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     setIsListening(true);
   };
 
-  const handleApplyVoiceDirectly = () => {
+  const handleApplyVoiceDirectly = async () => {
     const tokens = parsedVoice || parseTacticalVoiceCommand(prompt);
     if (!tokens.rawTranscript) return;
+    const allowed = await consumeFeature('ia');
+    if (!allowed) return;
     syncParsedTokensToForm(tokens);
     onApplyVoiceTactics?.(tokens);
     showTimedToast('Parámetros de voz aplicados directamente a la pizarra');
@@ -341,7 +453,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         return;
       }
       try {
-        const base64 = await readFileAsBase64(file);
         const mimeType =
           file.type ||
           (lowerName.endsWith('.webm')
@@ -349,15 +460,32 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             : lowerName.endsWith('.mov')
               ? 'video/quicktime'
               : 'video/mp4');
-        const previewUrl = URL.createObjectURL(file);
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
         setUploadedImg(null);
-        setUploadedVideo({
-          base64,
-          mimeType,
-          previewUrl,
-          fileName: file.name,
-          sizeMb: (file.size / (1024 * 1024)).toFixed(1),
-        });
+
+        if (file.size > VIDEO_INLINE_MAX_BYTES) {
+          const { frames, previewUrl } = await extractVideoKeyframes(file);
+          setUploadedVideo({
+            frames,
+            mimeType: 'image/jpeg',
+            previewUrl,
+            fileName: file.name,
+            sizeMb,
+          });
+          showTimedToast(
+            `Video optimizado (${sizeMb} MB → ${frames.length} fotogramas clave)`
+          );
+        } else {
+          const base64 = await readFileAsBase64(file);
+          const previewUrl = URL.createObjectURL(file);
+          setUploadedVideo({
+            base64,
+            mimeType,
+            previewUrl,
+            fileName: file.name,
+            sizeMb,
+          });
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Error al procesar el video.');
       }
@@ -381,9 +509,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     if (loading) return;
     setError(null);
     setRetryStatus(null);
-    if (!apiKey.trim()) {
-      setError('Configura tu Google Gemini API Key primero.');
-      onOpenSettings();
+    if (!canUseFeature('ia')) {
+      openUpgradeModal('ia');
       return;
     }
 
@@ -394,6 +521,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     setLoading(true);
     let boardCapture: { base64: string; mimeType: string } | null = null;
     try {
+      const idToken = await getIdToken();
       if (analyzeBoard) {
         const cap = await onCaptureBoard();
         boardCapture = { base64: cap.base64, mimeType: cap.mimeType };
@@ -411,7 +539,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         espacio === 'Área + zona de finalización';
 
       const data = await generateTacticalExercise(
-        apiKey,
+        idToken,
         {
           prompt:
             contextPrefix +
@@ -430,13 +558,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
             : null,
-          uploadedVideo: uploadedVideo
+          uploadedVideo: uploadedVideo?.base64
             ? {
                 base64: uploadedVideo.base64,
                 mimeType: uploadedVideo.mimeType,
                 fileName: uploadedVideo.fileName,
               }
             : null,
+          uploadedVideoFrames: uploadedVideo?.frames ?? null,
           boardCapture,
           onRetry: (attempt, maxAttempts, delayMs) => {
             setRetryStatus(
@@ -456,6 +585,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       }
     } catch (err) {
       setRetryStatus(null);
+      if (err instanceof QuotaExceededError) {
+        openUpgradeModal(err.feature);
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
@@ -470,11 +603,16 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     }
   };
 
-  const handleSaveScenario = (scenario: GeminiScenario) => {
+  const handleSaveScenario = async (scenario: GeminiScenario) => {
     if (!result) return;
-    onSaveToLibrary(result, scenario);
-    showTimedToast(`"${scenario.nombre}" guardado en Biblioteca`);
+    const saved = await onSaveToLibrary(result, scenario);
+    if (saved !== false) {
+      showTimedToast(`"${scenario.nombre}" guardado en Biblioteca`);
+    }
   };
+
+  const isPro = account?.plan === 'pro';
+  const iaUsed = account?.usage.iaCount ?? 0;
 
   return (
     <aside className="fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full shadow-2xl">
@@ -495,19 +633,20 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="Configurar Gemini API Key"
-            title="Configurar API Key"
-            className={`min-w-[36px] min-h-[36px] p-2 rounded-lg border text-xs flex items-center justify-center touch-manipulation ${
-              apiKey
-                ? 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
-                : 'bg-amber-500/20 border-amber-500/50 text-amber-300 animate-pulse'
-            }`}
-          >
-            <Settings className="w-4 h-4" />
-          </button>
+          {isPro ? (
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-black">
+              <Crown className="w-3.5 h-3.5" /> PRO
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openUpgradeModal('ia')}
+              title="Cupo gratuito de IA + Voz"
+              className="min-h-[32px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-[11px] font-bold touch-manipulation"
+            >
+              IA: {Math.min(iaUsed, FREE_PLAN_LIMITS.ia)}/{FREE_PLAN_LIMITS.ia}
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -522,24 +661,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
-        {!apiKey && (
-          <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-600/50 text-amber-200 text-xs flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-            <div className="flex-1">
-              <p className="font-semibold">API Key no configurada</p>
-              <p className="text-amber-300/80 mt-0.5">
-                Ingresa tu clave de Google Gemini para generar ejercicios o digitalizar dibujos.
-              </p>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="mt-1.5 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-semibold"
-              >
-                Configurar API Key
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Intelligent Voice Command Module (Directive 7) */}
         <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5 space-y-2">
@@ -767,7 +888,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   {uploadedVideo.fileName}
                 </span>
                 <span className="text-emerald-400 font-mono shrink-0">
-                  {uploadedVideo.sizeMb} MB / 25 MB
+                  {uploadedVideo.frames
+                    ? `${uploadedVideo.frames.length} fotogramas (${uploadedVideo.sizeMb} MB)`
+                    : `${uploadedVideo.sizeMb} MB`}
                 </span>
               </div>
               <button
@@ -940,12 +1063,17 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               <button
                 type="button"
                 onClick={async () => {
+                  if (!canUseFeature('pdf')) {
+                    openUpgradeModal('pdf');
+                    return;
+                  }
                   await exportGeminiResponseToPdf(
                     result,
                     teamAppearance,
                     playerPhotos,
                     Boolean(isPitchFlipped)
                   );
+                  await consumeFeature('pdf');
                   showTimedToast('Ficha metodológica PDF descargada');
                 }}
                 className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-xs font-bold flex items-center justify-center gap-1.5"

@@ -21,6 +21,7 @@ import {
   computeBmi,
 } from '../../utils/imageCompression';
 import { exportPlayerProfilePdf } from '../../utils/exportPdf';
+import { useAuth } from '../../context/AuthContext';
 
 interface PlayerProfileModalProps {
   isOpen: boolean;
@@ -55,6 +56,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
   onClose,
   onSave,
 }) => {
+  const { canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [activeTab, setActiveTab] = useState<ProfileTab>('perfil');
 
   // Profile tab state
@@ -225,8 +227,13 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
 
   const handleDownloadPdf = async () => {
     setErrorMsg(null);
+    if (!canUseFeature('playerSheetDownload')) {
+      openUpgradeModal('playerSheetDownload');
+      return;
+    }
     try {
       await exportPlayerProfilePdf(buildDraftPlayer(), teamAppearance);
+      await consumeFeature('playerSheetDownload');
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudo generar la ficha PDF del jugador.'

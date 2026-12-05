@@ -19,7 +19,6 @@ import {
 } from '../types/tactical';
 
 const STORAGE_KEYS = {
-  API_KEY: 'pizarra_tactica_gemini_api_key',
   SQUAD: 'pizarra_tactica_squad_v1',
   CUSTOM_SYSTEMS: 'pizarra_tactica_custom_systems_v1',
   LIBRARY: 'pizarra_tactica_library_v1',
@@ -200,26 +199,6 @@ export function sanitizeSquad(raw: unknown): SquadPlayer[] {
     if (clean) out.push(clean);
   }
   return out;
-}
-
-export function loadApiKey(): string {
-  try {
-    return localStorage.getItem(STORAGE_KEYS.API_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function saveApiKey(key: string): void {
-  try {
-    if (key.trim()) {
-      localStorage.setItem(STORAGE_KEYS.API_KEY, key.trim());
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.API_KEY);
-    }
-  } catch {
-    // Ignore quota errors
-  }
 }
 
 const LEGACY_PROPER_NAMES = new Set<string>([
@@ -418,9 +397,7 @@ export function saveBoardState(state: BoardState): void {
 export function clearAllAppStorage(): void {
   try {
     Object.values(STORAGE_KEYS).forEach((k) => {
-      if (k !== STORAGE_KEYS.API_KEY) {
-        localStorage.removeItem(k);
-      }
+      localStorage.removeItem(k);
     });
   } catch {
     // Ignore
