@@ -959,7 +959,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
         {/* Interactive 3D Camera Presets Bar */}
-        <div className="absolute top-2 left-2 md:top-3 md:left-3 z-20 flex items-center gap-0.5 md:gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-0.5 md:p-1 rounded-xl shadow-xl text-[10px] md:text-xs">
+        <div className="absolute top-2 right-2 md:top-3 md:right-3 z-20 flex items-center gap-0.5 md:gap-1 bg-slate-900/90 backdrop-blur border border-slate-700/80 p-0.5 md:p-1 rounded-xl shadow-xl text-[10px] md:text-xs">
           <span className="px-2 text-[10px] font-bold uppercase tracking-wider text-emerald-400 hidden sm:inline">
             Cámara 3D
           </span>

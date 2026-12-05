@@ -50,6 +50,24 @@ const DRAW_COLORS = [
   { hex: '#4ade80', label: 'Verde' },
 ];
 
+const TOOLS_SIDEBAR_STORAGE_KEY = 'pizarra_tactica_tools_sidebar_open_v1';
+const MOBILE_BREAKPOINT_PX = 768;
+const DESKTOP_BREAKPOINT_PX = 1280;
+
+function getInitialToolsOpen(): boolean {
+  if (typeof window === 'undefined') return true;
+  const width = window.innerWidth;
+  if (width < MOBILE_BREAKPOINT_PX) return false;
+  try {
+    const saved = window.localStorage.getItem(TOOLS_SIDEBAR_STORAGE_KEY);
+    if (saved === 'true') return true;
+    if (saved === 'false') return false;
+  } catch {
+    // Ignore storage access errors (private browsing / restricted storage)
+  }
+  return width >= DESKTOP_BREAKPOINT_PX;
+}
+
 const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
   toolMode,
   onSelectTool,
@@ -71,7 +89,24 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
   onOpenSquadModal,
   onOpenFormationsModal,
 }) => {
-  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isToolsOpen, setIsToolsOpen] = useState<boolean>(getInitialToolsOpen);
+
+  const handleSetToolsOpen = (nextOpen: boolean) => {
+    setIsToolsOpen(nextOpen);
+    if (typeof window !== 'undefined' && window.innerWidth >= MOBILE_BREAKPOINT_PX) {
+      try {
+        window.localStorage.setItem(TOOLS_SIDEBAR_STORAGE_KEY, String(nextOpen));
+      } catch {
+        // Ignore storage write errors
+      }
+    }
+  };
+
+  const closeOnlyOnMobile = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT_PX) {
+      setIsToolsOpen(false);
+    }
+  };
 
   const tools: Array<{
     id: ToolMode;
@@ -91,33 +126,35 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
 
   return (
     <>
-      {!isMobileOpen && (
+      {!isToolsOpen && (
         <button
           type="button"
-          onClick={() => setIsMobileOpen(true)}
+          onClick={() => handleSetToolsOpen(true)}
           aria-label="Abrir barra de herramientas tácticas"
-          className="md:hidden absolute left-1.5 top-11 z-30 px-2 py-1.5 rounded-xl bg-slate-900/95 hover:bg-slate-800 border border-emerald-500/60 text-emerald-300 shadow-2xl flex flex-col items-center gap-0.5 touch-manipulation"
+          aria-expanded={false}
+          title="Mostrar herramientas tácticas"
+          className="absolute left-1.5 top-11 md:left-2.5 md:top-[52px] z-30 min-w-[44px] min-h-[40px] md:min-w-[48px] md:min-h-[44px] px-2 py-1.5 rounded-xl bg-slate-900/95 hover:bg-slate-800 border border-emerald-500/60 text-emerald-300 hover:text-emerald-200 shadow-2xl flex flex-col items-center justify-center gap-0.5 transition-colors touch-manipulation"
         >
-          <PanelLeftOpen className="w-4 h-4" />
-          <span className="text-[9px] font-extrabold leading-none">Herram.</span>
+          <PanelLeftOpen className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="text-[9px] md:text-[10px] font-extrabold leading-none">Herram.</span>
         </button>
       )}
 
-      <aside
-        className={`${
-          isMobileOpen
-            ? 'flex absolute inset-y-0 left-0 z-30 w-[58px] shadow-2xl shadow-black/80'
-            : 'hidden'
-        } md:flex md:static md:w-[72px] xl:w-[76px] md:shadow-none shrink-0 bg-slate-900 border-r border-slate-800 flex-col items-center py-1.5 md:py-2 px-1 md:px-1.5 gap-1 md:gap-1.5 overflow-y-auto no-scrollbar`}
-      >
-        <button
-          type="button"
-          onClick={() => setIsMobileOpen(false)}
-          aria-label="Ocultar barra de herramientas"
-          className="md:hidden w-full min-h-[28px] rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center touch-manipulation shrink-0"
+      {isToolsOpen && (
+        <aside
+          aria-label="Barra de herramientas tácticas"
+          className="flex absolute inset-y-0 left-0 z-30 w-[58px] shadow-2xl shadow-black/80 md:static md:w-[72px] xl:w-[76px] md:shadow-none shrink-0 bg-slate-900 border-r border-slate-800 flex-col items-center py-1.5 md:py-2 px-1 md:px-1.5 gap-1 md:gap-1.5 overflow-y-auto no-scrollbar"
         >
-          <PanelLeftClose className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={() => handleSetToolsOpen(false)}
+            aria-label="Ocultar barra de herramientas tácticas"
+            aria-expanded={true}
+            title="Ocultar barra de herramientas"
+            className="w-full min-h-[36px] rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 hover:border-slate-500 text-slate-200 hover:text-white flex items-center justify-center gap-1 transition-colors touch-manipulation shrink-0"
+          >
+            <PanelLeftClose className="w-4 h-4 shrink-0" aria-hidden="true" />
+          </button>
 
         {/* Exclusive Tool Selector */}
         <div className="flex flex-col items-center gap-1 w-full">
@@ -283,7 +320,7 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
         <button
           type="button"
           onClick={() => {
-            setIsMobileOpen(false);
+            closeOnlyOnMobile();
             onOpenFormationsModal();
           }}
           title="Sistemas Tácticos y Creador Libre"
@@ -296,7 +333,7 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
         <button
           type="button"
           onClick={() => {
-            setIsMobileOpen(false);
+            closeOnlyOnMobile();
             onOpenSquadModal();
           }}
           title="Gestión de Plantel"
@@ -306,7 +343,8 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
           <span className="text-[8.5px] md:text-[9px] font-semibold leading-none">Plantel</span>
         </button>
       </div>
-    </aside>
+        </aside>
+      )}
     </>
   );
 };
