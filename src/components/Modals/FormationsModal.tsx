@@ -104,7 +104,7 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
             onApplySystem(sys, targetTeam);
             onClose();
           }}
-          className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+          className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold touch-manipulation"
         >
           Aplicar ({targetTeam})
         </button>
@@ -112,7 +112,8 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
           <button
             type="button"
             onClick={() => onDeleteCustomSystem(sys.id)}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-900/60 text-slate-400 hover:text-red-300"
+            aria-label={`Eliminar sistema ${sys.nombre}`}
+            className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg bg-slate-800 hover:bg-red-900/60 text-slate-300 hover:text-red-300 flex items-center justify-center touch-manipulation"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -138,7 +139,8 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="Cerrar sistemas tácticos"
+            className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
           >
             <X className="w-4 h-4" />
           </button>
@@ -219,7 +221,7 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
               <button
                 type="button"
                 onClick={handleSaveCurrentBoardAsSystem}
-                className="flex-1 min-w-[180px] py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+                className="flex-1 min-w-[180px] py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
               >
                 <Save className="w-4 h-4" />
                 Guardar Parado Actual ({targetTeam})

@@ -1,4 +1,3 @@
-import { toJpeg, toPng } from 'html-to-image';
 import { BoardState } from '../types/tactical';
 import { sanitizeBoardState } from '../engine/polygonValidation';
 
@@ -45,6 +44,7 @@ export async function exportBoardToPng(
   element: HTMLElement,
   fileName = `pizarra-tactica-${new Date().toISOString().slice(0, 10)}.png`
 ): Promise<void> {
+  const { toPng } = await import('html-to-image');
   const dataUrl = await toPng(element, {
     cacheBust: true,
     pixelRatio: 2.5,
@@ -67,6 +67,7 @@ export async function exportBoardToPng(
 export async function captureBoardForGemini(
   element: HTMLElement
 ): Promise<{ base64: string; mimeType: string }> {
+  const { toJpeg } = await import('html-to-image');
   const width = Math.max(1, element.clientWidth || 1000);
   const cappedRatio = Math.min(1.5, 1280 / width);
 

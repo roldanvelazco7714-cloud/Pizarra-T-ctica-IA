@@ -27,7 +27,8 @@ export const ConfirmNewProjectModal: React.FC<ConfirmNewProjectModalProps> = ({
           <button
             type="button"
             onClick={onCancel}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="Cancelar nuevo proyecto"
+            className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
             title="Cancelar"
           >
             <X className="w-4 h-4" />

@@ -174,15 +174,17 @@ export const SquadModal: React.FC<SquadModalProps> = ({
                 onUpdateSquad(DEFAULT_SQUAD);
                 onUpdateTeamAppearance(DEFAULT_TEAM_APPEARANCE);
               }}
+              aria-label="Restaurar plantel base"
               title="Restaurar plantel base"
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs flex items-center gap-1"
+              className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs flex items-center justify-center gap-1 touch-manipulation"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
+              <RotateCcw className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              aria-label="Cerrar gestión de plantel"
+              className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
             >
               <X className="w-4 h-4" />
             </button>
@@ -241,8 +243,8 @@ export const SquadModal: React.FC<SquadModalProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-semibold text-slate-400 mr-1">Camiseta:</span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-semibold text-slate-300 mr-1">Camiseta:</span>
             {JERSEY_COLORS.map((hex) => {
               const current = activeTab === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
               return (
@@ -250,7 +252,8 @@ export const SquadModal: React.FC<SquadModalProps> = ({
                   key={hex}
                   type="button"
                   onClick={() => handleColorPick(activeTab, hex)}
-                  className={`w-5 h-5 rounded-full border-2 ${
+                  aria-label={`Color de camiseta ${hex}`}
+                  className={`w-6 h-6 rounded-full border-2 touch-manipulation ${
                     current === hex ? 'border-emerald-400 scale-115' : 'border-slate-600'
                   }`}
                   style={{ backgroundColor: hex }}
@@ -347,7 +350,7 @@ export const SquadModal: React.FC<SquadModalProps> = ({
             </label>
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 touch-manipulation"
             >
               <UserPlus className="w-3.5 h-3.5" /> Agregar
             </button>
@@ -414,7 +417,8 @@ export const SquadModal: React.FC<SquadModalProps> = ({
                   <button
                     type="button"
                     onClick={() => handleDeletePlayer(p.id)}
-                    className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-slate-800 touch-manipulation"
+                    aria-label={`Eliminar jugador ${p.nombre}`}
+                    className="min-w-[32px] min-h-[32px] p-1.5 rounded-md text-slate-300 hover:text-red-400 hover:bg-slate-800 flex items-center justify-center touch-manipulation"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>

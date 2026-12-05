@@ -223,10 +223,10 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
     onClose();
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     setErrorMsg(null);
     try {
-      exportPlayerProfilePdf(buildDraftPlayer(), teamAppearance);
+      await exportPlayerProfilePdf(buildDraftPlayer(), teamAppearance);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudo generar la ficha PDF del jugador.'
@@ -256,7 +256,10 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
             {fotoDataUrl ? (
               <img
                 src={fotoDataUrl}
-                alt={nombre}
+                alt={`Foto de perfil de ${nombre || player.nombre}`}
+                width={36}
+                height={36}
+                decoding="async"
                 className="w-9 h-9 rounded-full object-cover border-2 shrink-0"
                 style={{ borderColor: teamColor }}
               />
@@ -328,7 +331,10 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                     {fotoDataUrl ? (
                       <img
                         src={fotoDataUrl}
-                        alt="Foto jugador"
+                        alt={`Foto de perfil de ${nombre || player.nombre}`}
+                        width={80}
+                        height={80}
+                        decoding="async"
                         className="w-full h-full rounded-full object-cover border-[3px] shadow-lg"
                         style={{ borderColor: teamColor }}
                       />
@@ -366,7 +372,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                         type="button"
                         disabled={isCompressing}
                         onClick={() => fileInputRef.current?.click()}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 touch-manipulation"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 touch-manipulation"
                       >
                         <Camera className="w-3.5 h-3.5" />
                         <span>{isCompressing ? 'Comprimiendo...' : 'Subir / Cámara'}</span>
@@ -651,7 +657,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                       <button
                         type="button"
                         onClick={handleAddLoadRecord}
-                        className="w-full py-1.5 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold flex items-center justify-center gap-1 touch-manipulation"
+                        className="w-full py-1.5 px-2.5 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-bold flex items-center justify-center gap-1 touch-manipulation"
                       >
                         <Plus className="w-3.5 h-3.5" />
                         <span>Agregar</span>
@@ -680,7 +686,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                   </div>
 
                   {historialCargas.length === 0 ? (
-                    <p className="text-center text-xs text-slate-500 py-4 bg-slate-950/60 border border-slate-800/80 rounded-xl">
+                    <p className="text-center text-xs text-slate-300 py-4 bg-slate-950/60 border border-slate-800/80 rounded-xl">
                       Sin registros físicos cargados todavía.
                     </p>
                   ) : (
@@ -751,7 +757,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow touch-manipulation"
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shadow touch-manipulation"
               >
                 <Check className="w-4 h-4" />
                 <span>Guardar Ficha</span>

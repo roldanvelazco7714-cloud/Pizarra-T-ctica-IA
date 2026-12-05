@@ -53,7 +53,8 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="Cerrar biblioteca de ejercicios"
+            className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
           >
             <X className="w-4 h-4" />
           </button>
@@ -86,7 +87,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
               />
               <button
                 type="submit"
-                className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 touch-manipulation"
               >
                 <Save className="w-4 h-4" /> Guardar
               </button>
@@ -96,7 +97,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
           {/* Saved Exercises List */}
           <div className="space-y-2.5">
             {exercises.length === 0 ? (
-              <p className="text-center text-xs text-slate-500 py-8">
+              <p className="text-center text-xs text-slate-300 py-8">
                 Aún no tienes ejercicios guardados.
               </p>
             ) : (
@@ -126,7 +127,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                           onLoadExercise(ex);
                           onClose();
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 touch-manipulation"
                       >
                         <PlayCircle className="w-3.5 h-3.5" /> Cargar
                       </button>
@@ -135,15 +136,17 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                         onClick={() => {
                           void exportSavedExerciseToPdf(ex, teamAppearance, playerPhotos);
                         }}
+                        aria-label={`Exportar ${ex.titulo} a PDF`}
                         title="Exportar Ficha PDF"
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-amber-900/50 text-amber-300 border border-slate-700"
+                        className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg bg-slate-800 hover:bg-amber-900/50 text-amber-300 border border-slate-700 flex items-center justify-center touch-manipulation"
                       >
                         <FileText className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteExercise(ex.id)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-900/60 text-slate-400 hover:text-red-300"
+                        aria-label={`Eliminar ejercicio ${ex.titulo}`}
+                        className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg bg-slate-800 hover:bg-red-900/60 text-slate-300 hover:text-red-300 flex items-center justify-center touch-manipulation"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

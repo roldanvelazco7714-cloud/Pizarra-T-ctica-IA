@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   BookOpen,
   Settings,
@@ -99,7 +99,7 @@ import { exportBoardToPptx } from './utils/exportPptx';
 import { buildPlayerPhotoMap } from './utils/imageCompression';
 import { clearGeminiClientCache } from './services/geminiService';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
-import { Pitch3DView, Pitch3DViewHandle } from './components/Pitch3DView';
+import type { Pitch3DViewHandle } from './components/Pitch3DView';
 import { SplashScreen } from './components/SplashScreen';
 import { FieldSelectorPopover } from './components/FieldSelectorPopover';
 import { ExportMenuPopover } from './components/ExportMenuPopover';
@@ -112,13 +112,33 @@ import {
 import { PlayerDock } from './components/PlayerDock';
 import { LeftToolbar } from './components/LeftToolbar';
 import { TimelineBar } from './components/TimelineBar';
-import { AiAssistantPanel } from './components/AiAssistantPanel';
-import { SquadModal } from './components/Modals/SquadModal';
-import { FormationsModal } from './components/Modals/FormationsModal';
-import { LibraryModal } from './components/Modals/LibraryModal';
-import { SettingsModal } from './components/Modals/SettingsModal';
-import { PdfExportModal } from './components/Modals/PdfExportModal';
-import { ConfirmNewProjectModal } from './components/Modals/ConfirmNewProjectModal';
+
+const Pitch3DView = lazy(() =>
+  import('./components/Pitch3DView').then((m) => ({ default: m.Pitch3DView }))
+);
+const AiAssistantPanel = lazy(() =>
+  import('./components/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
+);
+const SquadModal = lazy(() =>
+  import('./components/Modals/SquadModal').then((m) => ({ default: m.SquadModal }))
+);
+const FormationsModal = lazy(() =>
+  import('./components/Modals/FormationsModal').then((m) => ({ default: m.FormationsModal }))
+);
+const LibraryModal = lazy(() =>
+  import('./components/Modals/LibraryModal').then((m) => ({ default: m.LibraryModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/Modals/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const PdfExportModal = lazy(() =>
+  import('./components/Modals/PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
+const ConfirmNewProjectModal = lazy(() =>
+  import('./components/Modals/ConfirmNewProjectModal').then((m) => ({
+    default: m.ConfirmNewProjectModal,
+  }))
+);
 
 type ExternalDragPayload =
   | {
@@ -1148,13 +1168,21 @@ export function App() {
             {/* Brand (strictly non-shrinking & single-line) */}
             <div className="shrink-0 min-w-max flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
               <div className="w-7 h-7 md:w-8 md:h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
-                <img src="/icon.svg" alt="Logo" className="w-5 h-5 md:w-6 md:h-6" />
+                <img
+                  src="/icon.svg"
+                  alt="Logo de Pizarra Táctica IA"
+                  width={24}
+                  height={24}
+                  fetchPriority="high"
+                  decoding="async"
+                  className="w-5 h-5 md:w-6 md:h-6"
+                />
               </div>
               <div className="hidden md:block leading-tight whitespace-nowrap shrink-0">
                 <h1 className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
                   Pizarra Táctica IA
                 </h1>
-                <p className="text-[10px] text-slate-400 whitespace-nowrap">
+                <p className="text-[10px] text-slate-300 whitespace-nowrap">
                   Fútbol 11 & Fútbol 9
                 </p>
               </div>
@@ -1181,10 +1209,11 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setViewMode('2d')}
-                  className={`shrink-0 whitespace-nowrap touch-manipulation px-1.5 md:px-2 py-1 md:py-1.5 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
+                  aria-label="Vista táctica 2D"
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
                     viewMode === '2d'
-                      ? 'bg-emerald-600 text-white shadow'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-emerald-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   2D
@@ -1195,10 +1224,11 @@ export function App() {
                     setSelectedItem(null);
                     setViewMode('3d');
                   }}
-                  className={`shrink-0 whitespace-nowrap touch-manipulation px-1.5 md:px-2 py-1 md:py-1.5 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                  aria-label="Vista táctica 3D"
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
                     viewMode === '3d'
-                      ? 'bg-indigo-600 text-white shadow'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-indigo-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <Box className="w-3 h-3" />
@@ -1215,8 +1245,8 @@ export function App() {
                   onClick={() => handleSetBoardWorkMode('static')}
                   className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
                     boardWorkMode === 'static'
-                      ? 'bg-sky-600 text-white shadow'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-sky-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <PenTool className="w-3.5 h-3.5" />
@@ -1227,8 +1257,8 @@ export function App() {
                   onClick={() => handleSetBoardWorkMode('animation')}
                   className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
                     boardWorkMode === 'animation'
-                      ? 'bg-emerald-600 text-white shadow'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-emerald-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <Clapperboard className="w-3.5 h-3.5" />
@@ -1238,14 +1268,15 @@ export function App() {
             </div>
 
             {/* Action Buttons */}
-            <div className="shrink-0 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap">
+            <div className="shrink-0 flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
           <button
             type="button"
             onClick={() => setLibraryModalOpen(true)}
+            aria-label="Abrir Biblioteca de Ejercicios"
             title="Biblioteca de Ejercicios"
-            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] md:text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] md:text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <BookOpen className="w-3.5 h-3.5 md:w-4 md:h-4 text-emerald-400 shrink-0" />
+            <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
             <span className="hidden lg:inline">Biblioteca</span>
           </button>
 
@@ -1266,42 +1297,46 @@ export function App() {
             type="button"
             onClick={() => setNewProjectModalOpen(true)}
             disabled={isExportingVideo || isExportingPptx}
+            aria-label="Crear Nuevo Proyecto y limpiar pizarra"
             title="Nuevo Proyecto: limpia jugadores, rivales, equipamiento, zonas, textos y fotogramas"
-            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-[11px] md:text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-[11px] md:text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <FilePlus2 className="w-4 h-4 text-amber-400 shrink-0" />
             <span className="hidden xl:inline">Nuevo Proyecto</span>
           </button>
 
           <button
             type="button"
             onClick={handleOpenSettingsModal}
+            aria-label="Ajustes, Perfil y Gemini API Key"
             title="Ajustes y Gemini API Key"
-            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <Settings className={`w-3.5 h-3.5 md:w-4 md:h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
+            <Settings className={`w-4 h-4 ${apiKey ? 'text-slate-300' : 'text-amber-400'}`} />
           </button>
 
           <button
             type="button"
             onClick={handleLockSession}
+            aria-label="Cerrar sesión y bloquear acceso"
             title="Cerrar sesión / Bloquear acceso"
-            className="shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-1.5 md:px-2 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-amber-300 text-xs font-semibold flex items-center gap-1"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1"
           >
-            <LogOut className="w-3.5 h-3.5" />
+            <LogOut className="w-4 h-4" />
           </button>
 
           <button
             type="button"
             onClick={() => setIsAiOpen((v) => !v)}
+            aria-label="Abrir o cerrar Asistente Metodológico IA"
             title="Asistente Metodológico IA"
-            className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[32px] md:min-h-[36px] px-2 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center gap-1 md:gap-1.5 border transition-all ${
+            className={`shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2.5 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center justify-center gap-1 md:gap-1.5 border transition-all ${
               isAiOpen
-                ? 'bg-emerald-600 border-emerald-400 text-white shadow'
-                : 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/50 text-emerald-300'
+                ? 'bg-emerald-700 border-emerald-400 text-white shadow'
+                : 'bg-emerald-700/25 hover:bg-emerald-700/40 border-emerald-500/60 text-emerald-200'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
+            <Sparkles className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">Asistente IA</span>
           </button>
         </div>
@@ -1348,17 +1383,25 @@ export function App() {
           {/* Central Tactical Pitch Container (2D SVG / Real-Time 3D WebGL) */}
           <div className="flex-1 min-h-0 p-1.5 sm:p-2.5 flex items-center justify-center relative overflow-hidden">
             {viewMode === '3d' ? (
-              <Pitch3DView
-                ref={pitch3DRef}
-                pitchMode={boardState.pitchMode}
-                players={currentFrame.jugadores}
-                balls={currentFrame.pelotas}
-                equipment={boardState.equipment}
-                arrows={currentFrame.flechas}
-                zones={currentFrame.zonas}
-                teamAppearance={boardState.teamAppearance}
-                isPlaying={isPlaying}
-              />
+              <Suspense
+                fallback={
+                  <div className="w-full h-full rounded-xl border border-emerald-900/70 bg-slate-950 flex items-center justify-center text-xs font-semibold text-emerald-300">
+                    Cargando motor táctico 3D...
+                  </div>
+                }
+              >
+                <Pitch3DView
+                  ref={pitch3DRef}
+                  pitchMode={boardState.pitchMode}
+                  players={currentFrame.jugadores}
+                  balls={currentFrame.pelotas}
+                  equipment={boardState.equipment}
+                  arrows={currentFrame.flechas}
+                  zones={currentFrame.zonas}
+                  teamAppearance={boardState.teamAppearance}
+                  isPlaying={isPlaying}
+                />
+              </Suspense>
             ) : (
               <PitchSVG
                 svgRef={svgRef}
@@ -1450,8 +1493,9 @@ export function App() {
                             )
                           )
                         }
+                        aria-label="Reducir escala volumétrica del material"
                         title="Reducir escala volumétrica"
-                        className="p-0.5 rounded-full hover:bg-slate-700 text-slate-200"
+                        className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-full hover:bg-slate-700 text-slate-200 touch-manipulation"
                       >
                         <Minus className="w-3 h-3" />
                       </button>
@@ -1469,8 +1513,9 @@ export function App() {
                             )
                           )
                         }
+                        aria-label="Aumentar escala volumétrica del material"
                         title="Aumentar escala volumétrica"
-                        className="p-0.5 rounded-full hover:bg-slate-700 text-slate-200"
+                        className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-full hover:bg-slate-700 text-slate-200 touch-manipulation"
                       >
                         <Plus className="w-3 h-3" />
                       </button>
@@ -1521,7 +1566,8 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setSelectedItem(null)}
-                  className="p-1 text-slate-400 hover:text-white"
+                  aria-label="Cerrar menú contextual del elemento seleccionado"
+                  className="min-w-[28px] min-h-[28px] flex items-center justify-center text-slate-300 hover:text-white touch-manipulation"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1598,7 +1644,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => handleSetBoardWorkMode('animation')}
-                className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
+                className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
               >
                 <Clapperboard className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Fijar Marco Inicial y Animar</span>
@@ -1609,21 +1655,25 @@ export function App() {
         </main>
 
         {/* Right Collapsible Multimodal AI Assistant Panel */}
-        <AiAssistantPanel
-          isOpen={isAiOpen}
-          onClose={handleCloseAiPanel}
-          apiKey={apiKey}
-          pitchMode={boardState.pitchMode}
-          teamAppearance={boardState.teamAppearance}
-          playerPhotos={playerPhotos}
-          trainerContextMemory={activeProfile.preferences.aiContextualMemory}
-          onOpenSettings={handleOpenSettingsModal}
-          onCaptureBoard={handleCaptureBoardForAi}
-          onLoadScenario={handleLoadScenario}
-          onApplyVoiceTactics={handleApplyVoiceTactics}
-          onSaveToLibrary={handleSaveAiToLibrary}
-          onResultGenerated={setLastAiResult}
-        />
+        {isAiOpen && (
+          <Suspense fallback={null}>
+            <AiAssistantPanel
+              isOpen={isAiOpen}
+              onClose={handleCloseAiPanel}
+              apiKey={apiKey}
+              pitchMode={boardState.pitchMode}
+              teamAppearance={boardState.teamAppearance}
+              playerPhotos={playerPhotos}
+              trainerContextMemory={activeProfile.preferences.aiContextualMemory}
+              onOpenSettings={handleOpenSettingsModal}
+              onCaptureBoard={handleCaptureBoardForAi}
+              onLoadScenario={handleLoadScenario}
+              onApplyVoiceTactics={handleApplyVoiceTactics}
+              onSaveToLibrary={handleSaveAiToLibrary}
+              onResultGenerated={setLastAiResult}
+            />
+          </Suspense>
+        )}
       </div>
 
       {/* Floating External Drag Ghost (Touch & Mouse) */}
@@ -1649,7 +1699,9 @@ export function App() {
               <div className="relative w-10 h-10">
                 <img
                   src={externalDrag.player.fotoDataUrl}
-                  alt={externalDrag.player.nombre}
+                  alt={`Foto de ${externalDrag.player.nombre}, dorsal ${externalDrag.player.dorsal}`}
+                  width={40}
+                  height={40}
                   className="w-10 h-10 rounded-full object-cover border-2 shadow-2xl"
                   style={{
                     borderColor:
@@ -1699,84 +1751,98 @@ export function App() {
         </div>
       )}
 
-      {/* MODALS */}
-      <SquadModal
-        isOpen={squadModalOpen}
-        onClose={() => setSquadModalOpen(false)}
-        squad={squad}
-        onUpdateSquad={handleUpdateSquad}
-        teamAppearance={boardState.teamAppearance}
-        onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
-          setBoardState((prev) => ({ ...prev, teamAppearance }))
-        }
-      />
+      {/* MODALS (Lazy-loaded on open to minimize initial main-thread JS) */}
+      <Suspense fallback={null}>
+        {squadModalOpen && (
+          <SquadModal
+            isOpen={squadModalOpen}
+            onClose={() => setSquadModalOpen(false)}
+            squad={squad}
+            onUpdateSquad={handleUpdateSquad}
+            teamAppearance={boardState.teamAppearance}
+            onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
+              setBoardState((prev) => ({ ...prev, teamAppearance }))
+            }
+          />
+        )}
 
-      <FormationsModal
-        isOpen={formationsModalOpen}
-        onClose={() => setFormationsModalOpen(false)}
-        pitchMode={boardState.pitchMode}
-        customSystems={customSystems}
-        playersOnPitch={currentFrame.jugadores}
-        onApplySystem={handleApplySystem}
-        onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
-        onDeleteCustomSystem={(id) =>
-          setCustomSystems((prev) => prev.filter((s) => s.id !== id))
-        }
-      />
+        {formationsModalOpen && (
+          <FormationsModal
+            isOpen={formationsModalOpen}
+            onClose={() => setFormationsModalOpen(false)}
+            pitchMode={boardState.pitchMode}
+            customSystems={customSystems}
+            playersOnPitch={currentFrame.jugadores}
+            onApplySystem={handleApplySystem}
+            onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
+            onDeleteCustomSystem={(id) =>
+              setCustomSystems((prev) => prev.filter((s) => s.id !== id))
+            }
+          />
+        )}
 
-      <LibraryModal
-        isOpen={libraryModalOpen}
-        onClose={() => setLibraryModalOpen(false)}
-        exercises={library}
-        teamAppearance={boardState.teamAppearance}
-        playerPhotos={playerPhotos}
-        onSaveCurrentBoard={handleSaveManualToLibrary}
-        onLoadExercise={handleLoadExerciseFromLibrary}
-        onDeleteExercise={(id) =>
-          setLibrary((prev) => prev.filter((e) => e.id !== id))
-        }
-      />
+        {libraryModalOpen && (
+          <LibraryModal
+            isOpen={libraryModalOpen}
+            onClose={() => setLibraryModalOpen(false)}
+            exercises={library}
+            teamAppearance={boardState.teamAppearance}
+            playerPhotos={playerPhotos}
+            onSaveCurrentBoard={handleSaveManualToLibrary}
+            onLoadExercise={handleLoadExerciseFromLibrary}
+            onDeleteExercise={(id) =>
+              setLibrary((prev) => prev.filter((e) => e.id !== id))
+            }
+          />
+        )}
 
-      <PdfExportModal
-        isOpen={pdfModalOpen}
-        onClose={() => setPdfModalOpen(false)}
-        boardState={boardState}
-        lastAiResult={lastAiResult}
-        playerPhotos={playerPhotos}
-        onExportSuccess={showToast}
-      />
+        {pdfModalOpen && (
+          <PdfExportModal
+            isOpen={pdfModalOpen}
+            onClose={() => setPdfModalOpen(false)}
+            boardState={boardState}
+            lastAiResult={lastAiResult}
+            playerPhotos={playerPhotos}
+            onExportSuccess={showToast}
+          />
+        )}
 
-      <SettingsModal
-        isOpen={settingsModalOpen}
-        onClose={() => setSettingsModalOpen(false)}
-        apiKey={apiKey}
-        onSaveApiKey={(k) => {
-          setApiKey(k);
-          saveApiKey(k);
-          clearGeminiClientCache();
-        }}
-        onResetBoardToDefault={() => {
-          stopPlayback();
-          setSelectedItem(null);
-          setBoardState(sanitizeBoardState(INITIAL_BOARD_STATE));
-          showToast('Pizarra reiniciada al parado inicial');
-        }}
-        onTotalDeterministicReset={() => setNewProjectModalOpen(true)}
-        profiles={profiles}
-        activeProfile={activeProfile}
-        onSwitchProfile={handleSwitchProfile}
-        onCreateProfile={handleCreateProfile}
-        onUpdateProfileContext={handleUpdateProfileContext}
-      />
+        {settingsModalOpen && (
+          <SettingsModal
+            isOpen={settingsModalOpen}
+            onClose={() => setSettingsModalOpen(false)}
+            apiKey={apiKey}
+            onSaveApiKey={(k) => {
+              setApiKey(k);
+              saveApiKey(k);
+              clearGeminiClientCache();
+            }}
+            onResetBoardToDefault={() => {
+              stopPlayback();
+              setSelectedItem(null);
+              setBoardState(sanitizeBoardState(INITIAL_BOARD_STATE));
+              showToast('Pizarra reiniciada al parado inicial');
+            }}
+            onTotalDeterministicReset={() => setNewProjectModalOpen(true)}
+            profiles={profiles}
+            activeProfile={activeProfile}
+            onSwitchProfile={handleSwitchProfile}
+            onCreateProfile={handleCreateProfile}
+            onUpdateProfileContext={handleUpdateProfileContext}
+          />
+        )}
 
-      <ConfirmNewProjectModal
-        isOpen={newProjectModalOpen}
-        onCancel={() => setNewProjectModalOpen(false)}
-        onConfirm={() => {
-          setNewProjectModalOpen(false);
-          handleTotalDeterministicReset();
-        }}
-      />
+        {newProjectModalOpen && (
+          <ConfirmNewProjectModal
+            isOpen={newProjectModalOpen}
+            onCancel={() => setNewProjectModalOpen(false)}
+            onConfirm={() => {
+              setNewProjectModalOpen(false);
+              handleTotalDeterministicReset();
+            }}
+          />
+        )}
+      </Suspense>
         </div>
       </AccessGate>
     </>

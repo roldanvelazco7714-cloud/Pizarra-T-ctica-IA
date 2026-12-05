@@ -131,11 +131,12 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => onSelectTool(t.id)}
+                aria-label={t.label}
                 title={t.label}
-                className={`min-w-[42px] min-h-[34px] md:min-h-[40px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all border touch-manipulation ${
+                className={`min-w-[42px] min-h-[38px] md:min-h-[40px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all border touch-manipulation ${
                   active
-                    ? 'bg-emerald-600 text-white border-emerald-400 shadow-lg shadow-emerald-950/60'
-                    : 'bg-slate-800/80 text-slate-300 border-slate-700/80 hover:bg-slate-800 hover:text-white'
+                    ? 'bg-emerald-700 text-white border-emerald-400 shadow-lg shadow-emerald-950/60'
+                    : 'bg-slate-800/80 text-slate-200 border-slate-700/80 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 {t.icon}
@@ -151,9 +152,10 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
           <button
             type="button"
             onClick={() => onSelectZoneShape('rect')}
+            aria-label="Zona rectangular"
             title="Zona Rectangular"
-            className={`p-1.5 rounded-md ${
-              zoneShape === 'rect' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+            className={`p-1.5 rounded-md touch-manipulation ${
+              zoneShape === 'rect' ? 'bg-emerald-700 text-white' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Square className="w-3.5 h-3.5" />
@@ -161,9 +163,10 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
           <button
             type="button"
             onClick={() => onSelectZoneShape('polygon')}
+            aria-label="Zona poligonal"
             title="Zona Poligonal"
-            className={`p-1.5 rounded-md ${
-              zoneShape === 'polygon' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+            className={`p-1.5 rounded-md touch-manipulation ${
+              zoneShape === 'polygon' ? 'bg-emerald-700 text-white' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Pentagon className="w-3.5 h-3.5" />
@@ -175,43 +178,49 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
       {(toolMode === 'rectangulo' || toolMode === 'elipse' || toolMode === 'zona') && (
         <div className="w-full bg-slate-950 border border-slate-800 rounded-xl p-1.5 space-y-1.5">
           <div className="flex items-center justify-between gap-1">
-            <label className="text-[9px] font-bold text-slate-400" title="Color de relleno">
+            <label htmlFor="shape-fill-color" className="text-[9px] font-bold text-slate-300" title="Color de relleno">
               Rell.
             </label>
             <input
+              id="shape-fill-color"
               type="color"
               value={shapeFillColor}
               onChange={(e) => onSelectShapeFillColor(e.target.value)}
+              aria-label="Color de relleno de zona o forma"
               title="Color de relleno"
               className="w-6 h-5 rounded cursor-pointer bg-transparent border border-slate-700"
             />
           </div>
           <div className="flex items-center justify-between gap-1">
-            <label className="text-[9px] font-bold text-slate-400" title="Color de trazo">
+            <label htmlFor="shape-stroke-color" className="text-[9px] font-bold text-slate-300" title="Color de trazo">
               Trazo
             </label>
             <input
+              id="shape-stroke-color"
               type="color"
               value={shapeStrokeColor}
               onChange={(e) => onSelectShapeStrokeColor(e.target.value)}
+              aria-label="Color de trazo de zona o forma"
               title="Color de trazo"
               className="w-6 h-5 rounded cursor-pointer bg-transparent border border-slate-700"
             />
           </div>
           <div className="space-y-0.5">
-            <div className="flex items-center justify-between text-[9px] text-slate-400 font-semibold">
-              <span>Opac.</span>
+            <div className="flex items-center justify-between text-[9px] text-slate-300 font-semibold">
+              <label htmlFor="shape-fill-opacity">Opac.</label>
               <span className="text-emerald-300 font-mono">
                 {Math.round(shapeFillOpacity * 100)}%
               </span>
             </div>
             <input
+              id="shape-fill-opacity"
               type="range"
               min={0}
               max={0.9}
               step={0.05}
               value={shapeFillOpacity}
               onChange={(e) => onChangeShapeFillOpacity(parseFloat(e.target.value))}
+              aria-label="Opacidad de relleno de zona o forma"
               title="Opacidad de relleno"
               className="w-full accent-emerald-500 h-1.5 cursor-pointer"
             />
@@ -220,14 +229,15 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
       )}
 
       {/* Color Swatches */}
-      <div className="grid grid-cols-3 gap-1.5 py-1 border-y border-slate-800 w-full place-items-center">
+      <div className="grid grid-cols-3 gap-2 py-1.5 border-y border-slate-800 w-full place-items-center">
         {DRAW_COLORS.map((c) => (
           <button
             key={c.hex}
             type="button"
             onClick={() => onSelectColor(c.hex)}
+            aria-label={`Color de trazo ${c.label}`}
             title={c.label}
-            className={`w-4 h-4 sm:w-5 sm:h-5 rounded-full border-2 transition-transform touch-manipulation ${
+            className={`w-5 h-5 rounded-full border-2 transition-transform touch-manipulation ${
               drawColor === c.hex
                 ? 'border-white scale-115 ring-2 ring-emerald-400/50'
                 : 'border-slate-700'
@@ -238,20 +248,22 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
       </div>
 
       {/* Undo / Clear Drawings */}
-      <div className="flex gap-1 w-full">
+      <div className="flex gap-1.5 w-full">
         <button
           type="button"
           onClick={onUndoDrawing}
+          aria-label="Deshacer último trazo"
           title="Deshacer último trazo"
-          className="flex-1 min-h-[38px] rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center touch-manipulation"
+          className="flex-1 min-h-[38px] rounded-xl bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
         >
           <Undo2 className="w-4 h-4" />
         </button>
         <button
           type="button"
           onClick={onClearDrawings}
+          aria-label="Limpiar todos los trazos"
           title="Limpiar trazos"
-          className="flex-1 min-h-[38px] rounded-xl bg-slate-800/80 hover:bg-red-900/60 border border-slate-700 text-slate-300 hover:text-red-300 flex items-center justify-center touch-manipulation"
+          className="flex-1 min-h-[38px] rounded-xl bg-slate-800/80 hover:bg-red-900/60 border border-slate-700 text-slate-200 hover:text-red-300 flex items-center justify-center touch-manipulation"
         >
           <Trash2 className="w-4 h-4" />
         </button>

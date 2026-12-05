@@ -191,7 +191,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
         type="button"
         onPointerDown={(e) => handlePointerDown(e, player)}
         title={`${isStaff ? `${badgeText} · ` : `${player.dorsal} `}${player.nombre} (${player.posicion}) — Desliza horizontalmente para navegar, arrastra hacia la cancha para ubicar o toca para ${isOnPitch ? 'quitar' : 'colocar'}`}
-        className={`group shrink-0 flex items-center gap-1 md:gap-1.5 px-1.5 py-0.5 md:px-2 md:py-1 ${
+        className={`group shrink-0 min-h-[32px] md:min-h-[36px] flex items-center gap-1 md:gap-1.5 px-1.5 py-0.5 md:px-2 md:py-1 ${
           isStaff ? 'rounded-lg' : 'rounded-full'
         } border transition-all touch-pan-x select-none ${
           isOnPitch
@@ -212,7 +212,10 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
           <span className="relative w-6 h-6 md:w-7 md:h-7 shrink-0">
             <img
               src={player.fotoDataUrl}
-              alt={player.nombre}
+              alt={`Foto de ${player.nombre}, dorsal ${player.dorsal}`}
+              width={28}
+              height={28}
+              decoding="async"
               draggable={false}
               className="w-6 h-6 md:w-7 md:h-7 rounded-full object-cover border-2 shadow-sm pointer-events-none"
               style={{ borderColor: bg }}
@@ -276,7 +279,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
       <div
         ref={scrollRef}
         onWheel={handleWheel}
-        className="flex-1 min-w-0 flex items-center gap-1 md:gap-1.5 overflow-x-auto custom-scrollbar touch-pan-x py-0.5"
+        className="flex-1 min-w-0 flex items-center gap-1.5 md:gap-2 overflow-x-auto custom-scrollbar touch-pan-x py-0.5"
       >
         {starters.map((p) => renderChip(p))}
         {subs.length > 0 && (

@@ -97,7 +97,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="Cerrar ajustes"
+            className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
           >
             <X className="w-4 h-4" />
           </button>
@@ -154,7 +155,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               />
               <button
                 type="submit"
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1"
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 touch-manipulation"
               >
                 <Plus className="w-3.5 h-3.5" /> Crear
               </button>
@@ -203,7 +204,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={() => setShowKey((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                aria-label={showKey ? 'Ocultar API Key' : 'Mostrar API Key'}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[32px] min-h-[32px] flex items-center justify-center text-slate-300 hover:text-white touch-manipulation"
               >
                 {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -213,7 +215,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <button
                 type="button"
                 onClick={handleSave}
-                className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white"
+                className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white touch-manipulation"
               >
                 Guardar Key
               </button>
@@ -221,7 +223,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={handleValidate}
                 disabled={validating}
-                className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-1.5"
+                className="flex-1 py-2 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-xs font-bold text-white flex items-center justify-center gap-1.5 touch-manipulation"
               >
                 {validating ? (
                   <Loader2 className="w-4 h-4 animate-spin" />

@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import { DEFAULT_TEAM_APPEARANCE } from '../data/defaultData';
 import {
   AnimationFrame,
@@ -158,9 +157,10 @@ export function scenarioToBoardState(
 export async function exportTacticalMethodologyPdf(
   dossier: PdfMethodologyDossier
 ): Promise<void> {
-  const avatarImages = dossier.playerPhotos
-    ? await preloadAvatarImages(dossier.playerPhotos)
-    : undefined;
+  const [{ jsPDF }, avatarImages] = await Promise.all([
+    import('jspdf'),
+    dossier.playerPhotos ? preloadAvatarImages(dossier.playerPhotos) : Promise.resolve(undefined),
+  ]);
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -703,10 +703,11 @@ export async function exportSavedExerciseToPdf(
  * Generates a clean 1-page A4 Individual Player & Physical Preparation (PF) PDF sheet
  * containing player photo (or dorsal badge), technical profile, biometrics, and load table.
  */
-export function exportPlayerProfilePdf(
+export async function exportPlayerProfilePdf(
   player: SquadPlayer,
   teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE
-): void {
+): Promise<void> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',

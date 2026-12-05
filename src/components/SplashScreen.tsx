@@ -86,7 +86,11 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
           <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-3xl bg-slate-900/90 border-2 border-emerald-500/60 shadow-2xl shadow-emerald-950/80 flex items-center justify-center">
             <img
               src="/icon.svg"
-              alt="Escudo Pizarra Táctica IA"
+              alt="Escudo oficial de Pizarra Táctica IA"
+              width={80}
+              height={80}
+              fetchPriority="high"
+              decoding="sync"
               className="w-16 h-16 sm:w-20 sm:h-20 drop-shadow-[0_0_14px_rgba(16,185,129,0.5)]"
             />
           </div>
@@ -103,7 +107,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
             Pizarra Táctica <span className="text-emerald-400">IA</span>
           </h1>
-          <p className="text-xs sm:text-sm font-medium text-slate-400 tracking-wide">
+          <p className="text-xs sm:text-sm font-medium text-slate-300 tracking-wide">
             Motor Táctico Profesional · 2D · 3D · Análisis Multimodal
           </p>
         </div>

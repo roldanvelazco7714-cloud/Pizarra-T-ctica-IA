@@ -1,4 +1,4 @@
-import { GoogleGenAI, Schema, Type } from '@google/genai';
+import type { GoogleGenAI, Schema } from '@google/genai';
 import {
   EquipmentType,
   GeminiExerciseResponse,
@@ -16,18 +16,24 @@ const BASE_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 8000;
 
 let cachedClientEntry: { apiKey: string; client: GoogleGenAI } | null = null;
+let cachedExerciseSchema: Schema | null = null;
 
 export function clearGeminiClientCache(): void {
   cachedClientEntry = null;
 }
 
-function getGeminiClient(apiKey: string): GoogleGenAI {
+async function loadGeminiSdk() {
+  return import('@google/genai');
+}
+
+async function getGeminiClient(apiKey: string): Promise<GoogleGenAI> {
   if (cachedClientEntry && cachedClientEntry.apiKey === apiKey) {
     return cachedClientEntry.client;
   }
   // Drop prior client reference explicitly before allocating a new one
   cachedClientEntry = null;
-  const client = new GoogleGenAI({
+  const { GoogleGenAI: GoogleGenAICtor } = await loadGeminiSdk();
+  const client = new GoogleGenAICtor({
     apiKey,
     apiVersion: API_VERSION,
     httpOptions: { apiVersion: API_VERSION },
@@ -244,137 +250,143 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
   };
 }
 
-const EXERCISE_RESPONSE_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    titulo: { type: Type.STRING },
-    metodologia: {
-      type: Type.OBJECT,
-      properties: {
-        objetivoPrincipal: { type: Type.STRING },
-        organizacion: { type: Type.STRING },
-        materiales: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
-        },
-        reglasDeProvocacion: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
-        },
-        consignasClaves: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
-        },
-        duracionSugerida: { type: Type.STRING },
-      },
-      required: [
-        'objetivoPrincipal',
-        'organizacion',
-        'materiales',
-        'reglasDeProvocacion',
-        'consignasClaves',
-        'duracionSugerida',
-      ],
-    },
-    escenarios: {
-      type: Type.ARRAY,
-      items: {
+function getExerciseResponseSchema(
+  Type: typeof import('@google/genai').Type
+): Schema {
+  if (cachedExerciseSchema) return cachedExerciseSchema;
+  cachedExerciseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      titulo: { type: Type.STRING },
+      metodologia: {
         type: Type.OBJECT,
         properties: {
-          nombre: { type: Type.STRING },
-          descripcion: { type: Type.STRING },
-          tipoCancha: {
-            type: Type.STRING,
-            enum: ['f11', 'f9', 'media', 'area', 'liso'],
-          },
-          materialesEnCancha: {
+          objetivoPrincipal: { type: Type.STRING },
+          organizacion: { type: Type.STRING },
+          materiales: {
             type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                tipo: {
-                  type: Type.STRING,
-                  enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
-                },
-                x: { type: Type.NUMBER },
-                y: { type: Type.NUMBER },
-                color: { type: Type.STRING },
-              },
-              required: ['tipo', 'x', 'y', 'color'],
-            },
+            items: { type: Type.STRING },
           },
-          fotogramas: {
+          reglasDeProvocacion: {
             type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                paso: { type: Type.INTEGER },
-                jugadores: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      id: { type: Type.STRING },
-                      dorsal: { type: Type.INTEGER },
-                      nombre: { type: Type.STRING },
-                      equipo: { type: Type.STRING, enum: ['A', 'B'] },
-                      x: { type: Type.NUMBER },
-                      y: { type: Type.NUMBER },
-                    },
-                    required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
-                  },
-                },
-                pelotas: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      x: { type: Type.NUMBER },
-                      y: { type: Type.NUMBER },
-                    },
-                    required: ['x', 'y'],
-                  },
-                },
-                flechas: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      tipo: { type: Type.STRING, enum: ['pase', 'movimiento'] },
-                      x1: { type: Type.NUMBER },
-                      y1: { type: Type.NUMBER },
-                      x2: { type: Type.NUMBER },
-                      y2: { type: Type.NUMBER },
-                      color: { type: Type.STRING },
-                    },
-                    required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
-                  },
-                },
-                textos: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      text: { type: Type.STRING },
-                      x: { type: Type.NUMBER },
-                      y: { type: Type.NUMBER },
-                      color: { type: Type.STRING },
-                      fontSize: { type: Type.INTEGER },
-                    },
-                    required: ['text', 'x', 'y'],
-                  },
-                },
-              },
-              required: ['paso', 'jugadores', 'pelotas', 'flechas'],
-            },
+            items: { type: Type.STRING },
           },
+          consignasClaves: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          duracionSugerida: { type: Type.STRING },
         },
-        required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
+        required: [
+          'objetivoPrincipal',
+          'organizacion',
+          'materiales',
+          'reglasDeProvocacion',
+          'consignasClaves',
+          'duracionSugerida',
+        ],
+      },
+      escenarios: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            nombre: { type: Type.STRING },
+            descripcion: { type: Type.STRING },
+            tipoCancha: {
+              type: Type.STRING,
+              enum: ['f11', 'f9', 'media', 'area', 'liso'],
+            },
+            materialesEnCancha: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  tipo: {
+                    type: Type.STRING,
+                    enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
+                  },
+                  x: { type: Type.NUMBER },
+                  y: { type: Type.NUMBER },
+                  color: { type: Type.STRING },
+                },
+                required: ['tipo', 'x', 'y', 'color'],
+              },
+            },
+            fotogramas: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  paso: { type: Type.INTEGER },
+                  jugadores: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        id: { type: Type.STRING },
+                        dorsal: { type: Type.INTEGER },
+                        nombre: { type: Type.STRING },
+                        equipo: { type: Type.STRING, enum: ['A', 'B'] },
+                        x: { type: Type.NUMBER },
+                        y: { type: Type.NUMBER },
+                      },
+                      required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
+                    },
+                  },
+                  pelotas: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        x: { type: Type.NUMBER },
+                        y: { type: Type.NUMBER },
+                      },
+                      required: ['x', 'y'],
+                    },
+                  },
+                  flechas: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        tipo: { type: Type.STRING, enum: ['pase', 'movimiento'] },
+                        x1: { type: Type.NUMBER },
+                        y1: { type: Type.NUMBER },
+                        x2: { type: Type.NUMBER },
+                        y2: { type: Type.NUMBER },
+                        color: { type: Type.STRING },
+                      },
+                      required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
+                    },
+                  },
+                  textos: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        text: { type: Type.STRING },
+                        x: { type: Type.NUMBER },
+                        y: { type: Type.NUMBER },
+                        color: { type: Type.STRING },
+                        fontSize: { type: Type.INTEGER },
+                      },
+                      required: ['text', 'x', 'y'],
+                    },
+                  },
+                },
+                required: ['paso', 'jugadores', 'pelotas', 'flechas'],
+              },
+            },
+          },
+          required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
+        },
       },
     },
-  },
-  required: ['titulo', 'metodologia', 'escenarios'],
-};
+    required: ['titulo', 'metodologia', 'escenarios'],
+  };
+  return cachedExerciseSchema;
+}
 
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
 Tu tarea es diseñar o digitalizar ejercicios tácticos profesionales listos para cargarse en una pizarra táctica interactiva 2D.
@@ -452,7 +464,7 @@ export async function validateGeminiApiKey(
   }
 
   try {
-    const ai = getGeminiClient(cleanKey);
+    const ai = await getGeminiClient(cleanKey);
     const responseText = await withExponentialRetry(
       MAX_VALIDATE_ATTEMPTS,
       externalSignal,
@@ -488,7 +500,11 @@ export async function generateTacticalExercise(
     throw new Error('Configura tu Google Gemini API Key en Ajustes antes de consultar al asistente.');
   }
 
-  const ai = getGeminiClient(cleanKey);
+  const [{ Type }, ai] = await Promise.all([
+    loadGeminiSdk(),
+    getGeminiClient(cleanKey),
+  ]);
+  const exerciseSchema = getExerciseResponseSchema(Type);
 
   const structuredContext = [
     input.modalidad ? `- Modalidad: ${input.modalidad}` : '',
@@ -563,7 +579,7 @@ ${input.prompt.trim() || 'Diseña una tarea táctica coherente, práctica y prog
           config: {
             systemInstruction: SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
-            responseSchema: EXERCISE_RESPONSE_SCHEMA,
+            responseSchema: exerciseSchema,
             temperature: 0.55,
             abortSignal: signal,
           },

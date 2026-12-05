@@ -174,7 +174,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+            aria-label="Cerrar exportación PDF"
+            className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center justify-center touch-manipulation"
           >
             <X className="w-4 h-4" />
           </button>
@@ -341,7 +342,7 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg"
+                className="px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg touch-manipulation"
               >
                 <Download className="w-4 h-4" />
                 Descargar Ficha PDF
