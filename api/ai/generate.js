@@ -1,7 +1,8 @@
-import { cert, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { FieldValue, getFirestore } from 'firebase-admin/firestore';
-import { GoogleGenAI, Type } from '@google/genai';
+'use strict';
+
+const admin = require('firebase-admin');
+const { getAuth } = require('firebase-admin/auth');
+const { FieldValue, getFirestore } = require('firebase-admin/firestore');
 
 const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
 const API_VERSION = 'v1beta';
@@ -26,7 +27,7 @@ REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
 
 let cachedSchema = null;
 
-function getExerciseResponseSchema() {
+function getExerciseResponseSchema(Type) {
   if (cachedSchema) return cachedSchema;
   cachedSchema = {
     type: Type.OBJECT,
@@ -176,11 +177,12 @@ function getAdminServices() {
     );
   }
 
+  const existingApps = admin.getApps();
   const app =
-    getApps().length > 0
-      ? getApps()[0]
-      : initializeApp({
-          credential: cert({ projectId, clientEmail, privateKey }),
+    existingApps.length > 0
+      ? existingApps[0]
+      : admin.initializeApp({
+          credential: admin.cert({ projectId, clientEmail, privateKey }),
         });
 
   return {
@@ -212,7 +214,7 @@ function parseRequestBody(raw) {
   return {};
 }
 
-export default async function handler(req, res) {
+module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Método no permitido.' });
@@ -415,6 +417,8 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
   }
 
   try {
+    const { GoogleGenAI, Type } = await import('@google/genai');
+
     const ai = new GoogleGenAI({
       apiKey: geminiApiKey,
       apiVersion: API_VERSION,
@@ -427,7 +431,7 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
       config: {
         systemInstruction: SYSTEM_INSTRUCTION,
         responseMimeType: 'application/json',
-        responseSchema: getExerciseResponseSchema(),
+        responseSchema: getExerciseResponseSchema(Type),
         temperature: 0.55,
       },
     });
@@ -539,4 +543,4 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
   } finally {
     parts.length = 0;
   }
-}
+};
