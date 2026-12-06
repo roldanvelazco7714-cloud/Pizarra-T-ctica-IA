@@ -1,8 +1,7 @@
-import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { cert, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
-import { GoogleGenAI, Type, type Schema } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 
 const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
 const API_VERSION = 'v1beta';
@@ -25,34 +24,9 @@ REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
 - Incluye siempre al menos 2 escenarios (por ejemplo "Ejercicio Base" y "Variante / Progresión") y al menos 2 o 3 fotogramas por escenario mostrando la secuencia táctica (pases con flechas tipo "pase" en #ffffff o #38bdf8, y desmarques/coberturas con flechas tipo "movimiento" en #facc15).
 - Todo el texto debe estar en español técnico futbolístico claro y práctico.`;
 
-interface InlineMediaPayload {
-  base64: string;
-  mimeType: string;
-}
+let cachedSchema = null;
 
-interface VideoFramePayload extends InlineMediaPayload {
-  timestampSec: number;
-}
-
-interface GenerateRequestBody {
-  prompt?: string;
-  modalidad?: string;
-  cantidadJugadores?: string;
-  espacio?: string;
-  objetivoTactico?: string;
-  lineasTrabajo?: string;
-  materialesDisponibles?: string;
-  pitchModeActual?: string;
-  goalSide?: 'right' | 'left';
-  uploadedImage?: InlineMediaPayload | null;
-  uploadedVideo?: (InlineMediaPayload & { fileName?: string }) | null;
-  uploadedVideoFrames?: VideoFramePayload[] | null;
-  boardCapture?: InlineMediaPayload | null;
-}
-
-let cachedSchema: Schema | null = null;
-
-function getExerciseResponseSchema(): Schema {
+function getExerciseResponseSchema() {
   if (cachedSchema) return cachedSchema;
   cachedSchema = {
     type: Type.OBJECT,
@@ -192,7 +166,9 @@ function getAdminServices() {
   const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
   const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
   const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
-  const privateKey = rawPrivateKey.replace(/\\n/g, '\n');
+  const privateKey = rawPrivateKey
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\n/g, '\n');
 
   if (!projectId || !clientEmail || !privateKey) {
     throw new Error(
@@ -213,16 +189,11 @@ function getAdminServices() {
   };
 }
 
-function readIaCountFromDoc(data: Record<string, unknown> | undefined): {
-  plan: 'free' | 'pro';
-  iaCount: number;
-} {
+function readIaCountFromDoc(data) {
   if (!data) return { plan: 'free', iaCount: 0 };
   const plan = data.plan === 'pro' ? 'pro' : 'free';
   const usage =
-    data.usage && typeof data.usage === 'object'
-      ? (data.usage as Record<string, unknown>)
-      : null;
+    data.usage && typeof data.usage === 'object' ? data.usage : null;
   const rawIa = usage?.iaCount;
   const iaCount =
     typeof rawIa === 'number' && Number.isFinite(rawIa)
@@ -231,20 +202,17 @@ function readIaCountFromDoc(data: Record<string, unknown> | undefined): {
   return { plan, iaCount };
 }
 
-function parseRequestBody(raw: unknown): GenerateRequestBody {
+function parseRequestBody(raw) {
   if (typeof raw === 'string') {
-    return JSON.parse(raw) as GenerateRequestBody;
+    return JSON.parse(raw);
   }
   if (raw && typeof raw === 'object') {
-    return raw as GenerateRequestBody;
+    return raw;
   }
   return {};
 }
 
-export default async function handler(
-  req: VercelRequest,
-  res: VercelResponse
-): Promise<void> {
+export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     res.status(405).json({ error: 'Método no permitido.' });
@@ -277,7 +245,7 @@ export default async function handler(
   let uid = '';
   let userEmail = '';
   let userName = '';
-  let db: ReturnType<typeof getFirestore>;
+  let db;
 
   try {
     const adminServices = getAdminServices();
@@ -324,12 +292,10 @@ export default async function handler(
           createdAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
-        return { allowed: true, plan: 'free' as const, iaCount: 0 };
+        return { allowed: true, plan: 'free', iaCount: 0 };
       }
 
-      const { plan, iaCount } = readIaCountFromDoc(
-        snap.data() as Record<string, unknown> | undefined
-      );
+      const { plan, iaCount } = readIaCountFromDoc(snap.data());
       if (plan !== 'pro' && iaCount >= FREE_IA_LIMIT) {
         return { allowed: false, plan, iaCount };
       }
@@ -355,7 +321,7 @@ export default async function handler(
     return;
   }
 
-  let input: GenerateRequestBody;
+  let input;
   try {
     input = parseRequestBody(req.body);
   } catch {
@@ -406,10 +372,7 @@ ${structuredContext || '- Diseño libre según solicitud.'}
 Solicitud del Entrenador:
 ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctica y progresiva según los parámetros indicados.'}`;
 
-  const parts: Array<
-    | { text: string }
-    | { inlineData: { data: string; mimeType: string } }
-  > = [{ text: textPrompt }];
+  const parts = [{ text: textPrompt }];
 
   if (input.boardCapture?.base64) {
     parts.push({
@@ -478,7 +441,7 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
       return;
     }
 
-    let parsed: unknown;
+    let parsed;
     try {
       parsed = JSON.parse(rawText);
     } catch {
@@ -501,7 +464,7 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
     const commitResult = await db.runTransaction(async (tx) => {
       const snap = await tx.get(userRef);
       const { plan, iaCount } = readIaCountFromDoc(
-        snap.exists ? (snap.data() as Record<string, unknown>) : undefined
+        snap.exists ? snap.data() : undefined
       );
 
       if (plan !== 'pro' && iaCount >= FREE_IA_LIMIT) {
@@ -541,14 +504,16 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
       remainingIa: commitResult.remainingIa,
     });
   } catch (err) {
-    const maybe = err as { status?: number; code?: number; message?: string } | null;
+    const maybe = err && typeof err === 'object' ? err : null;
     const status =
       typeof maybe?.status === 'number'
         ? maybe.status
         : typeof maybe?.code === 'number'
           ? maybe.code
           : 500;
-    const msg = maybe?.message || `Error inesperado al consultar ${GEMINI_MODEL_ID}.`;
+    const msg =
+      (maybe && typeof maybe.message === 'string' && maybe.message) ||
+      `Error inesperado al consultar ${GEMINI_MODEL_ID}.`;
 
     if (status === 429 || /429|resource_exhausted|rate limit/i.test(msg)) {
       res.status(429).json({
