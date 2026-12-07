@@ -39,7 +39,6 @@ import {
   ParsedVoiceTactics,
   parseTacticalVoiceCommand,
 } from '../services/voiceTacticalParser';
-import { exportGeminiResponseToPdf } from '../utils/exportPdf';
 import { useAuth } from '../context/AuthContext';
 import { FREE_PLAN_LIMITS } from '../types/subscription';
 import {
@@ -1122,6 +1121,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     openUpgradeModal('pdf');
                     return;
                   }
+                  const { exportGeminiResponseToPdf } = await import('../utils/exportPdf');
                   await exportGeminiResponseToPdf(
                     result,
                     teamAppearance,

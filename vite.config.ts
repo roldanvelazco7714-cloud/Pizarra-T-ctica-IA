@@ -56,7 +56,20 @@ export default defineConfig({
     minify: 'esbuild',
     cssMinify: true,
     target: 'es2020',
-    sourcemap: false
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+            return 'vendor-react';
+          }
+          if (/node_modules[\\/](firebase|@firebase)[\\/]/.test(id)) {
+            return 'vendor-firebase';
+          }
+          return undefined;
+        }
+      }
+    }
   },
   esbuild: {
     drop: ['debugger']

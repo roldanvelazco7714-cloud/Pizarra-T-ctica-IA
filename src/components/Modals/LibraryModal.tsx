@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { X, BookOpen, Save, Trash2, PlayCircle, Sparkles, FileText, Crown } from 'lucide-react';
 import { SavedExercise, TeamAppearance } from '../../types/tactical';
-import { exportSavedExerciseToPdf } from '../../utils/exportPdf';
 import { useAuth } from '../../context/AuthContext';
 import { FREE_PLAN_LIMITS } from '../../types/subscription';
 import { sanitizeText } from '../../utils/sanitize';
@@ -59,6 +58,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
       openUpgradeModal('pdf');
       return;
     }
+    const { exportSavedExerciseToPdf } = await import('../../utils/exportPdf');
     await exportSavedExerciseToPdf(ex, teamAppearance, playerPhotos);
     await consumeFeature('pdf');
   };

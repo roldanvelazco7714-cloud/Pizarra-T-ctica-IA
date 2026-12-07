@@ -770,9 +770,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       scene.fog = new THREE.FogExp2(0x020617, 0.0038);
       sceneRef.current = scene;
 
-      const w = Math.max(1, container.clientWidth);
-      const h = Math.max(1, container.clientHeight);
-      const camera = new THREE.PerspectiveCamera(45, w / h, 0.5, 400);
+      const camera = new THREE.PerspectiveCamera(45, 1000 / 650, 0.5, 400);
       camera.position.set(...CAMERA_PRESETS.tribuna.pos);
       cameraRef.current = camera;
 
@@ -782,7 +780,10 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         powerPreference: 'high-performance',
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(w, h);
+      renderer.setSize(1, 1, false);
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       container.appendChild(renderer.domElement);
@@ -838,12 +839,14 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       scene.add(entitiesGroup);
       entitiesGroupRef.current = entitiesGroup;
 
-      const ro = new ResizeObserver(() => {
-        const nw = Math.max(1, container.clientWidth);
-        const nh = Math.max(1, container.clientHeight);
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const nw = Math.max(1, Math.floor(entry.contentRect.width));
+        const nh = Math.max(1, Math.floor(entry.contentRect.height));
         camera.aspect = nw / nh;
         camera.updateProjectionMatrix();
-        renderer.setSize(nw, nh);
+        renderer.setSize(nw, nh, false);
       });
       ro.observe(container);
 

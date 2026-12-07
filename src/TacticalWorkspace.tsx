@@ -1,0 +1,1931 @@
+import { lazy, Suspense, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  BookOpen,
+  Settings,
+  Sparkles,
+  RotateCw,
+  Trash2,
+  WifiOff,
+  CheckCircle2,
+  X,
+  Lock,
+  Unlock,
+  Minus,
+  Plus,
+  Clapperboard,
+  PenTool,
+  FilePlus2,
+  Box,
+  LogOut,
+  FlipHorizontal2,
+  Crown,
+} from 'lucide-react';
+import {
+  AnimationFrame,
+  BoardState,
+  BoardWorkMode,
+  EquipmentType,
+  GeminiExerciseResponse,
+  GeminiScenario,
+  PitchMode,
+  PitchTextAnnotation,
+  SavedExercise,
+  SquadPlayer,
+  TacticalSystem,
+  TeamAppearance,
+  TeamId,
+  ToolMode,
+  TrainerProfile,
+  ZoneShapeMode,
+} from './types/tactical';
+import { INITIAL_BOARD_STATE } from './data/defaultData';
+import { applySystemToTeam } from './utils/formations';
+import { clampNormX, clampNormY } from './utils/coordinates';
+import {
+  addTextAnnotationToState,
+  addValidatedZoneToState,
+  applyTeamFormationInState,
+  cloneActiveFrameInState,
+  createPristineBoardState,
+  deleteTextAnnotationInState,
+  moveBallInState,
+  moveEquipmentInState,
+  movePlayerInState,
+  moveTextAnnotationInState,
+  placeSquadPlayerInState,
+  rotateEquipmentInState,
+  scaleEquipmentInState,
+  setBoardWorkModeInState,
+  toggleBallAnchorInState,
+  toggleEquipmentAnchorInState,
+  togglePlayerAnchorInState,
+  toggleTextAnchorInState,
+} from './engine/animationEngine';
+import {
+  clampEquipmentScale,
+  sanitizeBoardState,
+} from './engine/polygonValidation';
+import { useBoardPlayback } from './hooks/useBoardPlayback';
+import {
+  createDefaultTrainerProfile,
+  ensureTrainerProfiles,
+  localProfilePersistenceAdapter,
+  upsertTrainerProfile,
+} from './utils/profileStorage';
+import {
+  ParsedVoiceTactics,
+  synthesizeBoardFromVoiceTokens,
+} from './services/voiceTacticalParser';
+import {
+  loadBoardState,
+  loadCustomSystems,
+  loadExerciseLibrary,
+  loadSquad,
+  saveBoardState,
+  saveCustomSystems,
+  saveExerciseLibrary,
+  saveSquad,
+} from './utils/storage';
+import { buildPlayerPhotoMap } from './utils/imageCompression';
+import { useAuth } from './context/AuthContext';
+import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
+import type { Pitch3DViewHandle } from './components/Pitch3DView';
+import { FieldSelectorPopover } from './components/FieldSelectorPopover';
+import { ExportMenuPopover } from './components/ExportMenuPopover';
+import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
+import { PlayerDock } from './components/PlayerDock';
+import { LeftToolbar } from './components/LeftToolbar';
+import { TimelineBar } from './components/TimelineBar';
+
+const Pitch3DView = lazy(() =>
+  import('./components/Pitch3DView').then((m) => ({ default: m.Pitch3DView }))
+);
+const AiAssistantPanel = lazy(() =>
+  import('./components/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
+);
+const SquadModal = lazy(() =>
+  import('./components/Modals/SquadModal').then((m) => ({ default: m.SquadModal }))
+);
+const FormationsModal = lazy(() =>
+  import('./components/Modals/FormationsModal').then((m) => ({ default: m.FormationsModal }))
+);
+const LibraryModal = lazy(() =>
+  import('./components/Modals/LibraryModal').then((m) => ({ default: m.LibraryModal }))
+);
+const SettingsModal = lazy(() =>
+  import('./components/Modals/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const PdfExportModal = lazy(() =>
+  import('./components/Modals/PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
+const ConfirmNewProjectModal = lazy(() =>
+  import('./components/Modals/ConfirmNewProjectModal').then((m) => ({
+    default: m.ConfirmNewProjectModal,
+  }))
+);
+const UpgradeProModal = lazy(() =>
+  import('./components/Modals/UpgradeProModal').then((m) => ({
+    default: m.UpgradeProModal,
+  }))
+);
+
+type ExternalDragPayload =
+  | {
+      kind: 'player';
+      player: SquadPlayer;
+      x: number;
+      y: number;
+      pointerId?: number;
+      releaseCapture?: () => void;
+    }
+  | {
+      kind: 'equipment';
+      eqType: EquipmentType;
+      x: number;
+      y: number;
+      pointerId?: number;
+      releaseCapture?: () => void;
+    };
+
+export function TacticalWorkspace() {
+  const {
+    account,
+    signOutUser,
+    canUseFeature,
+    consumeFeature,
+    openUpgradeModal,
+    upgradeModalFeature,
+    closeUpgradeModal,
+  } = useAuth();
+
+  // Persistent States & Modular Trainer Profile Bootstrapping (Directive 11)
+  const initialProfileBoot = useRef<{
+    profiles: TrainerProfile[];
+    activeProfile: TrainerProfile;
+  } | null>(null);
+  if (!initialProfileBoot.current) {
+    initialProfileBoot.current = ensureTrainerProfiles({
+      boardState: loadBoardState(),
+      squad: loadSquad(),
+      customSystems: loadCustomSystems(),
+      library: loadExerciseLibrary(),
+    });
+  }
+
+  const [profiles, setProfiles] = useState<TrainerProfile[]>(
+    () => initialProfileBoot.current!.profiles
+  );
+  const [activeProfileId, setActiveProfileId] = useState<string>(
+    () => initialProfileBoot.current!.activeProfile.id
+  );
+  const [squad, setSquad] = useState<SquadPlayer[]>(
+    () => initialProfileBoot.current!.activeProfile.squad
+  );
+  const [customSystems, setCustomSystems] = useState<TacticalSystem[]>(
+    () => initialProfileBoot.current!.activeProfile.customSystems
+  );
+  const [library, setLibrary] = useState<SavedExercise[]>(
+    () => initialProfileBoot.current!.activeProfile.library
+  );
+  const [boardState, setBoardState] = useState<BoardState>(
+    () => initialProfileBoot.current!.activeProfile.boardState
+  );
+  const [smartPassingEnabled, setSmartPassingEnabled] = useState<boolean>(
+    () => initialProfileBoot.current!.activeProfile.preferences.smartPassingEnabled
+  );
+
+  const activeProfile =
+    profiles.find((p) => p.id === activeProfileId) || profiles[0];
+
+  // Tool & UI States
+  const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [toolMode, setToolMode] = useState<ToolMode>('mover');
+  const [placementEquipment, setPlacementEquipment] = useState<EquipmentType | null>(null);
+  const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
+  const [drawColor, setDrawColor] = useState<string>('#ffffff');
+  const [shapeFillColor, setShapeFillColor] = useState<string>('#4ade80');
+  const [shapeStrokeColor, setShapeStrokeColor] = useState<string>('#ffffff');
+  const [shapeFillOpacity, setShapeFillOpacity] = useState<number>(0.24);
+  const [selectedItem, setSelectedItem] = useState<{
+    kind: 'player' | 'ball' | 'equipment' | 'text';
+    id: string;
+  } | null>(null);
+
+  const [isAiOpen, setIsAiOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+
+  // Modals
+  const [squadModalOpen, setSquadModalOpen] = useState(false);
+  const [formationsModalOpen, setFormationsModalOpen] = useState(false);
+  const [libraryModalOpen, setLibraryModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
+
+  // Misc UI Feedback
+  const [toast, setToast] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [externalDrag, setExternalDrag] = useState<ExternalDragPayload | null>(null);
+  const [isExportingVideo, setIsExportingVideo] = useState(false);
+  const [isExportingPptx, setIsExportingPptx] = useState(false);
+  const [isCapturingClean, setIsCapturingClean] = useState(false);
+  const [videoExportProgress, setVideoExportProgress] = useState(0);
+
+  const playerPhotos = useMemo(() => buildPlayerPhotoMap(squad), [squad]);
+
+  const videoAbortRef = useRef<AbortController | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const boardContainerRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const pitch3DRef = useRef<Pitch3DViewHandle>(null);
+
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast(msg);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+      toastTimerRef.current = null;
+    }, 2800);
+  }, []);
+
+  const clearSelectionOnPlaybackStart = useCallback(() => {
+    setSelectedItem(null);
+    setPlacementEquipment(null);
+  }, []);
+
+  const {
+    isPlaying,
+    speed,
+    displayFrameIndex,
+    transitionMs,
+    setSpeed,
+    togglePlay: handleTogglePlay,
+    stopPlayback,
+    setExternalPreviewFrameIndex,
+  } = useBoardPlayback(
+    boardState.frames.length,
+    boardState.activeFrameIndex,
+    clearSelectionOnPlaybackStart
+  );
+
+  // Debounced auto-save to localStorage & active TrainerProfile sync
+  useEffect(() => {
+    if (isPlaying || isExportingVideo) return;
+    const timer = window.setTimeout(() => {
+      const clean = sanitizeBoardState(boardState);
+      saveBoardState(clean);
+      setProfiles((prev) => {
+        const current = prev.find((p) => p.id === activeProfileId);
+        if (!current) return prev;
+        return upsertTrainerProfile(prev, {
+          ...current,
+          teamAppearance: clean.teamAppearance,
+          boardState: clean,
+          squad,
+          customSystems,
+          library,
+          preferences: {
+            ...current.preferences,
+            smartPassingEnabled,
+          },
+        });
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    boardState,
+    squad,
+    customSystems,
+    library,
+    smartPassingEnabled,
+    activeProfileId,
+    isPlaying,
+    isExportingVideo,
+  ]);
+
+  const handleUpdateSquad = useCallback(
+    (nextSquad: SquadPlayer[]): boolean => {
+      const res = saveSquad(nextSquad);
+      if (!res.ok && res.quotaExceeded) {
+        showToast(
+          'Almacenamiento lleno (QuotaExceededError): quita o reemplaza fotos antiguas para guardar.'
+        );
+        return false;
+      }
+      setSquad(nextSquad);
+      const squadMap = new Map(nextSquad.map((s) => [s.id, s]));
+      setBoardState((prev) => ({
+        ...prev,
+        frames: prev.frames.map((frame) => ({
+          ...frame,
+          jugadores: frame.jugadores.map((p) => {
+            const match = squadMap.get(p.id);
+            if (!match) return p;
+            return {
+              ...p,
+              dorsal: match.dorsal,
+              nombre: match.nombre,
+              posicion: match.posicion,
+            };
+          }),
+        })),
+      }));
+      return true;
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    saveCustomSystems(customSystems);
+  }, [customSystems]);
+
+  useEffect(() => {
+    saveExerciseLibrary(library);
+  }, [library]);
+
+  // Online / Offline listener
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const currentFrame: AnimationFrame =
+    boardState.frames[displayFrameIndex] || boardState.frames[0];
+
+  useEffect(() => {
+    return () => {
+      videoAbortRef.current?.abort();
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Helper to update the active frame cleanly
+  const updateActiveFrame = useCallback(
+    (updater: (frame: AnimationFrame) => AnimationFrame) => {
+      setBoardState((prev) => {
+        const nextFrames = prev.frames.map((f, idx) =>
+          idx === prev.activeFrameIndex ? updater(f) : f
+        );
+        return { ...prev, frames: nextFrames };
+      });
+    },
+    []
+  );
+
+  // Place or move a squad player onto the pitch (strictly isolated from ball positions)
+  const placeSquadPlayerAt = useCallback(
+    (player: SquadPlayer, x: number, y: number) => {
+      let rejectedReason: string | undefined;
+      setBoardState((prev) => {
+        const res = placeSquadPlayerInState(prev, player, x, y);
+        rejectedReason = res.rejectedReason;
+        return res.nextState;
+      });
+      if (rejectedReason) {
+        showToast(rejectedReason);
+      }
+    },
+    [showToast]
+  );
+
+  const handleTogglePlayerOnPitch = useCallback(
+    (player: SquadPlayer) => {
+      const exists = currentFrame.jugadores.some((p) => p.id === player.id);
+      if (exists) {
+        updateActiveFrame((f) => ({
+          ...f,
+          jugadores: f.jugadores.filter((p) => p.id !== player.id),
+        }));
+      } else {
+        const defaultX = player.equipo === 'A' ? 28 : 72;
+        const defaultY = 20 + ((player.dorsal * 13) % 60);
+        placeSquadPlayerAt(player, defaultX, defaultY);
+      }
+    },
+    [currentFrame.jugadores, placeSquadPlayerAt, updateActiveFrame]
+  );
+
+  const addEquipmentAt = useCallback(
+    (eqType: EquipmentType, x: number, y: number) => {
+      const safeX = clampNormX(x);
+      const safeY = clampNormY(y);
+      if (eqType === 'pelota') {
+        updateActiveFrame((f) => ({
+          ...f,
+          pelotas: [
+            ...f.pelotas,
+            {
+              id: `ball-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              x: safeX,
+              y: safeY,
+            },
+          ],
+        }));
+      } else {
+        const defaultColors: Record<Exclude<EquipmentType, 'pelota'>, string> = {
+          cono: '#f97316',
+          plato: '#facc15',
+          valla: '#38bdf8',
+          escalera: '#facc15',
+          arco: '#ffffff',
+          estaca: '#facc15',
+        };
+        setBoardState((prev) => ({
+          ...prev,
+          equipment: [
+            ...prev.equipment,
+            {
+              id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              tipo: eqType,
+              x: safeX,
+              y: safeY,
+              color: defaultColors[eqType],
+              rotation: 0,
+            },
+          ],
+        }));
+      }
+      setToolMode('mover');
+    },
+    [updateActiveFrame]
+  );
+
+  // Unified External Pointer Drag (from PlayerDock or LeftToolbar onto PitchSVG)
+  useEffect(() => {
+    if (!externalDrag) return;
+
+    const handleMove = (e: PointerEvent) => {
+      if (
+        externalDrag.pointerId !== undefined &&
+        e.pointerId !== externalDrag.pointerId
+      ) {
+        return;
+      }
+      setExternalDrag((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+    };
+
+    const handleUp = (e: PointerEvent) => {
+      if (
+        externalDrag.pointerId !== undefined &&
+        e.pointerId !== externalDrag.pointerId
+      ) {
+        return;
+      }
+      const svg = svgRef.current;
+      if (svg && isClientInsideSvgPitch(svg, e.clientX, e.clientY)) {
+        const coords = clientToNormCoords(svg, e.clientX, e.clientY);
+        if (externalDrag.kind === 'player') {
+          placeSquadPlayerAt(externalDrag.player, coords.x, coords.y);
+        } else {
+          addEquipmentAt(externalDrag.eqType, coords.x, coords.y);
+        }
+      }
+      externalDrag.releaseCapture?.();
+      setExternalDrag(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [externalDrag, placeSquadPlayerAt, addEquipmentAt]);
+
+  // Stabilized callbacks for memoized children (strict entity isolation)
+  const handleMovePlayer = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => movePlayerInState(prev, id, x, y));
+  }, []);
+
+  const handleMoveBall = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => moveBallInState(prev, id, x, y));
+  }, []);
+
+  const handleMoveEquipment = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => moveEquipmentInState(prev, id, x, y));
+  }, []);
+
+  const handleAddArrow = useCallback(
+    (arrow: Omit<AnimationFrame['flechas'][number], 'id'>) => {
+      updateActiveFrame((f) => ({
+        ...f,
+        flechas: [
+          ...f.flechas,
+          { ...arrow, id: `arr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` },
+        ],
+      }));
+    },
+    [updateActiveFrame]
+  );
+
+  const handleAddZone = useCallback(
+    (zone: Omit<AnimationFrame['zonas'][number], 'id'>) => {
+      setBoardState((prev) => addValidatedZoneToState(prev, zone));
+    },
+    []
+  );
+
+  const handleAddText = useCallback(
+    (textDraft: Omit<PitchTextAnnotation, 'id'>) => {
+      setBoardState((prev) => addTextAnnotationToState(prev, textDraft));
+    },
+    []
+  );
+
+  const handleMoveText = useCallback((id: string, x: number, y: number) => {
+    setBoardState((prev) => moveTextAnnotationInState(prev, id, x, y));
+  }, []);
+
+  const handleDeleteText = useCallback((id: string) => {
+    setBoardState((prev) => deleteTextAnnotationInState(prev, id));
+    setSelectedItem((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
+  const handleDeleteArrow = useCallback(
+    (id: string) => {
+      updateActiveFrame((f) => ({
+        ...f,
+        flechas: f.flechas.filter((a) => a.id !== id),
+      }));
+    },
+    [updateActiveFrame]
+  );
+
+  const handleDeleteZone = useCallback(
+    (id: string) => {
+      updateActiveFrame((f) => ({
+        ...f,
+        zonas: f.zonas.filter((z) => z.id !== id),
+      }));
+    },
+    [updateActiveFrame]
+  );
+
+  const handleDeleteEquipment = useCallback((id: string) => {
+    setBoardState((prev) => ({
+      ...prev,
+      equipment: prev.equipment.filter((eq) => eq.id !== id),
+    }));
+    setSelectedItem((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
+  const handleDeleteBall = useCallback(
+    (id: string) => {
+      updateActiveFrame((f) => ({
+        ...f,
+        pelotas: f.pelotas.filter((b) => b.id !== id),
+      }));
+      setSelectedItem((prev) => (prev?.id === id ? null : prev));
+    },
+    [updateActiveFrame]
+  );
+
+  const handleRemovePlayerFromPitch = useCallback(
+    (id: string) => {
+      updateActiveFrame((f) => ({
+        ...f,
+        jugadores: f.jugadores.filter((p) => p.id !== id),
+      }));
+      setSelectedItem((prev) => (prev?.id === id ? null : prev));
+    },
+    [updateActiveFrame]
+  );
+
+  const handleUndoDrawing = useCallback(() => {
+    updateActiveFrame((f) => {
+      if (f.textos && f.textos.length > 0) {
+        return { ...f, textos: f.textos.slice(0, -1) };
+      }
+      if (f.flechas.length > 0) {
+        return { ...f, flechas: f.flechas.slice(0, -1) };
+      }
+      if (f.zonas.length > 0) {
+        return { ...f, zonas: f.zonas.slice(0, -1) };
+      }
+      return f;
+    });
+  }, [updateActiveFrame]);
+
+  const handleClearDrawings = useCallback(() => {
+    updateActiveFrame((f) => ({ ...f, flechas: [], zonas: [], textos: [] }));
+  }, [updateActiveFrame]);
+
+  const handleSelectTool = useCallback((t: ToolMode) => {
+    setPlacementEquipment(null);
+    setToolMode(t);
+    if (t !== 'mover') setSelectedItem(null);
+  }, []);
+
+  const handleSelectEquipmentForPlacement = useCallback(
+    (eqType: EquipmentType) => {
+      setSelectedItem(null);
+      setToolMode('mover');
+      if (viewMode === '3d') {
+        addEquipmentAt(eqType, 50, 50);
+        showToast('Material agregado al centro del campo 3D');
+        return;
+      }
+      setPlacementEquipment(eqType);
+    },
+    [viewMode, addEquipmentAt, showToast]
+  );
+
+  const handlePlaceEquipmentOnPitch = useCallback(
+    (eqType: EquipmentType, x: number, y: number) => {
+      addEquipmentAt(eqType, x, y);
+      setPlacementEquipment(null);
+    },
+    [addEquipmentAt]
+  );
+
+  const handleTapEquipment = useCallback(
+    (eqType: EquipmentType) => {
+      setPlacementEquipment(null);
+      addEquipmentAt(eqType, 50, 50);
+    },
+    [addEquipmentAt]
+  );
+
+  const handleStartDragPlayer = useCallback(
+    (
+      player: SquadPlayer,
+      x: number,
+      y: number,
+      pointerId?: number,
+      releaseCapture?: () => void
+    ) => {
+      setExternalDrag({ kind: 'player', player, x, y, pointerId, releaseCapture });
+    },
+    []
+  );
+
+  const handleOpenSquadModal = useCallback(() => setSquadModalOpen(true), []);
+  const handleOpenFormationsModal = useCallback(() => setFormationsModalOpen(true), []);
+  const handleOpenSettingsModal = useCallback(() => setSettingsModalOpen(true), []);
+  const handleCloseAiPanel = useCallback(() => setIsAiOpen(false), []);
+  const handleTogglePitchFlip = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => ({
+      ...prev,
+      isPitchFlipped: !prev.isPitchFlipped,
+    }));
+  }, [stopPlayback]);
+
+  // Timeline & Work Mode Handlers (Directives 5 & 6)
+  const boardWorkMode: BoardWorkMode =
+    boardState.boardMode === 'static' ? 'static' : 'animation';
+
+  const handleSetBoardWorkMode = useCallback(
+    (targetMode: BoardWorkMode) => {
+      stopPlayback();
+      setSelectedItem(null);
+      setBoardState((prev) => setBoardWorkModeInState(prev, targetMode));
+      if (targetMode === 'animation') {
+        showToast('Modo Animación activo: disposición fijada como Marco Inicial (Paso 1).');
+      } else {
+        showToast('Modo Pizarra Estática: edición libre sin progresión temporal.');
+      }
+    },
+    [stopPlayback, showToast]
+  );
+
+  const handleRecordFrame = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => cloneActiveFrameInState(prev, smartPassingEnabled));
+    showToast(
+      smartPassingEnabled
+        ? 'Nuevo fotograma grabado (Smart Passing aplicado a pases).'
+        : 'Nuevo fotograma grabado. Mueve las fichas para el siguiente paso.'
+    );
+  }, [stopPlayback, smartPassingEnabled, showToast]);
+
+  const handleDeleteFrame = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => {
+      if (prev.frames.length <= 1) return prev;
+      const filtered = prev.frames
+        .filter((_, idx) => idx !== prev.activeFrameIndex)
+        .map((f, idx) => ({ ...f, paso: idx + 1 }));
+      return {
+        ...prev,
+        frames: filtered,
+        activeFrameIndex: Math.min(prev.activeFrameIndex, filtered.length - 1),
+      };
+    });
+  }, [stopPlayback]);
+
+  const handlePrevFrame = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => ({
+      ...prev,
+      activeFrameIndex: Math.max(0, prev.activeFrameIndex - 1),
+    }));
+  }, [stopPlayback]);
+
+  const handleNextFrame = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => ({
+      ...prev,
+      activeFrameIndex: Math.min(prev.frames.length - 1, prev.activeFrameIndex + 1),
+    }));
+  }, [stopPlayback]);
+
+  const handleSelectFrame = useCallback(
+    (idx: number) => {
+      stopPlayback();
+      setBoardState((prev) => ({ ...prev, activeFrameIndex: idx }));
+    },
+    [stopPlayback]
+  );
+
+  // Apply Tactical System
+  const handleApplySystem = (system: TacticalSystem, team: TeamId) => {
+    stopPlayback();
+    const placed = applySystemToTeam(system, team, squad, boardState.pitchMode);
+    setBoardState((prev) => applyTeamFormationInState(prev, team, placed));
+    showToast(`Sistema ${system.esquema} aplicado a Equipo ${team}`);
+  };
+
+  // Export PNG (supports both 2D SVG via html-to-image and 3D WebGL canvas)
+  const handleExportPng = async () => {
+    if (!canUseFeature('png')) {
+      openUpgradeModal('png');
+      return;
+    }
+
+    if (viewMode === '3d') {
+      const glCanvas = pitch3DRef.current?.getCanvas();
+      if (!glCanvas) {
+        showToast('El lienzo 3D no está listo para exportar');
+        return;
+      }
+      try {
+        stopPlayback();
+        const dataUrl = glCanvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        link.download = `pizarra-tactica-3d-${new Date().toISOString().slice(0, 10)}.png`;
+        link.href = dataUrl;
+        link.click();
+        await consumeFeature('png');
+        showToast('Imagen 3D PNG exportada en alta resolución');
+      } catch {
+        showToast('No se pudo exportar la imagen 3D');
+      }
+      return;
+    }
+
+    if (!boardContainerRef.current) return;
+    const container = boardContainerRef.current;
+    try {
+      const { exportBoardToPng, withPreExportSanitization } = await import(
+        './utils/exportBoard'
+      );
+      await withPreExportSanitization(
+        boardState,
+        {
+          onCommitSanitizedState: (clean) => setBoardState(clean),
+          onPrepareCleanCanvas: () => {
+            stopPlayback();
+            setSelectedItem(null);
+            setExternalDrag(null);
+            setIsCapturingClean(true);
+          },
+          onRestoreCanvas: () => setIsCapturingClean(false),
+        },
+        () => exportBoardToPng(container)
+      );
+      await consumeFeature('png');
+      showToast('Imagen PNG exportada en alta resolución');
+    } catch {
+      showToast('No se pudo exportar la imagen');
+    }
+  };
+
+  // Export Animated Video via MediaRecorder (2D Canvas 1:1 or live 3D WebGL parity)
+  const handleExportVideo = async () => {
+    if (isExportingVideo) {
+      videoAbortRef.current?.abort();
+      return;
+    }
+
+    if (!canUseFeature('mp4')) {
+      openUpgradeModal('mp4');
+      return;
+    }
+
+    stopPlayback();
+    setSelectedItem(null);
+    const controller = new AbortController();
+    videoAbortRef.current = controller;
+    setIsExportingVideo(true);
+    setVideoExportProgress(0);
+
+    try {
+      const cleanBoard = sanitizeBoardState(boardState);
+      const exportCallbacks = {
+        onFrameIndexSync: (idx: number) => {
+          setExternalPreviewFrameIndex(idx);
+        },
+        onProgress: (pct: number) => {
+          setVideoExportProgress(pct);
+        },
+      };
+
+      const { exportBoardAnimation3DToVideo, exportBoardAnimationToVideo } = await import(
+        './utils/exportVideo'
+      );
+      const { extension } =
+        viewMode === '3d' && pitch3DRef.current
+          ? await exportBoardAnimation3DToVideo(
+              cleanBoard,
+              speed,
+              pitch3DRef.current,
+              exportCallbacks,
+              controller.signal,
+              smartPassingEnabled
+            )
+          : await exportBoardAnimationToVideo(
+              cleanBoard,
+              speed,
+              exportCallbacks,
+              controller.signal,
+              playerPhotos
+            );
+
+      await consumeFeature('mp4');
+      showToast(
+        viewMode === '3d'
+          ? `Video 3D ${extension.toUpperCase()} exportado correctamente`
+          : `Video ${extension.toUpperCase()} exportado correctamente`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al exportar video';
+      showToast(msg);
+    } finally {
+      videoAbortRef.current = null;
+      setExternalPreviewFrameIndex(null);
+      setIsExportingVideo(false);
+      setVideoExportProgress(0);
+    }
+  };
+
+  // Export PowerPoint / Google Slides (.pptx) via lazy-loaded pptxgenjs
+  const handleExportPptx = async () => {
+    if (isExportingPptx || isExportingVideo) return;
+    if (!canUseFeature('ppt')) {
+      openUpgradeModal('ppt');
+      return;
+    }
+
+    stopPlayback();
+    setSelectedItem(null);
+    setIsExportingPptx(true);
+    try {
+      const { exportBoardToPptx } = await import('./utils/exportPptx');
+      const { slideCount, mode } = await exportBoardToPptx({
+        boardState,
+        playerPhotos,
+        lastAiResult,
+      });
+      await consumeFeature('ppt');
+      showToast(
+        mode === 'animation'
+          ? `Presentación .pptx exportada (${slideCount} diapositivas)`
+          : 'Presentación .pptx exportada (16:9)'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'No se pudo exportar la presentación .pptx'
+      );
+    } finally {
+      setIsExportingPptx(false);
+    }
+  };
+
+  // Capture Board for Gemini wrapped in Synchronous Pre-Export Sanitization Interceptor (Directive 2)
+  const handleCaptureBoardForAi = useCallback(async () => {
+    if (!boardContainerRef.current) {
+      throw new Error('No se encontró el lienzo de la pizarra.');
+    }
+    const container = boardContainerRef.current;
+    const { captureBoardForGemini, withPreExportSanitization } = await import(
+      './utils/exportBoard'
+    );
+    return withPreExportSanitization(
+      boardState,
+      {
+        onCommitSanitizedState: (clean) => setBoardState(clean),
+        onPrepareCleanCanvas: () => {
+          stopPlayback();
+          setSelectedItem(null);
+          setExternalDrag(null);
+          setIsCapturingClean(true);
+        },
+        onRestoreCanvas: () => setIsCapturingClean(false),
+      },
+      () => captureBoardForGemini(container)
+    );
+  }, [boardState, stopPlayback]);
+
+  // Direct Voice Token Synthesis to Board (Directive 7)
+  const handleApplyVoiceTactics = useCallback(
+    (parsed: ParsedVoiceTactics) => {
+      stopPlayback();
+      setSelectedItem(null);
+      setBoardState((prev) => synthesizeBoardFromVoiceTokens(parsed, prev));
+      showToast(`Pizarra poblada por voz: ${parsed.cantidadJugadoresLabel} (${parsed.modalidadLabel})`);
+    },
+    [stopPlayback, showToast]
+  );
+
+  // Deterministic Total Reset (Directive 8)
+  const handleTotalDeterministicReset = useCallback(() => {
+    stopPlayback();
+    setSelectedItem(null);
+    setExternalDrag(null);
+    setToolMode('mover');
+    setBoardState((prev) => {
+      const pristine = createPristineBoardState(
+        prev.teamAppearance,
+        prev.pitchMode,
+        prev.boardMode === 'static' ? 'static' : 'animation'
+      );
+      saveBoardState(pristine);
+      return pristine;
+    });
+    showToast('Reset Total ejecutado: lienzo limpio sin trazos residuales.');
+  }, [stopPlayback, showToast]);
+
+  // Trainer Profile Switching & Creation (Directive 11)
+  const handleSwitchProfile = useCallback(
+    (profileId: string) => {
+      const target = profiles.find((p) => p.id === profileId);
+      if (!target) return;
+      stopPlayback();
+      setSelectedItem(null);
+      setActiveProfileId(target.id);
+      localProfilePersistenceAdapter.setActiveProfileId(target.id);
+      setSquad(target.squad);
+      saveSquad(target.squad);
+      setCustomSystems(target.customSystems);
+      setLibrary(target.library);
+      setBoardState(sanitizeBoardState(target.boardState));
+      setSmartPassingEnabled(target.preferences.smartPassingEnabled);
+      showToast(`Perfil "${target.nombre}" cargado`);
+    },
+    [profiles, stopPlayback, showToast]
+  );
+
+  const handleCreateProfile = useCallback(
+    (nombre: string, rol: string, club: string) => {
+      const created = createDefaultTrainerProfile({ nombre, rol, club });
+      setProfiles((prev) => upsertTrainerProfile(prev, created));
+      stopPlayback();
+      setSelectedItem(null);
+      setActiveProfileId(created.id);
+      localProfilePersistenceAdapter.setActiveProfileId(created.id);
+      setSquad(created.squad);
+      saveSquad(created.squad);
+      setCustomSystems(created.customSystems);
+      setLibrary(created.library);
+      setBoardState(created.boardState);
+      setSmartPassingEnabled(created.preferences.smartPassingEnabled);
+      showToast(`Perfil "${nombre}" creado y activado`);
+    },
+    [stopPlayback, showToast]
+  );
+
+  const handleUpdateProfileContext = useCallback(
+    (aiContextualMemory: string) => {
+      setProfiles((prev) => {
+        const current = prev.find((p) => p.id === activeProfileId);
+        if (!current) return prev;
+        return upsertTrainerProfile(prev, {
+          ...current,
+          preferences: {
+            ...current.preferences,
+            aiContextualMemory,
+          },
+        });
+      });
+    },
+    [activeProfileId]
+  );
+
+  // Load AI Scenario onto the Board
+  const handleLoadScenario = useCallback(
+    (scenario: GeminiScenario) => {
+      stopPlayback();
+      setSelectedItem(null);
+      const mappedEquipment = (scenario.materialesEnCancha || [])
+        .filter((m) => m.tipo !== 'pelota')
+        .map((m, idx) => ({
+          id: `ai-eq-${Date.now()}-${idx}`,
+          tipo: m.tipo as Exclude<EquipmentType, 'pelota'>,
+          x: clampNormX(m.x),
+          y: clampNormY(m.y),
+          color: m.color || '#f97316',
+          rotation: 0,
+        }));
+
+      const mappedFrames: AnimationFrame[] = (scenario.fotogramas || []).map(
+        (fg, fIdx) => ({
+          id: `ai-frame-${Date.now()}-${fIdx}`,
+          paso: fg.paso || fIdx + 1,
+          jugadores: (fg.jugadores || []).map((j, jIdx) => ({
+            id: j.id || `${j.equipo}${j.dorsal}-${jIdx}`,
+            dorsal: j.dorsal || jIdx + 1,
+            nombre: j.nombre || `J${j.dorsal}`,
+            equipo: j.equipo === 'B' ? 'B' : 'A',
+            x: clampNormX(j.x),
+            y: clampNormY(j.y),
+          })),
+          pelotas:
+            Array.isArray(fg.pelotas) && fg.pelotas.length > 0
+              ? fg.pelotas.map((b, bIdx) => ({
+                  id: `ai-ball-${bIdx}`,
+                  x: clampNormX(b.x),
+                  y: clampNormY(b.y),
+                }))
+              : [],
+          flechas: (fg.flechas || []).map((a, aIdx) => ({
+            id: `ai-arr-${fIdx}-${aIdx}`,
+            tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
+            x1: clampNormX(a.x1),
+            y1: clampNormY(a.y1),
+            x2: clampNormX(a.x2),
+            y2: clampNormY(a.y2),
+            color: a.color || (a.tipo === 'movimiento' ? '#facc15' : '#ffffff'),
+          })),
+          zonas: [],
+          textos: (fg.textos || [])
+            .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+            .map((t, tIdx) => ({
+              id: `ai-txt-${fIdx}-${tIdx}`,
+              text: t.text.trim().slice(0, 80),
+              x: clampNormX(t.x),
+              y: clampNormY(t.y),
+              color: t.color || '#ffffff',
+              fontSize: t.fontSize || 14,
+            })),
+        })
+      );
+
+      if (mappedFrames.length === 0) return;
+
+      setBoardState((prev) =>
+        sanitizeBoardState({
+          ...prev,
+          pitchMode: scenario.tipoCancha || prev.pitchMode,
+          equipment: mappedEquipment,
+          frames: mappedFrames,
+          activeFrameIndex: 0,
+        })
+      );
+      showToast(`Escenario "${scenario.nombre}" cargado en la pizarra`);
+    },
+    [stopPlayback, showToast]
+  );
+
+  // Save AI scenario to Library
+  const handleSaveAiToLibrary = useCallback(
+    async (response: GeminiExerciseResponse, scenario: GeminiScenario): Promise<boolean> => {
+      const allowed = await consumeFeature('saved');
+      if (!allowed) return false;
+      const newItem: SavedExercise = {
+        id: `lib-${Date.now()}`,
+        titulo: `${response.titulo} — ${scenario.nombre}`,
+        fechaCreacion: new Date().toISOString().slice(0, 10),
+        modalidad: scenario.tipoCancha || 'f11',
+        origen: 'ia',
+        metodologia: response.metodologia,
+        escenario: scenario,
+      };
+      setLibrary((prev) => [newItem, ...prev]);
+      return true;
+    },
+    [consumeFeature]
+  );
+
+  // Save current manual board to Library
+  const handleSaveManualToLibrary = async (
+    titulo: string,
+    objetivo: string
+  ): Promise<boolean> => {
+    const allowed = await consumeFeature('saved');
+    if (!allowed) return false;
+    const cleanSnapshot = sanitizeBoardState(
+      JSON.parse(JSON.stringify(boardState)) as BoardState
+    );
+    const newItem: SavedExercise = {
+      id: `lib-${Date.now()}`,
+      titulo,
+      fechaCreacion: new Date().toISOString().slice(0, 10),
+      modalidad: boardState.pitchMode,
+      origen: 'manual',
+      metodologia: objetivo
+        ? {
+            objetivoPrincipal: objetivo,
+            organizacion: '',
+            materiales: [],
+            reglasDeProvocacion: [],
+            consignasClaves: [],
+            duracionSugerida: '',
+          }
+        : undefined,
+      boardSnapshot: cleanSnapshot,
+    };
+    setLibrary((prev) => [newItem, ...prev]);
+    showToast(`"${titulo}" guardado en Biblioteca`);
+    return true;
+  };
+
+  // Load saved exercise from Library
+  const handleLoadExerciseFromLibrary = (ex: SavedExercise) => {
+    if (ex.boardSnapshot) {
+      stopPlayback();
+      setSelectedItem(null);
+      setBoardState(sanitizeBoardState(ex.boardSnapshot));
+      showToast(`"${ex.titulo}" cargado`);
+    } else if (ex.escenario) {
+      handleLoadScenario(ex.escenario);
+    }
+  };
+
+  // Selected Item Quick Actions (Rotate/Scale equipment, Anchor Lock, Delete)
+  const selectedEquipment =
+    selectedItem?.kind === 'equipment'
+      ? boardState.equipment.find((e) => e.id === selectedItem.id)
+      : null;
+
+  const selectedEntityAnchored =
+    selectedItem?.kind === 'player'
+      ? Boolean(currentFrame.jugadores.find((p) => p.id === selectedItem.id)?.anchored)
+      : selectedItem?.kind === 'ball'
+        ? Boolean(currentFrame.pelotas.find((b) => b.id === selectedItem.id)?.anchored)
+        : selectedItem?.kind === 'equipment'
+          ? Boolean(selectedEquipment?.anchored)
+          : selectedItem?.kind === 'text'
+            ? Boolean((currentFrame.textos || []).find((t) => t.id === selectedItem.id)?.anchored)
+            : false;
+
+  const handleLockSession = useCallback(async () => {
+    stopPlayback();
+    setSelectedItem(null);
+    await signOutUser();
+  }, [stopPlayback, signOutUser]);
+
+  return (
+    <div className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden">
+          {/* TOP APP BAR — Shielded against tablet/desktop brand wrapping & left-edge clipping */}
+          <header className="shrink-0 h-11 md:h-12 min-h-[44px] md:min-h-[48px] bg-slate-950 border-b border-slate-800 px-1.5 sm:px-3 md:px-4 flex items-center justify-between gap-1.5 sm:gap-2.5 z-30 overflow-hidden">
+            {/* Brand (strictly non-shrinking & single-line) */}
+            <div className="shrink-0 min-w-max flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
+              <div className="w-7 h-7 md:w-8 md:h-8 rounded-lg bg-emerald-600/20 border border-emerald-500/50 flex items-center justify-center shrink-0">
+                <img
+                  src="/icon.svg"
+                  alt="Logo de Pizarra Táctica IA"
+                  width={24}
+                  height={24}
+                  fetchPriority="high"
+                  decoding="async"
+                  className="w-5 h-5 md:w-6 md:h-6"
+                />
+              </div>
+              <div className="hidden md:block leading-tight whitespace-nowrap shrink-0">
+                <h1 className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap">
+                  Pizarra Táctica IA
+                </h1>
+                <p className="text-[10px] text-slate-300 whitespace-nowrap">
+                  Fútbol 11 & Fútbol 9
+                </p>
+              </div>
+              {isOffline && (
+                <span className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-600/60 text-amber-300 text-[10px] font-bold whitespace-nowrap">
+                  <WifiOff className="w-3 h-3" /> Offline
+                </span>
+              )}
+            </div>
+
+            {/* Unified Field Selector Popover + Flip + 2D|3D + Static/Animation Work Mode Toggle */}
+            <div className="flex-1 min-w-0 pl-0.5 sm:pl-2 flex items-center justify-start gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
+              <FieldSelectorPopover
+                value={boardState.pitchMode}
+                isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                onChange={(mode: PitchMode) =>
+                  setBoardState((prev) => ({ ...prev, pitchMode: mode }))
+                }
+                onTogglePitchFlip={handleTogglePitchFlip}
+              />
+
+              {(boardState.pitchMode === 'media' || boardState.pitchMode === 'area') && (
+                <button
+                  type="button"
+                  onClick={handleTogglePitchFlip}
+                  aria-label={`Invertir campo horizontalmente. Arco actual a la ${
+                    boardState.isPitchFlipped ? 'izquierda' : 'derecha'
+                  }`}
+                  aria-pressed={Boolean(boardState.isPitchFlipped)}
+                  title={`Invertir campo (arco a la ${
+                    boardState.isPitchFlipped ? 'izquierda' : 'derecha'
+                  })`}
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl border text-[11px] md:text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                    boardState.isPitchFlipped
+                      ? 'bg-sky-700 hover:bg-sky-600 border-sky-400 text-white shadow'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-4 h-4 shrink-0" />
+                  <span className="hidden lg:inline">Invertir campo</span>
+                </button>
+              )}
+
+              <div
+                className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
+                title="Alternar visualización 2D / 3D en tiempo real"
+              >
+                <button
+                  type="button"
+                  onClick={() => setViewMode('2d')}
+                  aria-label="Vista táctica 2D"
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
+                    viewMode === '2d'
+                      ? 'bg-emerald-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  2D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedItem(null);
+                    setViewMode('3d');
+                  }}
+                  aria-label="Vista táctica 3D"
+                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                    viewMode === '3d'
+                      ? 'bg-indigo-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Box className="w-3 h-3" />
+                  <span>3D</span>
+                </button>
+              </div>
+
+              <div
+                className="shrink-0 hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
+                title="Separación de Modos: Pizarra Estática (edición libre) vs Modo Animación (timeline)"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSetBoardWorkMode('static')}
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                    boardWorkMode === 'static'
+                      ? 'bg-sky-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                  <span>Estática</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetBoardWorkMode('animation')}
+                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                    boardWorkMode === 'animation'
+                      ? 'bg-emerald-700 text-white shadow'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Clapperboard className="w-3.5 h-3.5" />
+                  <span>Animación</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Action Buttons */}
+            <div className="shrink-0 flex items-center gap-1.5 sm:gap-2 whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => setLibraryModalOpen(true)}
+            aria-label="Abrir Biblioteca de Ejercicios"
+            title="Biblioteca de Ejercicios"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] md:text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="hidden lg:inline">Biblioteca</span>
+          </button>
+
+          <ExportMenuPopover
+            viewMode={viewMode}
+            boardWorkMode={boardWorkMode}
+            framesCount={boardState.frames.length}
+            isExportingVideo={isExportingVideo}
+            videoExportProgress={videoExportProgress}
+            isExportingPptx={isExportingPptx}
+            onExportPng={handleExportPng}
+            onOpenPdfModal={() => setPdfModalOpen(true)}
+            onExportVideo={handleExportVideo}
+            onExportPptx={handleExportPptx}
+          />
+
+          <button
+            type="button"
+            onClick={() => setNewProjectModalOpen(true)}
+            disabled={isExportingVideo || isExportingPptx}
+            aria-label="Crear Nuevo Proyecto y limpiar pizarra"
+            title="Nuevo Proyecto: limpia jugadores, rivales, equipamiento, zonas, textos y fotogramas"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-red-950/70 disabled:opacity-50 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-[11px] md:text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <FilePlus2 className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="hidden xl:inline">Nuevo Proyecto</span>
+          </button>
+
+          {account?.plan === 'pro' ? (
+            <span
+              title="Suscripción Plan Pro activa"
+              className="shrink-0 whitespace-nowrap min-h-[36px] px-2 md:px-2.5 py-1 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-black flex items-center justify-center gap-1"
+            >
+              <Crown className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">PRO</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openUpgradeModal('ia')}
+              aria-label="Ver Plan Pro y límites gratuitos"
+              title="Plan Gratis — Actualizar a Pro"
+              className="shrink-0 whitespace-nowrap touch-manipulation min-h-[36px] px-2 md:px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200 text-[11px] font-extrabold flex items-center justify-center gap-1 transition-colors"
+            >
+              <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="hidden xl:inline">Plan Gratis</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleOpenSettingsModal}
+            aria-label="Ajustes, Cuenta y Perfil"
+            title="Ajustes, Cuenta y Perfil"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <Settings className="w-4 h-4 text-slate-300" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void handleLockSession();
+            }}
+            aria-label="Cerrar sesión"
+            title="Cerrar sesión"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-300 text-xs font-semibold flex items-center justify-center gap-1"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsAiOpen((v) => !v)}
+            aria-label="Abrir o cerrar Asistente Metodológico IA"
+            title="Asistente Metodológico IA"
+            className={`shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2.5 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center justify-center gap-1 md:gap-1.5 border transition-all ${
+              isAiOpen
+                ? 'bg-emerald-700 border-emerald-400 text-white shadow'
+                : 'bg-emerald-700/25 hover:bg-emerald-700/40 border-emerald-500/60 text-emerald-200'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">Asistente IA</span>
+          </button>
+        </div>
+      </header>
+
+      {/* MAIN WORKSPACE */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Left Tactical Toolbar */}
+        <LeftToolbar
+          toolMode={toolMode}
+          onSelectTool={handleSelectTool}
+          zoneShape={zoneShape}
+          onSelectZoneShape={setZoneShape}
+          drawColor={drawColor}
+          onSelectColor={setDrawColor}
+          shapeFillColor={shapeFillColor}
+          onSelectShapeFillColor={setShapeFillColor}
+          shapeStrokeColor={shapeStrokeColor}
+          onSelectShapeStrokeColor={setShapeStrokeColor}
+          shapeFillOpacity={shapeFillOpacity}
+          onChangeShapeFillOpacity={setShapeFillOpacity}
+          activePlacementType={placementEquipment}
+          onSelectEquipmentForPlacement={handleSelectEquipmentForPlacement}
+          onAddEquipmentToCenter={handleTapEquipment}
+          onUndoDrawing={handleUndoDrawing}
+          onClearDrawings={handleClearDrawings}
+          onOpenSquadModal={handleOpenSquadModal}
+          onOpenFormationsModal={handleOpenFormationsModal}
+        />
+
+        {/* Center Pitch Area + Player Bars + Timeline */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-950 relative">
+          {/* Top Bar: Titulares / Equipo A */}
+          <PlayerDock
+            variant="top"
+            squad={squad}
+            playersOnPitch={currentFrame.jugadores}
+            teamAppearance={boardState.teamAppearance}
+            onStartDragPlayer={handleStartDragPlayer}
+            onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
+            onOpenSquadModal={handleOpenSquadModal}
+          />
+
+          {/* Central Tactical Pitch Container (2D SVG / Real-Time 3D WebGL) */}
+          <div className="flex-1 min-h-0 p-1.5 sm:p-2.5 flex items-center justify-center relative overflow-hidden">
+            {viewMode === '3d' ? (
+              <Suspense
+                fallback={
+                  <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950 flex items-center justify-center text-xs font-semibold text-emerald-300">
+                    Cargando motor táctico 3D...
+                  </div>
+                }
+              >
+                <Pitch3DView
+                  ref={pitch3DRef}
+                  pitchMode={boardState.pitchMode}
+                  isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                  players={currentFrame.jugadores}
+                  balls={currentFrame.pelotas}
+                  equipment={boardState.equipment}
+                  arrows={currentFrame.flechas}
+                  zones={currentFrame.zonas}
+                  teamAppearance={boardState.teamAppearance}
+                  isPlaying={isPlaying}
+                />
+              </Suspense>
+            ) : (
+              <PitchSVG
+                svgRef={svgRef}
+                boardCaptureRef={boardContainerRef}
+                activeFrameId={currentFrame.id}
+                pitchMode={boardState.pitchMode}
+                isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                toolMode={toolMode}
+                zoneShape={zoneShape}
+                drawColor={drawColor}
+                shapeFillColor={shapeFillColor}
+                shapeStrokeColor={shapeStrokeColor}
+                shapeFillOpacity={shapeFillOpacity}
+                players={currentFrame.jugadores}
+                balls={currentFrame.pelotas}
+                equipment={boardState.equipment}
+                arrows={currentFrame.flechas}
+                zones={currentFrame.zonas}
+                texts={currentFrame.textos || []}
+                teamAppearance={boardState.teamAppearance}
+                playerPhotos={playerPhotos}
+                isPlaying={isPlaying}
+                cleanCaptureMode={isCapturingClean || isExportingVideo}
+                transitionMs={transitionMs}
+                placementEquipment={placementEquipment}
+                onPlaceEquipmentAt={handlePlaceEquipmentOnPitch}
+                selectedItem={selectedItem}
+                onSelectItem={setSelectedItem}
+                onMovePlayer={handleMovePlayer}
+                onMoveBall={handleMoveBall}
+                onMoveEquipment={handleMoveEquipment}
+                onAddArrow={handleAddArrow}
+                onAddZone={handleAddZone}
+                onAddText={handleAddText}
+                onMoveText={handleMoveText}
+                onDeleteText={handleDeleteText}
+                onDeleteArrow={handleDeleteArrow}
+                onDeleteZone={handleDeleteZone}
+                onDeleteEquipment={handleDeleteEquipment}
+                onDeleteBall={handleDeleteBall}
+                onRemovePlayerFromPitch={handleRemovePlayerFromPitch}
+              />
+            )}
+
+            {/* Contextual Action Pill for Selected Item (Anchor Lock, Volumetric Scale, Rotate, Delete) */}
+            {selectedItem && toolMode === 'mover' && !isPlaying && !isExportingVideo && (
+              <div className="absolute bottom-3 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-slate-900/95 border border-slate-700 px-2.5 py-1.5 rounded-full shadow-xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedItem.kind === 'player') {
+                      setBoardState((prev) => togglePlayerAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'ball') {
+                      setBoardState((prev) => toggleBallAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'equipment') {
+                      setBoardState((prev) => toggleEquipmentAnchorInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'text') {
+                      setBoardState((prev) => toggleTextAnchorInState(prev, selectedItem.id));
+                    }
+                  }}
+                  title="Anclar / Desanclar posición cinemática en fotogramas"
+                  className={`px-2 py-1 rounded-full font-semibold flex items-center gap-1 ${
+                    selectedEntityAnchored
+                      ? 'bg-amber-600/30 border border-amber-500/60 text-amber-300'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  }`}
+                >
+                  {selectedEntityAnchored ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5" /> Desanclar
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5" /> Anclar
+                    </>
+                  )}
+                </button>
+
+                {selectedEquipment && (
+                  <>
+                    <div className="flex items-center gap-1 bg-slate-800 rounded-full px-1.5 py-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBoardState((prev) =>
+                            scaleEquipmentInState(
+                              prev,
+                              selectedEquipment.id,
+                              clampEquipmentScale(selectedEquipment.scale) - 0.15
+                            )
+                          )
+                        }
+                        aria-label="Reducir escala volumétrica del material"
+                        title="Reducir escala volumétrica"
+                        className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-full hover:bg-slate-700 text-slate-200 touch-manipulation"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="text-[11px] font-mono text-emerald-300 min-w-[30px] text-center">
+                        {clampEquipmentScale(selectedEquipment.scale).toFixed(1)}x
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBoardState((prev) =>
+                            scaleEquipmentInState(
+                              prev,
+                              selectedEquipment.id,
+                              clampEquipmentScale(selectedEquipment.scale) + 0.15
+                            )
+                          )
+                        }
+                        aria-label="Aumentar escala volumétrica del material"
+                        title="Aumentar escala volumétrica"
+                        className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded-full hover:bg-slate-700 text-slate-200 touch-manipulation"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBoardState((prev) =>
+                          rotateEquipmentInState(prev, selectedEquipment.id, 45)
+                        )
+                      }
+                      className="px-2 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold flex items-center gap-1"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" /> Rotar
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedItem.kind === 'player') {
+                      updateActiveFrame((f) => ({
+                        ...f,
+                        jugadores: f.jugadores.filter((p) => p.id !== selectedItem.id),
+                      }));
+                    } else if (selectedItem.kind === 'ball') {
+                      updateActiveFrame((f) => ({
+                        ...f,
+                        pelotas: f.pelotas.filter((b) => b.id !== selectedItem.id),
+                      }));
+                    } else if (selectedItem.kind === 'equipment') {
+                      setBoardState((prev) => ({
+                        ...prev,
+                        equipment: prev.equipment.filter(
+                          (eq) => eq.id !== selectedItem.id
+                        ),
+                      }));
+                    } else if (selectedItem.kind === 'text') {
+                      setBoardState((prev) => deleteTextAnnotationInState(prev, selectedItem.id));
+                    }
+                    setSelectedItem(null);
+                  }}
+                  className="px-2 py-1 rounded-full bg-red-950/80 hover:bg-red-900 text-red-300 font-semibold flex items-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Quitar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedItem(null)}
+                  aria-label="Cerrar menú contextual del elemento seleccionado"
+                  className="min-w-[28px] min-h-[28px] flex items-center justify-center text-slate-300 hover:text-white touch-manipulation"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Equipment Placement Mode Banner */}
+            {placementEquipment && viewMode === '2d' && !isPlaying && !isExportingVideo && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-amber-400/70 text-amber-200 px-3 py-1.5 rounded-full shadow-xl text-xs font-semibold flex items-center gap-2">
+                <span>
+                  Toca la cancha para ubicar:{' '}
+                  <strong className="text-white">
+                    {EQUIPMENT_CATALOG.find((e) => e.type === placementEquipment)?.label ||
+                      placementEquipment}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlacementEquipment(null)}
+                  className="px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
+
+            {/* Toast Notification */}
+            {toast && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-emerald-500/60 text-emerald-200 px-3.5 py-2 rounded-full shadow-xl text-xs font-semibold flex items-center gap-2 pointer-events-none">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{toast}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Bar: Suplentes / Equipo B / Rival */}
+          <PlayerDock
+            variant="bottom"
+            squad={squad}
+            playersOnPitch={currentFrame.jugadores}
+            teamAppearance={boardState.teamAppearance}
+            onStartDragPlayer={handleStartDragPlayer}
+            onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
+            onOpenSquadModal={handleOpenSquadModal}
+          />
+
+          {/* Bottom Timeline Bar (Animation Mode) vs Static Free-Canvas Consolidation Bar (Directive 6) */}
+          {boardWorkMode === 'animation' ? (
+            <TimelineBar
+              frames={boardState.frames}
+              activeFrameIndex={displayFrameIndex}
+              isPlaying={isPlaying}
+              speed={speed}
+              smartPassingEnabled={smartPassingEnabled}
+              onToggleSmartPassing={() => setSmartPassingEnabled((v) => !v)}
+              onTogglePlay={handleTogglePlay}
+              onPrevFrame={handlePrevFrame}
+              onNextFrame={handleNextFrame}
+              onSelectFrame={handleSelectFrame}
+              onRecordFrame={handleRecordFrame}
+              onDeleteFrame={handleDeleteFrame}
+              onChangeSpeed={setSpeed}
+            />
+          ) : (
+            <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-2 py-1.5 md:px-3 md:py-2 flex items-center justify-between gap-2 z-20 text-[11px] md:text-xs">
+              <div className="flex items-center gap-1.5 md:gap-2 text-slate-300 min-w-0">
+                <PenTool className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 shrink-0" />
+                <span className="truncate">
+                  <strong className="text-white">Pizarra Estática:</strong>{' '}
+                  <span className="hidden sm:inline">diseña libremente sin generar fotogramas intermedios.</span>
+                  <span className="sm:hidden">edición libre</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSetBoardWorkMode('animation')}
+                className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
+              >
+                <Clapperboard className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Fijar Marco Inicial y Animar</span>
+                <span className="sm:hidden">Animar</span>
+              </button>
+            </div>
+          )}
+        </main>
+
+        {/* Right Collapsible Multimodal AI Assistant Panel */}
+        {isAiOpen && (
+          <Suspense fallback={null}>
+            <AiAssistantPanel
+              isOpen={isAiOpen}
+              onClose={handleCloseAiPanel}
+              pitchMode={boardState.pitchMode}
+              isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+              teamAppearance={boardState.teamAppearance}
+              playerPhotos={playerPhotos}
+              trainerContextMemory={activeProfile.preferences.aiContextualMemory}
+              onCaptureBoard={handleCaptureBoardForAi}
+              onLoadScenario={handleLoadScenario}
+              onApplyVoiceTactics={handleApplyVoiceTactics}
+              onSaveToLibrary={handleSaveAiToLibrary}
+              onResultGenerated={setLastAiResult}
+            />
+          </Suspense>
+        )}
+      </div>
+
+      {/* Floating External Drag Ghost (Touch & Mouse) */}
+      {externalDrag && (
+        <div
+          className="fixed z-50 pointer-events-none -translate-x-1/2 -translate-y-1/2"
+          style={{ left: externalDrag.x, top: externalDrag.y }}
+        >
+          {externalDrag.kind === 'player' ? (
+            externalDrag.player.rolEntidad === 'staff' ? (
+              <div
+                className="w-10 h-10 rounded-lg border-2 shadow-2xl flex items-center justify-center font-black text-xs bg-slate-900 text-amber-300"
+                style={{
+                  borderColor:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorA
+                      : boardState.teamAppearance.colorB,
+                }}
+              >
+                {externalDrag.player.sigla || externalDrag.player.posicion}
+              </div>
+            ) : externalDrag.player.fotoDataUrl ? (
+              <div className="relative w-10 h-10">
+                <img
+                  src={externalDrag.player.fotoDataUrl}
+                  alt={`Foto de ${externalDrag.player.nombre}, dorsal ${externalDrag.player.dorsal}`}
+                  width={40}
+                  height={40}
+                  className="w-10 h-10 rounded-full object-cover border-2 shadow-2xl"
+                  style={{
+                    borderColor:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorA
+                        : boardState.teamAppearance.colorB,
+                  }}
+                />
+                <span
+                  className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center text-[9px] font-black border border-white"
+                  style={{
+                    backgroundColor:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorA
+                        : boardState.teamAppearance.colorB,
+                    color:
+                      externalDrag.player.equipo === 'A'
+                        ? boardState.teamAppearance.colorTextoA
+                        : boardState.teamAppearance.colorTextoB,
+                  }}
+                >
+                  {externalDrag.player.dorsal}
+                </span>
+              </div>
+            ) : (
+              <div
+                className="w-10 h-10 rounded-full border-2 border-white shadow-2xl flex items-center justify-center font-extrabold text-sm"
+                style={{
+                  backgroundColor:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorA
+                      : boardState.teamAppearance.colorB,
+                  color:
+                    externalDrag.player.equipo === 'A'
+                      ? boardState.teamAppearance.colorTextoA
+                      : boardState.teamAppearance.colorTextoB,
+                }}
+              >
+                {externalDrag.player.dorsal}
+              </div>
+            )
+          ) : (
+            <div className="px-3 py-1.5 rounded-full bg-emerald-600 text-white border border-white/80 text-xs font-bold shadow-2xl uppercase">
+              + {externalDrag.eqType}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODALS (Lazy-loaded on open to minimize initial main-thread JS) */}
+      <Suspense fallback={null}>
+        {squadModalOpen && (
+          <SquadModal
+            isOpen={squadModalOpen}
+            onClose={() => setSquadModalOpen(false)}
+            squad={squad}
+            onUpdateSquad={handleUpdateSquad}
+            teamAppearance={boardState.teamAppearance}
+            onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
+              setBoardState((prev) => ({ ...prev, teamAppearance }))
+            }
+          />
+        )}
+
+        {formationsModalOpen && (
+          <FormationsModal
+            isOpen={formationsModalOpen}
+            onClose={() => setFormationsModalOpen(false)}
+            pitchMode={boardState.pitchMode}
+            customSystems={customSystems}
+            playersOnPitch={currentFrame.jugadores}
+            onApplySystem={handleApplySystem}
+            onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
+            onDeleteCustomSystem={(id) =>
+              setCustomSystems((prev) => prev.filter((s) => s.id !== id))
+            }
+          />
+        )}
+
+        {libraryModalOpen && (
+          <LibraryModal
+            isOpen={libraryModalOpen}
+            onClose={() => setLibraryModalOpen(false)}
+            exercises={library}
+            teamAppearance={boardState.teamAppearance}
+            playerPhotos={playerPhotos}
+            onSaveCurrentBoard={handleSaveManualToLibrary}
+            onLoadExercise={handleLoadExerciseFromLibrary}
+            onDeleteExercise={(id) =>
+              setLibrary((prev) => prev.filter((e) => e.id !== id))
+            }
+          />
+        )}
+
+        {pdfModalOpen && (
+          <PdfExportModal
+            isOpen={pdfModalOpen}
+            onClose={() => setPdfModalOpen(false)}
+            boardState={boardState}
+            lastAiResult={lastAiResult}
+            playerPhotos={playerPhotos}
+            onExportSuccess={showToast}
+          />
+        )}
+
+        {settingsModalOpen && (
+          <SettingsModal
+            isOpen={settingsModalOpen}
+            onClose={() => setSettingsModalOpen(false)}
+            onResetBoardToDefault={() => {
+              stopPlayback();
+              setSelectedItem(null);
+              setBoardState(sanitizeBoardState(INITIAL_BOARD_STATE));
+              showToast('Pizarra reiniciada al parado inicial');
+            }}
+            onTotalDeterministicReset={() => setNewProjectModalOpen(true)}
+            profiles={profiles}
+            activeProfile={activeProfile}
+            onSwitchProfile={handleSwitchProfile}
+            onCreateProfile={handleCreateProfile}
+            onUpdateProfileContext={handleUpdateProfileContext}
+          />
+        )}
+
+        {newProjectModalOpen && (
+          <ConfirmNewProjectModal
+            isOpen={newProjectModalOpen}
+            onCancel={() => setNewProjectModalOpen(false)}
+            onConfirm={() => {
+              setNewProjectModalOpen(false);
+              handleTotalDeterministicReset();
+            }}
+          />
+        )}
+
+        {upgradeModalFeature && (
+          <UpgradeProModal
+            isOpen={Boolean(upgradeModalFeature)}
+            feature={upgradeModalFeature}
+            account={account}
+            onClose={closeUpgradeModal}
+          />
+        )}
+      </Suspense>
+    </div>
+  );
+}
+
+export default TacticalWorkspace;

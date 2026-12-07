@@ -20,7 +20,6 @@ import {
   compressPlayerPhotoFile,
   computeBmi,
 } from '../../utils/imageCompression';
-import { exportPlayerProfilePdf } from '../../utils/exportPdf';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeMultilineText, sanitizeText } from '../../utils/sanitize';
 
@@ -233,6 +232,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
       return;
     }
     try {
+      const { exportPlayerProfilePdf } = await import('../../utils/exportPdf');
       await exportPlayerProfilePdf(buildDraftPlayer(), teamAppearance);
       await consumeFeature('playerSheetDownload');
     } catch (err) {

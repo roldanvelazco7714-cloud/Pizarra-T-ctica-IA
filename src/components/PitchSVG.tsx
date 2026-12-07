@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffect } from 'react';
+import React, { useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import {
   EquipmentType,
   PitchArrow,
@@ -377,14 +377,12 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   } | null>(null);
   const moveRafRef = useRef<number>(0);
 
-  // Lock wrapper dimensions strictly to 1000:650 aspect ratio so preview and Canvas export align 1:1
-  useLayoutEffect(() => {
+  // Lock wrapper dimensions strictly to 1000:650 aspect ratio via ResizeObserver contentRect (zero forced reflow)
+  useEffect(() => {
     const el = outerRef.current;
     if (!el) return;
 
-    const updateSize = () => {
-      const w = el.clientWidth;
-      const h = el.clientHeight;
+    const applySize = (w: number, h: number) => {
       if (w <= 0 || h <= 0) return;
       const scale = Math.min(w / VIEW_W, h / VIEW_H);
       const nextW = Math.max(1, Math.floor(VIEW_W * scale));
@@ -396,8 +394,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       );
     };
 
-    updateSize();
-    const ro = new ResizeObserver(updateSize);
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      applySize(entry.contentRect.width, entry.contentRect.height);
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
