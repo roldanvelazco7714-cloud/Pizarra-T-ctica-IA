@@ -136,6 +136,7 @@ export interface PitchTextAnnotation {
 export interface AnimationFrame {
   id: string;
   paso: number;
+  durationMs?: number; // dynamic keyframe transition/step duration in ms
   jugadores: PitchPlayer[];
   pelotas: PitchBall[];
   flechas: PitchArrow[];
@@ -185,19 +186,35 @@ export interface GeminiMethodology {
   duracionSugerida: string;
 }
 
+export interface GeminiZone {
+  forma: 'rect' | 'ellipse' | 'polygon';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  points?: Array<{ x: number; y: number }>;
+  color?: string;
+  fillOpacity?: number;
+}
+
 export interface GeminiScenario {
   nombre: string;
   descripcion: string;
   tipoCancha: PitchMode;
+  allowedEquipmentTypes?: EquipmentType[];
+  zonasEnCancha?: GeminiZone[];
   materialesEnCancha: Array<{
     tipo: EquipmentType;
     x: number;
     y: number;
     color?: string;
     scale?: number;
+    rotation?: number;
   }>;
   fotogramas: Array<{
     paso: number;
+    timestampSec?: number;
+    duracionMs?: number;
     jugadores: Array<{
       id: string;
       dorsal: number;
@@ -215,6 +232,7 @@ export interface GeminiScenario {
       y2: number;
       color?: string;
     }>;
+    zonas?: GeminiZone[];
     textos?: Array<{
       text: string;
       x: number;

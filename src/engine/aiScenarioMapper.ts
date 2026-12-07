@@ -1,0 +1,837 @@
+import {
+  AnimationFrame,
+  BoardState,
+  EquipmentType,
+  GeminiScenario,
+  GeminiZone,
+  PitchArrow,
+  PitchBall,
+  PitchEquipment,
+  PitchMode,
+  PitchPlayer,
+  PitchTextAnnotation,
+  PitchZone,
+  TeamAppearance,
+  TeamId,
+} from '../types/tactical';
+import { clampNormSize } from '../utils/coordinates';
+import {
+  clampEquipmentScale,
+  clampFillOpacity,
+  clampTextFontSize,
+  sanitizeBoardState,
+  sanitizeZones,
+} from './polygonValidation';
+import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
+
+export interface SurfaceRect {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface FixedGoalAnchor {
+  side: 'left' | 'right';
+  lineX: number;
+  yMin: number;
+  yMax: number;
+  dedupRadiusX: number;
+  dedupMarginY: number;
+}
+
+export interface PitchSurfaceMatrix {
+  pitchMode: PitchMode;
+  isPitchFlipped: boolean;
+  playable: SurfaceRect;
+  innerSafe: SurfaceRect;
+  fixedGoals: FixedGoalAnchor[];
+}
+
+export const MATERIAL_LABEL_TO_TYPE: Readonly<Record<string, EquipmentType>> = {
+  Conos: 'cono',
+  Platos: 'plato',
+  Pelotas: 'pelota',
+  'Arcos móviles': 'arco',
+  Vallas: 'valla',
+  Escaleras: 'escalera',
+  'Picas / Estacas': 'estaca',
+};
+
+export const QUICK_MATERIAL_LABELS: readonly string[] = Object.keys(
+  MATERIAL_LABEL_TO_TYPE
+);
+
+const DEFAULT_TEAM_APPEARANCE: TeamAppearance = {
+  nombreA: 'Equipo A',
+  colorA: '#ef4444',
+  colorTextoA: '#ffffff',
+  nombreB: 'Equipo B',
+  colorB: '#3b82f6',
+  colorTextoB: '#ffffff',
+};
+
+const DEFAULT_EQUIPMENT_COLORS: Readonly<
+  Record<Exclude<EquipmentType, 'pelota'>, string>
+> = {
+  cono: '#f97316',
+  plato: '#facc15',
+  valla: '#38bdf8',
+  escalera: '#facc15',
+  arco: '#ffffff',
+  estaca: '#facc15',
+};
+
+export function mapMaterialLabelsToEquipmentTypes(
+  labels: ReadonlyArray<string>
+): EquipmentType[] {
+  const result: EquipmentType[] = [];
+  const seen = new Set<EquipmentType>();
+
+  for (const raw of labels) {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) continue;
+
+    let mapped = MATERIAL_LABEL_TO_TYPE[trimmed];
+    if (!mapped) {
+      const lower = trimmed.toLowerCase();
+      if (/cono/.test(lower)) mapped = 'cono';
+      else if (/plato|seta|chino|tortuguita/.test(lower)) mapped = 'plato';
+      else if (/pelota|bal[oó]n/.test(lower)) mapped = 'pelota';
+      else if (/arco|porter[ií]a/.test(lower)) mapped = 'arco';
+      else if (/valla/.test(lower)) mapped = 'valla';
+      else if (/escalera/.test(lower)) mapped = 'escalera';
+      else if (/pica|estaca|mu[ñn]eco/.test(lower)) mapped = 'estaca';
+    }
+
+    if (mapped && !seen.has(mapped)) {
+      seen.add(mapped);
+      result.push(mapped);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Exact normalized (0..100) surface matrices derived verbatim from PitchSVG.tsx
+ * (VIEW_W = 1000, VIEW_H = 650), including fixed regulation goals.
+ */
+export function getPitchSurfaceMatrix(
+  pitchMode: PitchMode,
+  isPitchFlipped = false
+): PitchSurfaceMatrix {
+  if (pitchMode === 'f9') {
+    return {
+      pitchMode,
+      isPitchFlipped: false,
+      playable: { minX: 5.5, maxX: 94.5, minY: 8.46, maxY: 91.54 },
+      innerSafe: { minX: 7.0, maxX: 93.0, minY: 10.5, maxY: 89.5 },
+      fixedGoals: [
+        {
+          side: 'left',
+          lineX: 5.5,
+          yMin: 44.62,
+          yMax: 55.38,
+          dedupRadiusX: 11,
+          dedupMarginY: 16,
+        },
+        {
+          side: 'right',
+          lineX: 94.5,
+          yMin: 44.62,
+          yMax: 55.38,
+          dedupRadiusX: 11,
+          dedupMarginY: 16,
+        },
+      ],
+    };
+  }
+
+  if (pitchMode === 'media') {
+    const flipped = Boolean(isPitchFlipped);
+    return {
+      pitchMode,
+      isPitchFlipped: flipped,
+      playable: flipped
+        ? { minX: 4.5, maxX: 96.0, minY: 4.62, maxY: 95.38 }
+        : { minX: 4.0, maxX: 95.5, minY: 4.62, maxY: 95.38 },
+      innerSafe: flipped
+        ? { minX: 6.2, maxX: 94.5, minY: 7.0, maxY: 93.0 }
+        : { minX: 5.5, maxX: 93.8, minY: 7.0, maxY: 93.0 },
+      fixedGoals: [
+        {
+          side: flipped ? 'left' : 'right',
+          lineX: flipped ? 4.5 : 95.5,
+          yMin: 42.31,
+          yMax: 57.69,
+          dedupRadiusX: 13,
+          dedupMarginY: 20,
+        },
+      ],
+    };
+  }
+
+  if (pitchMode === 'area') {
+    const flipped = Boolean(isPitchFlipped);
+    return {
+      pitchMode,
+      isPitchFlipped: flipped,
+      playable: flipped
+        ? { minX: 6.5, maxX: 96.5, minY: 3.85, maxY: 96.15 }
+        : { minX: 3.5, maxX: 93.5, minY: 3.85, maxY: 96.15 },
+      innerSafe: flipped
+        ? { minX: 8.0, maxX: 95.0, minY: 6.5, maxY: 93.5 }
+        : { minX: 5.0, maxX: 92.0, minY: 6.5, maxY: 93.5 },
+      fixedGoals: [
+        {
+          side: flipped ? 'left' : 'right',
+          lineX: flipped ? 6.5 : 93.5,
+          yMin: 38.46,
+          yMax: 61.54,
+          dedupRadiusX: 13,
+          dedupMarginY: 20,
+        },
+      ],
+    };
+  }
+
+  if (pitchMode === 'liso') {
+    return {
+      pitchMode,
+      isPitchFlipped: false,
+      playable: { minX: 3.5, maxX: 96.5, minY: 4.62, maxY: 95.38 },
+      innerSafe: { minX: 5.5, maxX: 94.5, minY: 7.5, maxY: 92.5 },
+      fixedGoals: [],
+    };
+  }
+
+  return {
+    pitchMode: 'f11',
+    isPitchFlipped: false,
+    playable: { minX: 3.5, maxX: 96.5, minY: 4.62, maxY: 95.38 },
+    innerSafe: { minX: 5.0, maxX: 95.0, minY: 7.0, maxY: 93.0 },
+    fixedGoals: [
+      {
+        side: 'left',
+        lineX: 3.5,
+        yMin: 44.15,
+        yMax: 55.85,
+        dedupRadiusX: 11,
+        dedupMarginY: 16,
+      },
+      {
+        side: 'right',
+        lineX: 96.5,
+        yMin: 44.15,
+        yMax: 55.85,
+        dedupRadiusX: 11,
+        dedupMarginY: 16,
+      },
+    ],
+  };
+}
+
+export function isDuplicateOfFixedGoal(
+  x: number,
+  y: number,
+  matrix: PitchSurfaceMatrix
+): boolean {
+  return matrix.fixedGoals.some(
+    (goal) =>
+      Math.abs(x - goal.lineX) <= goal.dedupRadiusX &&
+      y >= goal.yMin - goal.dedupMarginY &&
+      y <= goal.yMax + goal.dedupMarginY
+  );
+}
+
+export function isOverlappingExistingGoal(
+  x: number,
+  y: number,
+  existingGoals: ReadonlyArray<{ x: number; y: number }>
+): boolean {
+  return existingGoals.some((g) => Math.hypot(x - g.x, y - g.y) <= 8);
+}
+
+interface CoordScaleDetection {
+  scaleX: number;
+  scaleY: number;
+}
+
+function detectScenarioCoordScale(scenario: GeminiScenario): CoordScaleDetection {
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let minNonNeg = Infinity;
+  let finiteCount = 0;
+
+  const inspectX = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (v > maxX) maxX = v;
+      if (v >= 0 && v < minNonNeg) minNonNeg = v;
+      finiteCount += 1;
+    }
+  };
+  const inspectY = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (v > maxY) maxY = v;
+      if (v >= 0 && v < minNonNeg) minNonNeg = v;
+      finiteCount += 1;
+    }
+  };
+  const inspectZone = (z: GeminiZone | undefined) => {
+    if (!z) return;
+    inspectX(z.x);
+    inspectY(z.y);
+    if (typeof z.x === 'number' && typeof z.width === 'number') {
+      inspectX(z.x + z.width);
+    }
+    if (typeof z.y === 'number' && typeof z.height === 'number') {
+      inspectY(z.y + z.height);
+    }
+    if (Array.isArray(z.points)) {
+      for (const pt of z.points) {
+        inspectX(pt?.x);
+        inspectY(pt?.y);
+      }
+    }
+  };
+
+  for (const m of scenario.materialesEnCancha || []) {
+    inspectX(m?.x);
+    inspectY(m?.y);
+  }
+  for (const z of scenario.zonasEnCancha || []) {
+    inspectZone(z);
+  }
+  for (const fg of scenario.fotogramas || []) {
+    for (const j of fg?.jugadores || []) {
+      inspectX(j?.x);
+      inspectY(j?.y);
+    }
+    for (const b of fg?.pelotas || []) {
+      inspectX(b?.x);
+      inspectY(b?.y);
+    }
+    for (const a of fg?.flechas || []) {
+      inspectX(a?.x1);
+      inspectY(a?.y1);
+      inspectX(a?.x2);
+      inspectY(a?.y2);
+    }
+    for (const t of fg?.textos || []) {
+      inspectX(t?.x);
+      inspectY(t?.y);
+    }
+    for (const z of fg?.zonas || []) {
+      inspectZone(z);
+    }
+  }
+
+  if (finiteCount === 0) {
+    return { scaleX: 1, scaleY: 1 };
+  }
+
+  const maxAny = Math.max(maxX, maxY);
+  if (finiteCount >= 2 && maxAny > 0 && maxAny <= 1.05 && minNonNeg >= 0) {
+    return { scaleX: 100, scaleY: 100 };
+  }
+
+  if (maxX > 105 || maxY > 105) {
+    return {
+      scaleX: 100 / Math.max(1000, maxX),
+      scaleY: 100 / Math.max(650, maxY),
+    };
+  }
+
+  return { scaleX: 1, scaleY: 1 };
+}
+
+function round2(n: number): number {
+  return Number(n.toFixed(2));
+}
+
+function clampRectValue(val: number, min: number, max: number): number {
+  return round2(Math.max(min, Math.min(max, val)));
+}
+
+function projectCoordPair(
+  rawX: number,
+  rawY: number,
+  scale: CoordScaleDetection,
+  matrix: PitchSurfaceMatrix,
+  clampRect: SurfaceRect
+): { x: number; y: number } {
+  const safeRawX = typeof rawX === 'number' && Number.isFinite(rawX) ? rawX : 50;
+  const safeRawY = typeof rawY === 'number' && Number.isFinite(rawY) ? rawY : 50;
+
+  const normX = Math.max(0, Math.min(100, safeRawX * scale.scaleX));
+  const normY = Math.max(0, Math.min(100, safeRawY * scale.scaleY));
+
+  const spanX = matrix.playable.maxX - matrix.playable.minX;
+  const spanY = matrix.playable.maxY - matrix.playable.minY;
+
+  const projectedX = matrix.playable.minX + (normX / 100) * spanX;
+  const projectedY = matrix.playable.minY + (normY / 100) * spanY;
+
+  return {
+    x: clampRectValue(projectedX, clampRect.minX, clampRect.maxX),
+    y: clampRectValue(projectedY, clampRect.minY, clampRect.maxY),
+  };
+}
+
+function projectZone(
+  rawZone: GeminiZone,
+  id: string,
+  scale: CoordScaleDetection,
+  matrix: PitchSurfaceMatrix
+): PitchZone | null {
+  if (!rawZone || typeof rawZone !== 'object') return null;
+
+  const forma =
+    rawZone.forma === 'ellipse' || rawZone.forma === 'polygon'
+      ? rawZone.forma
+      : 'rect';
+  const strokeColor = sanitizeSafeColor(rawZone.color, '#facc15');
+  const fillColor = strokeColor;
+  const fillOpacity = clampFillOpacity(rawZone.fillOpacity, 0.24);
+
+  if (forma === 'polygon' && Array.isArray(rawZone.points) && rawZone.points.length >= 3) {
+    const projectedPoints = rawZone.points
+      .filter(
+        (pt) =>
+          pt &&
+          typeof pt.x === 'number' &&
+          typeof pt.y === 'number' &&
+          Number.isFinite(pt.x) &&
+          Number.isFinite(pt.y)
+      )
+      .map((pt) =>
+        projectCoordPair(pt.x, pt.y, scale, matrix, matrix.playable)
+      );
+
+    const validated = sanitizeZones([
+      {
+        id,
+        forma: 'polygon',
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        points: projectedPoints,
+        color: strokeColor,
+        fillColor,
+        strokeColor,
+        fillOpacity,
+      },
+    ]);
+    return validated[0] ?? null;
+  }
+
+  const rawX = typeof rawZone.x === 'number' && Number.isFinite(rawZone.x) ? rawZone.x : 0;
+  const rawY = typeof rawZone.y === 'number' && Number.isFinite(rawZone.y) ? rawZone.y : 0;
+  const rawW = typeof rawZone.width === 'number' && Number.isFinite(rawZone.width) ? rawZone.width : 0;
+  const rawH = typeof rawZone.height === 'number' && Number.isFinite(rawZone.height) ? rawZone.height : 0;
+
+  if (rawW <= 0 || rawH <= 0) return null;
+
+  const p1 = projectCoordPair(rawX, rawY, scale, matrix, matrix.playable);
+  const p2 = projectCoordPair(rawX + rawW, rawY + rawH, scale, matrix, matrix.playable);
+
+  const width = clampNormSize(p2.x - p1.x);
+  const height = clampNormSize(p2.y - p1.y);
+
+  const validated = sanitizeZones([
+    {
+      id,
+      forma: forma === 'ellipse' ? 'ellipse' : 'rect',
+      x: p1.x,
+      y: p1.y,
+      width,
+      height,
+      color: strokeColor,
+      fillColor,
+      strokeColor,
+      fillOpacity,
+    },
+  ]);
+
+  return validated[0] ?? null;
+}
+
+function deduplicateZones(zones: ReadonlyArray<PitchZone>): PitchZone[] {
+  const out: PitchZone[] = [];
+  for (const z of zones) {
+    const dup = out.some(
+      (existing) =>
+        existing.forma === z.forma &&
+        Math.abs(existing.x - z.x) < 1.5 &&
+        Math.abs(existing.y - z.y) < 1.5 &&
+        Math.abs(existing.width - z.width) < 1.5 &&
+        Math.abs(existing.height - z.height) < 1.5
+    );
+    if (!dup) out.push(z);
+  }
+  return out;
+}
+
+function deduplicateArrows(arrows: ReadonlyArray<PitchArrow>): PitchArrow[] {
+  const out: PitchArrow[] = [];
+  for (const arr of arrows) {
+    if (Math.hypot(arr.x2 - arr.x1, arr.y2 - arr.y1) < 1.2) {
+      continue;
+    }
+    const dup = out.some(
+      (existing) =>
+        existing.tipo === arr.tipo &&
+        Math.hypot(existing.x1 - arr.x1, existing.y1 - arr.y1) < 2.0 &&
+        Math.hypot(existing.x2 - arr.x2, existing.y2 - arr.y2) < 2.0
+    );
+    if (!dup) out.push(arr);
+  }
+  return out;
+}
+
+function computeDisplacementPacingMs(
+  current: AnimationFrame,
+  next: AnimationFrame | undefined,
+  prev: AnimationFrame | undefined
+): number {
+  const neighbor = next ?? prev;
+  if (!neighbor) return 1100;
+
+  let maxDist = 0;
+
+  const neighborPlayers = new Map(neighbor.jugadores.map((p) => [p.id, p]));
+  for (const p of current.jugadores) {
+    const other = neighborPlayers.get(p.id);
+    if (other) {
+      const d = Math.hypot(other.x - p.x, other.y - p.y);
+      if (d > maxDist) maxDist = d;
+    }
+  }
+
+  const neighborBalls = new Map(neighbor.pelotas.map((b) => [b.id, b]));
+  for (const b of current.pelotas) {
+    const other = neighborBalls.get(b.id);
+    if (other) {
+      const d = Math.hypot(other.x - b.x, other.y - b.y);
+      if (d > maxDist) maxDist = d;
+    }
+  }
+
+  return Math.max(700, Math.min(2400, Math.round(650 + maxDist * 22)));
+}
+
+export interface CompileAiScenarioOptions {
+  activePitchMode?: PitchMode;
+  isPitchFlipped?: boolean;
+  existingEquipment?: ReadonlyArray<PitchEquipment>;
+  teamAppearance?: TeamAppearance;
+  allowedEquipmentTypes?: ReadonlyArray<EquipmentType>;
+}
+
+/**
+ * Compiles an AI-generated scenario into a spatially exact, surface-projected,
+ * inventory-compliant BoardState with zero fixed-goal duplication and dynamic
+ * per-frame timing.
+ */
+export function compileAiScenarioToBoardState(
+  scenario: GeminiScenario,
+  options: CompileAiScenarioOptions = {}
+): BoardState {
+  const pitchMode: PitchMode =
+    scenario.tipoCancha || options.activePitchMode || 'f11';
+  const isPitchFlipped = Boolean(options.isPitchFlipped);
+  const matrix = getPitchSurfaceMatrix(pitchMode, isPitchFlipped);
+  const scale = detectScenarioCoordScale(scenario);
+
+  const rawAllowed =
+    options.allowedEquipmentTypes !== undefined
+      ? options.allowedEquipmentTypes
+      : scenario.allowedEquipmentTypes;
+  const allowedSet =
+    rawAllowed !== undefined ? new Set<EquipmentType>(rawAllowed) : null;
+
+  const existingAnchoredGoals = (options.existingEquipment || [])
+    .filter((eq) => eq.tipo === 'arco' && eq.anchored)
+    .map((eq) => ({ x: eq.x, y: eq.y }));
+
+  // 1. Project & filter equipment strictly by inventory + zero fixed-goal duplication
+  const equipment: PitchEquipment[] = [];
+  const rawEquipment = Array.isArray(scenario.materialesEnCancha)
+    ? scenario.materialesEnCancha
+    : [];
+
+  rawEquipment.forEach((m, idx) => {
+    if (!m || m.tipo === 'pelota') return;
+    if (allowedSet !== null && !allowedSet.has(m.tipo)) return;
+
+    const projected = projectCoordPair(m.x, m.y, scale, matrix, matrix.innerSafe);
+
+    if (m.tipo === 'arco') {
+      if (
+        isDuplicateOfFixedGoal(projected.x, projected.y, matrix) ||
+        isOverlappingExistingGoal(projected.x, projected.y, existingAnchoredGoals)
+      ) {
+        return;
+      }
+    }
+
+    const nearDup = equipment.some(
+      (eq) =>
+        eq.tipo === m.tipo &&
+        Math.hypot(eq.x - projected.x, eq.y - projected.y) < 1.8
+    );
+    if (nearDup) return;
+
+    const eqType = m.tipo as Exclude<EquipmentType, 'pelota'>;
+    equipment.push({
+      id: `ai-eq-${idx}`,
+      tipo: eqType,
+      x: projected.x,
+      y: projected.y,
+      color: sanitizeSafeColor(m.color, DEFAULT_EQUIPMENT_COLORS[eqType] || '#f97316'),
+      rotation:
+        typeof m.rotation === 'number' && Number.isFinite(m.rotation)
+          ? ((m.rotation % 360) + 360) % 360
+          : 0,
+      scale: clampEquipmentScale(m.scale),
+    });
+  });
+
+  // 2. Project scenario-level delimited zones
+  const scenarioZones: PitchZone[] = [];
+  (scenario.zonasEnCancha || []).forEach((z, zIdx) => {
+    const projected = projectZone(z, `ai-sc-zone-${zIdx}`, scale, matrix);
+    if (projected) scenarioZones.push(projected);
+  });
+
+  // 3. Project frames with stable player & ball IDs and persistent zones
+  const rawFrames = Array.isArray(scenario.fotogramas) ? scenario.fotogramas : [];
+  const canonicalPlayerIds = new Map<string, string>();
+  const rawIdToCanonical = new Map<string, string>();
+
+  const compiledFrames: AnimationFrame[] = [];
+  let prevBalls: PitchBall[] = [];
+
+  rawFrames.forEach((fg, fIdx) => {
+    const usedPlayerIds = new Set<string>();
+    const jugadores: PitchPlayer[] = (fg?.jugadores || []).map((j, jIdx) => {
+      const equipo: TeamId = j?.equipo === 'B' ? 'B' : 'A';
+      const dorsal =
+        typeof j?.dorsal === 'number' && Number.isFinite(j.dorsal)
+          ? Math.max(1, Math.min(99, Math.round(j.dorsal)))
+          : jIdx + 1;
+      const rawId = sanitizeText(j?.id, 40);
+      const teamDorsalKey = `${equipo}:${dorsal}`;
+
+      let canonicalId =
+        (rawId ? rawIdToCanonical.get(`${equipo}:${rawId}`) : undefined) ||
+        canonicalPlayerIds.get(teamDorsalKey) ||
+        rawId ||
+        `${equipo}${dorsal}`;
+
+      if (usedPlayerIds.has(canonicalId)) {
+        canonicalId = `${equipo}${dorsal}-${jIdx}`;
+      }
+      usedPlayerIds.add(canonicalId);
+
+      if (!canonicalPlayerIds.has(teamDorsalKey)) {
+        canonicalPlayerIds.set(teamDorsalKey, canonicalId);
+      }
+      if (rawId && !rawIdToCanonical.has(`${equipo}:${rawId}`)) {
+        rawIdToCanonical.set(`${equipo}:${rawId}`, canonicalId);
+      }
+
+      const pos = projectCoordPair(j?.x, j?.y, scale, matrix, matrix.innerSafe);
+      return {
+        id: canonicalId,
+        dorsal,
+        nombre: sanitizeText(j?.nombre, 24) || `J${dorsal}`,
+        equipo,
+        x: pos.x,
+        y: pos.y,
+      };
+    });
+
+    const ballsAllowed = allowedSet === null || allowedSet.has('pelota');
+    const projectedBallCoords = ballsAllowed
+      ? (Array.isArray(fg?.pelotas) ? fg.pelotas : []).map((b) =>
+          projectCoordPair(b?.x, b?.y, scale, matrix, matrix.innerSafe)
+        )
+      : [];
+
+    const pelotas: PitchBall[] = [];
+    const usedPrevBallIds = new Set<string>();
+    projectedBallCoords.forEach((coord, bIdx) => {
+      let matchedId = `ai-ball-${bIdx}`;
+      if (prevBalls.length > 0) {
+        let bestId: string | null = null;
+        let bestDist = Infinity;
+        for (const prevB of prevBalls) {
+          if (usedPrevBallIds.has(prevB.id)) continue;
+          const d = Math.hypot(prevB.x - coord.x, prevB.y - coord.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestId = prevB.id;
+          }
+        }
+        if (bestId) {
+          matchedId = bestId;
+          usedPrevBallIds.add(bestId);
+        }
+      }
+      pelotas.push({
+        id: matchedId,
+        x: coord.x,
+        y: coord.y,
+      });
+    });
+    prevBalls = pelotas;
+
+    const rawArrows: PitchArrow[] = (fg?.flechas || []).map((a, aIdx) => {
+      const p1 = projectCoordPair(a?.x1, a?.y1, scale, matrix, matrix.playable);
+      const p2 = projectCoordPair(a?.x2, a?.y2, scale, matrix, matrix.playable);
+      const tipo = a?.tipo === 'movimiento' ? 'movimiento' : 'pase';
+      return {
+        id: `ai-arr-${fIdx}-${aIdx}`,
+        tipo,
+        x1: p1.x,
+        y1: p1.y,
+        x2: p2.x,
+        y2: p2.y,
+        color: sanitizeSafeColor(
+          a?.color,
+          tipo === 'movimiento' ? '#facc15' : '#ffffff'
+        ),
+      };
+    });
+    const flechas = deduplicateArrows(rawArrows);
+
+    const frameSpecificZones: PitchZone[] = [];
+    (fg?.zonas || []).forEach((z, zIdx) => {
+      const projected = projectZone(
+        z,
+        `ai-zn-${fIdx}-${zIdx}`,
+        scale,
+        matrix
+      );
+      if (projected) frameSpecificZones.push(projected);
+    });
+
+    const baseFrameZones =
+      frameSpecificZones.length > 0
+        ? [
+            ...scenarioZones.map((z, idx) => ({
+              ...z,
+              id: `ai-scz-${fIdx}-${idx}`,
+              points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
+            })),
+            ...frameSpecificZones,
+          ]
+        : scenarioZones.length > 0
+          ? scenarioZones.map((z, idx) => ({
+              ...z,
+              id: `ai-scz-${fIdx}-${idx}`,
+              points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
+            }))
+          : fIdx > 0 && compiledFrames[0]?.zonas.length > 0
+            ? compiledFrames[0].zonas.map((z, idx) => ({
+                ...z,
+                id: `ai-carryz-${fIdx}-${idx}`,
+                points: z.points ? z.points.map((pt) => ({ ...pt })) : undefined,
+              }))
+            : [];
+
+    const zonas = deduplicateZones(baseFrameZones);
+
+    const textos: PitchTextAnnotation[] = (fg?.textos || [])
+      .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
+      .slice(0, 8)
+      .map((t, tIdx) => {
+        const pos = projectCoordPair(t.x, t.y, scale, matrix, matrix.innerSafe);
+        return {
+          id: `ai-txt-${fIdx}-${tIdx}`,
+          text: sanitizeText(t.text, 80),
+          x: pos.x,
+          y: pos.y,
+          color: sanitizeSafeColor(t.color, '#ffffff'),
+          fontSize: clampTextFontSize(t.fontSize, 14),
+        };
+      })
+      .filter((t) => t.text.length > 0);
+
+    compiledFrames.push({
+      id: `ai-frame-${fIdx}`,
+      paso:
+        typeof fg?.paso === 'number' && Number.isFinite(fg.paso)
+          ? Math.max(1, Math.round(fg.paso))
+          : fIdx + 1,
+      jugadores,
+      pelotas,
+      flechas,
+      zonas,
+      textos,
+    });
+  });
+
+  // 4. Compute dynamic per-frame durations (timestampSec -> duracionMs -> displacement pacing)
+  compiledFrames.forEach((frame, idx) => {
+    const rawCurrent = rawFrames[idx];
+    const rawNext = rawFrames[idx + 1];
+
+    let dynamicMs: number | undefined;
+    if (
+      typeof rawCurrent?.timestampSec === 'number' &&
+      Number.isFinite(rawCurrent.timestampSec) &&
+      typeof rawNext?.timestampSec === 'number' &&
+      Number.isFinite(rawNext.timestampSec) &&
+      rawNext.timestampSec > rawCurrent.timestampSec
+    ) {
+      dynamicMs = Math.max(
+        400,
+        Math.min(3200, Math.round((rawNext.timestampSec - rawCurrent.timestampSec) * 1000))
+      );
+    } else if (
+      typeof rawCurrent?.duracionMs === 'number' &&
+      Number.isFinite(rawCurrent.duracionMs) &&
+      rawCurrent.duracionMs > 0
+    ) {
+      dynamicMs = Math.max(400, Math.min(3200, Math.round(rawCurrent.duracionMs)));
+    } else {
+      dynamicMs = computeDisplacementPacingMs(
+        frame,
+        compiledFrames[idx + 1],
+        compiledFrames[idx - 1]
+      );
+    }
+
+    frame.durationMs = dynamicMs;
+  });
+
+  const safeFrames: AnimationFrame[] =
+    compiledFrames.length > 0
+      ? compiledFrames
+      : [
+          {
+            id: 'ai-frame-empty',
+            paso: 1,
+            durationMs: 1150,
+            jugadores: [],
+            pelotas: [],
+            flechas: [],
+            zonas: deduplicateZones(scenarioZones),
+            textos: [],
+          },
+        ];
+
+  return sanitizeBoardState({
+    pitchMode,
+    isPitchFlipped,
+    boardMode: safeFrames.length > 1 ? 'animation' : 'static',
+    equipment,
+    frames: safeFrames,
+    activeFrameIndex: 0,
+    teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,
+  });
+}

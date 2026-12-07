@@ -4,153 +4,223 @@ const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const FIREBASE_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
 
+const ALL_EQUIPMENT_TYPES = [
+  'cono',
+  'plato',
+  'pelota',
+  'arco',
+  'valla',
+  'escalera',
+  'estaca',
+];
+
+const NON_BALL_EQUIPMENT_TYPES = [
+  'cono',
+  'plato',
+  'arco',
+  'valla',
+  'escalera',
+  'estaca',
+];
+
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
 Tu tarea es diseñar o digitalizar ejercicios tácticos profesionales listos para cargarse en una pizarra táctica interactiva 2D.
 
-REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
-- El campo es HORIZONTAL. Todas las coordenadas (x, y) van estrictamente de 0 a 100.
-- x=0 es la línea de fondo izquierda (arco Equipo A) y x=100 es la línea de fondo derecha (arco Equipo B).
-- y=0 es la banda superior y y=100 es la banda inferior. Mantén jugadores y materiales dentro de x:[5..95], y:[8..92].
-- Si tipoCancha es "media" o "area" (o si se informa goalSide):
-  * Si goalSide === "right" (por defecto): el arco está en el borde DERECHO (x alto, ≈93.5..95) y la línea de mediocampo / círculo central está a la IZQUIERDA (x bajo, ≈5).
-  * Si goalSide === "left": el arco está en el borde IZQUIERDO (x bajo, ≈5..6.5) y la línea de mediocampo / círculo central está a la DERECHA (x alto, ≈95).
-  * El arquero (Jugador 1) y el inicio de salida de balón deben ubicarse SIEMPRE en el lado donde está el arco.
-- Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la animación entre pasos sea fluida y realista.
-- Cuando recibas un VIDEO o una secuencia de fotogramas de video (ya sea una animación de pizarra digital 2D/3D como TacticalPad o una grabación real de entrenamiento en campo), analiza la secuencia cronológica completa: identifica los grupos/equipos por el color de su indumentaria o pechera (Equipo A vs Equipo B), rastrea la trayectoria del balón y los desplazamientos tácticos, y devuelve al menos 3 a 5 fotogramas clave cronológicos (Paso 1, Paso 2, Paso 3...) con coordenadas (x, y) normalizadas (0..100) y flechas de pase/movimiento para poblar automáticamente la línea de tiempo de animación.
-- Incluye siempre al menos 2 escenarios (por ejemplo "Ejercicio Base" y "Variante / Progresión") y al menos 2 o 3 fotogramas por escenario mostrando la secuencia táctica (pases con flechas tipo "pase" en #ffffff o #38bdf8, y desmarques/coberturas con flechas tipo "movimiento" en #facc15).
-- Todo el texto debe estar en español técnico futbolístico claro y práctico.`;
+REGLAS DE MAPEO ESPACIAL ESTRICTO (0..100):
+- El campo es HORIZONTAL. Todas las coordenadas (x, y) representan el espacio jugable real normalizado estrictamente de 0 a 100.
+- x=0 es la línea de fondo izquierda, x=100 es la línea de fondo derecha; y=0 es la banda superior, y=100 es la banda inferior.
+- Mapea proporcionalmente todos los elementos detectados (jugadores, conos, platos, picas/estacas, vallas, escaleras, zonas/cuadros delimitados y balones) al rectángulo exacto del campo activo evitando amontonamientos.
+- Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la interpolación entre pasos sea continua.
 
-const EXERCISE_RESPONSE_SCHEMA = {
+CERO DUPLICACIÓN DE ACTIVOS FIJOS (MUY IMPORTANTE):
+- Las modalidades "f11", "f9", "media" y "area" YA TIENEN ARCOS REGLAMENTARIOS FIJOS dibujados en sus líneas de fondo.
+- NUNCA instancies un activo móvil "arco" encima o cerca de un arco reglamentario fijo ya existente: mapea los remates, salidas y posicionamiento del arquero directamente sobre el arco reglamentario existente.
+- Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" sin arcos fijos.
+
+RESPETO ESTRICTO DEL INVENTARIO:
+- Si el usuario especifica un inventario de materiales permitidos, TIENES ESTRICTAMENTE PROHIBIDO añadir en "materialesEnCancha" (o en "metodologia.materiales") cualquier tipo de utilería que no haya sido explícitamente seleccionado.
+- Si "pelota" no está en los materiales permitidos, deja "pelotas": [] en todos los fotogramas.
+
+PROCESAMIENTO UNIVERSAL (VIDEO Y BOCETOS / IMÁGENES):
+- Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8 o "movimiento" en #facc15), áreas o cuadros delimitados (ej. cuadro amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
+- Videos o secuencias de fotogramas: analiza el progreso cronológico completo y calcula dinámicamente la cantidad óptima de fotogramas clave ("fotogramas") necesarios para capturar cada cambio de posesión, pase, desmarque, cobertura o transición real (sin usar un número fijo arbitrario). Incluye "timestampSec" creciente y "duracionMs" (400..3200 ms) acorde al ritmo real de cada transición para lograr una animación fluida sin saltos bruscos.
+- Devuelve al menos 2 escenarios cuando se diseñe o digitalice un ejercicio ("Ejercicio Base" / "Digitalización" y "Variante / Progresión") con texto técnico en español neutro.`;
+
+const ZONE_ITEM_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    titulo: { type: 'STRING' },
-    metodologia: {
-      type: 'OBJECT',
-      properties: {
-        objetivoPrincipal: { type: 'STRING' },
-        organizacion: { type: 'STRING' },
-        materiales: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-        },
-        reglasDeProvocacion: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-        },
-        consignasClaves: {
-          type: 'ARRAY',
-          items: { type: 'STRING' },
-        },
-        duracionSugerida: { type: 'STRING' },
-      },
-      required: [
-        'objetivoPrincipal',
-        'organizacion',
-        'materiales',
-        'reglasDeProvocacion',
-        'consignasClaves',
-        'duracionSugerida',
-      ],
-    },
-    escenarios: {
+    forma: { type: 'STRING', enum: ['rect', 'ellipse', 'polygon'] },
+    x: { type: 'NUMBER' },
+    y: { type: 'NUMBER' },
+    width: { type: 'NUMBER' },
+    height: { type: 'NUMBER' },
+    points: {
       type: 'ARRAY',
       items: {
         type: 'OBJECT',
         properties: {
-          nombre: { type: 'STRING' },
-          descripcion: { type: 'STRING' },
-          tipoCancha: {
-            type: 'STRING',
-            enum: ['f11', 'f9', 'media', 'area', 'liso'],
-          },
-          materialesEnCancha: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                tipo: {
-                  type: 'STRING',
-                  enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
-                },
-                x: { type: 'NUMBER' },
-                y: { type: 'NUMBER' },
-                color: { type: 'STRING' },
-              },
-              required: ['tipo', 'x', 'y', 'color'],
-            },
-          },
-          fotogramas: {
-            type: 'ARRAY',
-            items: {
-              type: 'OBJECT',
-              properties: {
-                paso: { type: 'INTEGER' },
-                jugadores: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      id: { type: 'STRING' },
-                      dorsal: { type: 'INTEGER' },
-                      nombre: { type: 'STRING' },
-                      equipo: { type: 'STRING', enum: ['A', 'B'] },
-                      x: { type: 'NUMBER' },
-                      y: { type: 'NUMBER' },
-                    },
-                    required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
-                  },
-                },
-                pelotas: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      x: { type: 'NUMBER' },
-                      y: { type: 'NUMBER' },
-                    },
-                    required: ['x', 'y'],
-                  },
-                },
-                flechas: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      tipo: { type: 'STRING', enum: ['pase', 'movimiento'] },
-                      x1: { type: 'NUMBER' },
-                      y1: { type: 'NUMBER' },
-                      x2: { type: 'NUMBER' },
-                      y2: { type: 'NUMBER' },
-                      color: { type: 'STRING' },
-                    },
-                    required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
-                  },
-                },
-                textos: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: {
-                      text: { type: 'STRING' },
-                      x: { type: 'NUMBER' },
-                      y: { type: 'NUMBER' },
-                      color: { type: 'STRING' },
-                      fontSize: { type: 'INTEGER' },
-                    },
-                    required: ['text', 'x', 'y'],
-                  },
-                },
-              },
-              required: ['paso', 'jugadores', 'pelotas', 'flechas'],
-            },
-          },
+          x: { type: 'NUMBER' },
+          y: { type: 'NUMBER' },
         },
-        required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
+        required: ['x', 'y'],
       },
     },
+    color: { type: 'STRING' },
+    fillOpacity: { type: 'NUMBER' },
   },
-  required: ['titulo', 'metodologia', 'escenarios'],
+  required: ['forma', 'x', 'y', 'width', 'height'],
 };
+
+function buildExerciseResponseSchema(allowedNonBallEquipment) {
+  const equipmentEnum =
+    Array.isArray(allowedNonBallEquipment) && allowedNonBallEquipment.length > 0
+      ? allowedNonBallEquipment
+      : NON_BALL_EQUIPMENT_TYPES;
+
+  return {
+    type: 'OBJECT',
+    properties: {
+      titulo: { type: 'STRING' },
+      metodologia: {
+        type: 'OBJECT',
+        properties: {
+          objetivoPrincipal: { type: 'STRING' },
+          organizacion: { type: 'STRING' },
+          materiales: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          reglasDeProvocacion: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          consignasClaves: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+          duracionSugerida: { type: 'STRING' },
+        },
+        required: [
+          'objetivoPrincipal',
+          'organizacion',
+          'materiales',
+          'reglasDeProvocacion',
+          'consignasClaves',
+          'duracionSugerida',
+        ],
+      },
+      escenarios: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            nombre: { type: 'STRING' },
+            descripcion: { type: 'STRING' },
+            tipoCancha: {
+              type: 'STRING',
+              enum: ['f11', 'f9', 'media', 'area', 'liso'],
+            },
+            zonasEnCancha: {
+              type: 'ARRAY',
+              items: ZONE_ITEM_SCHEMA,
+            },
+            materialesEnCancha: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  tipo: {
+                    type: 'STRING',
+                    enum: equipmentEnum,
+                  },
+                  x: { type: 'NUMBER' },
+                  y: { type: 'NUMBER' },
+                  color: { type: 'STRING' },
+                  rotation: { type: 'NUMBER' },
+                  scale: { type: 'NUMBER' },
+                },
+                required: ['tipo', 'x', 'y', 'color'],
+              },
+            },
+            fotogramas: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  paso: { type: 'INTEGER' },
+                  timestampSec: { type: 'NUMBER' },
+                  duracionMs: { type: 'INTEGER' },
+                  jugadores: {
+                    type: 'ARRAY',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        id: { type: 'STRING' },
+                        dorsal: { type: 'INTEGER' },
+                        nombre: { type: 'STRING' },
+                        equipo: { type: 'STRING', enum: ['A', 'B'] },
+                        x: { type: 'NUMBER' },
+                        y: { type: 'NUMBER' },
+                      },
+                      required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
+                    },
+                  },
+                  pelotas: {
+                    type: 'ARRAY',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        x: { type: 'NUMBER' },
+                        y: { type: 'NUMBER' },
+                      },
+                      required: ['x', 'y'],
+                    },
+                  },
+                  flechas: {
+                    type: 'ARRAY',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        tipo: { type: 'STRING', enum: ['pase', 'movimiento'] },
+                        x1: { type: 'NUMBER' },
+                        y1: { type: 'NUMBER' },
+                        x2: { type: 'NUMBER' },
+                        y2: { type: 'NUMBER' },
+                        color: { type: 'STRING' },
+                      },
+                      required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
+                    },
+                  },
+                  zonas: {
+                    type: 'ARRAY',
+                    items: ZONE_ITEM_SCHEMA,
+                  },
+                  textos: {
+                    type: 'ARRAY',
+                    items: {
+                      type: 'OBJECT',
+                      properties: {
+                        text: { type: 'STRING' },
+                        x: { type: 'NUMBER' },
+                        y: { type: 'NUMBER' },
+                        color: { type: 'STRING' },
+                        fontSize: { type: 'INTEGER' },
+                      },
+                      required: ['text', 'x', 'y'],
+                    },
+                  },
+                },
+                required: ['paso', 'jugadores', 'pelotas', 'flechas'],
+              },
+            },
+          },
+          required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
+        },
+      },
+    },
+    required: ['titulo', 'metodologia', 'escenarios'],
+  };
+}
 
 function parseRequestBody(raw) {
   if (typeof raw === 'string') {
@@ -197,24 +267,186 @@ function stripJsonFences(text) {
   return match ? match[1].trim() : trimmed;
 }
 
-function buildTextPrompt(input, hasVideo) {
+function parseAllowedEquipmentTypes(input) {
+  if (!Array.isArray(input?.allowedEquipmentTypes)) {
+    return null;
+  }
+  const validSet = new Set(ALL_EQUIPMENT_TYPES);
+  const out = [];
+  const seen = new Set();
+  for (const item of input.allowedEquipmentTypes) {
+    if (typeof item === 'string' && validSet.has(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+function getPitchSurfaceDescription(pitchMode, goalSide) {
+  const side = goalSide === 'left' ? 'left' : 'right';
+  switch (pitchMode) {
+    case 'f9':
+      return 'Fútbol 9 (f9): Campo adaptado. Arcos reglamentarios FIJOS YA PRESENTES en x=5.5 (izquierda, y:44.6..55.4) y x=94.5 (derecha, y:44.6..55.4). NO crear arcos en las líneas de fondo.';
+    case 'media':
+      return side === 'left'
+        ? 'Media Cancha (media, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈4.5, y:42.3..57.7) y círculo central a la DERECHA (x≈96). NO duplicar el arco.'
+        : 'Media Cancha (media, arco derecho): Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈95.5, y:42.3..57.7) y círculo central a la IZQUIERDA (x≈4). NO duplicar el arco.';
+    case 'area':
+      return side === 'left'
+        ? 'Área Grande / Pelota Parada (area, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈6.5, y:38.5..61.5). NO duplicar el arco.'
+        : 'Área Grande / Pelota Parada (area, arco derecho): Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈93.5, y:38.5..61.5). NO duplicar el arco.';
+    case 'liso':
+      return 'Campo Liso (liso): Superficie limpia sin arcos reglamentarios fijos; usa zonas ("zonasEnCancha"/"zonas") y materiales del inventario autorizado para delimitar.';
+    case 'f11':
+    default:
+      return 'Fútbol 11 (f11): Campo completo. Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
+  }
+}
+
+function getFixedGoalAnchorsForServer(pitchMode, goalSide) {
+  const flipped = goalSide === 'left';
+  if (pitchMode === 'f9') {
+    return [
+      { lineX: 5.5, yMin: 44.62, yMax: 55.38, dedupRadiusX: 11, dedupMarginY: 16 },
+      { lineX: 94.5, yMin: 44.62, yMax: 55.38, dedupRadiusX: 11, dedupMarginY: 16 },
+    ];
+  }
+  if (pitchMode === 'media') {
+    return [
+      {
+        lineX: flipped ? 4.5 : 95.5,
+        yMin: 42.31,
+        yMax: 57.69,
+        dedupRadiusX: 13,
+        dedupMarginY: 20,
+      },
+    ];
+  }
+  if (pitchMode === 'area') {
+    return [
+      {
+        lineX: flipped ? 6.5 : 93.5,
+        yMin: 38.46,
+        yMax: 61.54,
+        dedupRadiusX: 13,
+        dedupMarginY: 20,
+      },
+    ];
+  }
+  if (pitchMode === 'liso') {
+    return [];
+  }
+  return [
+    { lineX: 3.5, yMin: 44.15, yMax: 55.85, dedupRadiusX: 11, dedupMarginY: 16 },
+    { lineX: 96.5, yMin: 44.15, yMax: 55.85, dedupRadiusX: 11, dedupMarginY: 16 },
+  ];
+}
+
+function isOverlappingFixedGoalServer(x, y, anchors) {
+  const nx = Number(x);
+  const ny = Number(y);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+  return anchors.some(
+    (g) =>
+      Math.abs(nx - g.lineX) <= g.dedupRadiusX &&
+      ny >= g.yMin - g.dedupMarginY &&
+      ny <= g.yMax + g.dedupMarginY
+  );
+}
+
+function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.escenarios)) {
+    return parsed;
+  }
+
+  const allowedSet =
+    allowedEquipmentTypes !== null ? new Set(allowedEquipmentTypes) : null;
+  const goalSide = input?.goalSide === 'left' ? 'left' : 'right';
+
+  parsed.escenarios = parsed.escenarios.map((esc) => {
+    if (!esc || typeof esc !== 'object') return esc;
+    const pitchMode = esc.tipoCancha || input?.pitchModeActual || 'f11';
+    const fixedGoals = getFixedGoalAnchorsForServer(pitchMode, goalSide);
+
+    const rawMaterials = Array.isArray(esc.materialesEnCancha)
+      ? esc.materialesEnCancha
+      : [];
+
+    const filteredMaterials = rawMaterials.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      if (item.tipo === 'pelota') return false;
+      if (allowedSet !== null && !allowedSet.has(item.tipo)) return false;
+      if (
+        item.tipo === 'arco' &&
+        isOverlappingFixedGoalServer(item.x, item.y, fixedGoals)
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const rawFrames = Array.isArray(esc.fotogramas) ? esc.fotogramas : [];
+    const ballsAllowed = allowedSet === null || allowedSet.has('pelota');
+    const filteredFrames = rawFrames.map((fg) => {
+      if (!fg || typeof fg !== 'object') return fg;
+      return {
+        ...fg,
+        pelotas: ballsAllowed && Array.isArray(fg.pelotas) ? fg.pelotas : [],
+      };
+    });
+
+    const nextScenario = {
+      ...esc,
+      materialesEnCancha: filteredMaterials,
+      fotogramas: filteredFrames,
+    };
+
+    if (allowedEquipmentTypes !== null) {
+      nextScenario.allowedEquipmentTypes = allowedEquipmentTypes;
+    }
+
+    return nextScenario;
+  });
+
+  return parsed;
+}
+
+function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
+  const surfaceSummary = getPitchSurfaceDescription(
+    input.pitchModeActual || 'f11',
+    input.goalSide
+  );
+
+  const inventoryRule =
+    allowedEquipmentTypes !== null
+      ? allowedEquipmentTypes.length > 0
+        ? `- INVENTARIO ESTRICTO PERMITIDO (PROHIBIDO usar otros): ${allowedEquipmentTypes.join(', ')}`
+        : '- INVENTARIO ESTRICTO: Ningún material auxiliar permitido ("materialesEnCancha": [], "pelotas": []).'
+      : input.materialesDisponibles
+        ? `- Materiales disponibles: ${input.materialesDisponibles}`
+        : '';
+
+  const timelineHint =
+    input.videoTimelineMeta &&
+    typeof input.videoTimelineMeta.durationSec === 'number' &&
+    Array.isArray(input.videoTimelineMeta.keyframeTimestampsSec)
+      ? `- Metadatos temporales del video: duración ${Number(
+          input.videoTimelineMeta.durationSec
+        ).toFixed(2)}s; puntos de cambio detectados en [${input.videoTimelineMeta.keyframeTimestampsSec
+          .map((t) => `${Number(t).toFixed(2)}s`)
+          .join(', ')}].`
+      : '';
+
   const structuredContext = [
     input.modalidad ? `- Modalidad: ${input.modalidad}` : '',
     input.cantidadJugadores ? `- Cantidad de jugadores: ${input.cantidadJugadores}` : '',
     input.espacio ? `- Espacio de trabajo: ${input.espacio}` : '',
     input.objetivoTactico ? `- Objetivo táctico: ${input.objetivoTactico}` : '',
     input.lineasTrabajo ? `- Líneas a trabajar: ${input.lineasTrabajo}` : '',
-    input.materialesDisponibles
-      ? `- Materiales disponibles: ${input.materialesDisponibles}`
-      : '',
-    input.pitchModeActual ? `- Cancha activa actual en pantalla: ${input.pitchModeActual}` : '',
-    input.goalSide
-      ? `- Orientación del arco (goalSide): ${input.goalSide} (${
-          input.goalSide === 'left'
-            ? 'arco en el borde IZQUIERDO, x bajo (~5..6.5); mediocampo / círculo central a la DERECHA, x alto (~95)'
-            : 'arco en el borde DERECHO, x alto (~93.5..95); mediocampo / círculo central a la IZQUIERDA, x bajo (~5)'
-        })`
-      : '',
+    inventoryRule,
+    `- Superficie activa en pizarra: ${surfaceSummary}`,
+    timelineHint,
   ]
     .filter(Boolean)
     .join('\n');
@@ -226,15 +458,15 @@ function buildTextPrompt(input, hasVideo) {
 
   return `${
     input.boardCapture
-      ? 'Misión: Analiza la imagen capturada de la pizarra táctica actual del entrenador. Digitaliza con precisión las posiciones de los jugadores, materiales y flechas observadas en el Escenario 1 ("Digitalización y Orden"), y propón un Escenario 2 ("Variante Metodológica") con mejoras y progresión táctica.\n\n'
+      ? 'Misión de Digitalización de Pizarra: Analiza la imagen capturada de la pizarra táctica actual. Digitaliza con exactitud las posiciones de jugadores, materiales autorizados, áreas/zonas delimitadas y flechas en el Escenario 1 ("Digitalización y Orden"), mapeando jugadas hacia los arcos fijos existentes sin duplicarlos, y propón un Escenario 2 ("Variante Metodológica").\n\n'
       : ''
   }${
     input.uploadedImage
-      ? 'Se adjunta una foto/diagrama táctico de referencia. Interprétalo y transfórmalo en un ejercicio estructurado y animable.\n\n'
+      ? 'Misión de Visión (Boceto / Foto / Diagrama): Interpreta este boceto a mano alzada o diagrama táctico. Traduce jugadores, líneas de pase/carrera, áreas delimitadas (zonas/cuadros en "zonasEnCancha"/"zonas") y materiales autorizados a coordenadas horizontales exactas (0..100) sin desorden visual.\n\n'
       : ''
   }${
     hasVideo
-      ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas de entrenamiento/animación (p. ej. TacticalPad o grabación real). Identifica a los equipos/grupos por color de indumentaria o pechera, rastrea la trayectoria del balón y reconstruye la jugada en una secuencia cronológica de fotogramas clave (Paso 1, Paso 2, Paso 3, Paso 4...) con coordenadas (x, y) normalizadas (0..100) listas para reproducirse en la línea de tiempo.\n\n'
+      ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas clave detectados dinámicamente. Identifica equipos, trayectorias del balón y desplazamientos. Calcula dinámicamente el número óptimo de fotogramas clave ("fotogramas") necesarios para reproducir exactamente la fluidez, velocidad y progresión temporal del video, asignando "timestampSec" y "duracionMs" en cada paso.\n\n'
       : ''
   }Parámetros del Entrenador:
 ${structuredContext || '- Diseño libre según solicitud.'}
@@ -243,8 +475,8 @@ Solicitud del Entrenador:
 ${promptBody}`;
 }
 
-function buildMultimodalParts(input, hasVideo, hasVideoFrames) {
-  const parts = [{ text: buildTextPrompt(input, hasVideo) }];
+function buildMultimodalParts(input, hasVideo, hasVideoFrames, allowedEquipmentTypes) {
+  const parts = [{ text: buildTextPrompt(input, hasVideo, allowedEquipmentTypes) }];
 
   const boardBase64 = cleanBase64(input.boardCapture?.base64);
   if (boardBase64) {
@@ -275,11 +507,21 @@ function buildMultimodalParts(input, hasVideo, hasVideoFrames) {
       },
     });
   } else if (hasVideoFrames) {
-    for (const frame of input.uploadedVideoFrames.slice(0, 8)) {
+    const frames = input.uploadedVideoFrames.slice(0, 12);
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i];
       const frameBase64 = cleanBase64(frame?.base64);
       if (!frameBase64) continue;
+      const ts = Number(frame.timestampSec || 0);
+      const prevTs = i > 0 ? Number(frames[i - 1]?.timestampSec || 0) : ts;
+      const delta = i > 0 ? Math.max(0, ts - prevTs) : 0;
       parts.push({
-        text: `Fotograma clave del video en ${Number(frame.timestampSec || 0).toFixed(1)}s:`,
+        text:
+          i === 0
+            ? `Fotograma clave 1/${frames.length} en t=${ts.toFixed(2)}s:`
+            : `Fotograma clave ${i + 1}/${frames.length} en t=${ts.toFixed(
+                2
+              )}s (+${delta.toFixed(2)}s desde el anterior):`,
       });
       parts.push({
         inlineData: {
@@ -356,10 +598,27 @@ module.exports = async function handler(req, res) {
       return;
     }
 
+    const allowedEquipmentTypes = parseAllowedEquipmentTypes(input);
+    const allowedNonBallEquipment =
+      allowedEquipmentTypes !== null
+        ? allowedEquipmentTypes.filter((t) => t !== 'pelota')
+        : null;
+
     const hasVideoFrames =
       Array.isArray(input.uploadedVideoFrames) && input.uploadedVideoFrames.length > 0;
     const hasVideo = Boolean(cleanBase64(input.uploadedVideo?.base64)) || hasVideoFrames;
-    const parts = buildMultimodalParts(input, hasVideo, hasVideoFrames);
+    const hasVisualInput =
+      hasVideo ||
+      Boolean(cleanBase64(input.uploadedImage?.base64)) ||
+      Boolean(cleanBase64(input.boardCapture?.base64));
+
+    const parts = buildMultimodalParts(
+      input,
+      hasVideo,
+      hasVideoFrames,
+      allowedEquipmentTypes
+    );
+    const responseSchema = buildExerciseResponseSchema(allowedNonBallEquipment);
 
     let geminiRes;
     let geminiData;
@@ -378,8 +637,8 @@ module.exports = async function handler(req, res) {
           contents: [{ role: 'user', parts }],
           generationConfig: {
             responseMimeType: 'application/json',
-            responseSchema: EXERCISE_RESPONSE_SCHEMA,
-            temperature: 0.55,
+            responseSchema,
+            temperature: hasVisualInput ? 0.3 : 0.55,
           },
         }),
       });
@@ -456,7 +715,8 @@ module.exports = async function handler(req, res) {
       return;
     }
 
-    res.status(200).json({ exercise: parsed });
+    const enforced = enforceServerConstraints(parsed, input, allowedEquipmentTypes);
+    res.status(200).json({ exercise: enforced });
   } catch (err) {
     if (res && !res.headersSent) {
       res.status(500).json({

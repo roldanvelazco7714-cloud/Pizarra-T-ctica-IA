@@ -79,6 +79,36 @@ export function getStepIntervalMs(speed: PlaybackSpeed): number {
   return Math.round(1150 / speed);
 }
 
+export function getFrameStepDurationMs(
+  speed: PlaybackSpeed,
+  frameDurationMs?: number
+): number {
+  if (
+    typeof frameDurationMs === 'number' &&
+    Number.isFinite(frameDurationMs) &&
+    frameDurationMs > 0
+  ) {
+    const clamped = Math.max(350, Math.min(4000, frameDurationMs));
+    return Math.round(clamped / speed);
+  }
+  return getStepIntervalMs(speed);
+}
+
+export function getFrameTransitionDurationMs(
+  speed: PlaybackSpeed,
+  frameDurationMs?: number
+): number {
+  if (
+    typeof frameDurationMs === 'number' &&
+    Number.isFinite(frameDurationMs) &&
+    frameDurationMs > 0
+  ) {
+    const stepMs = getFrameStepDurationMs(speed, frameDurationMs);
+    return Math.max(250, Math.min(2200, Math.round(stepMs * 0.62)));
+  }
+  return getTransitionDurationMs(speed);
+}
+
 /**
  * Deterministic ID-keyed player interpolation with Selective Anchoring (Directive 4):
  * - Players with `anchored === true` in `fromFrame` or `toFrame` maintain rigid spatial
@@ -264,14 +294,16 @@ export function resolveInterpolatedSample(
 }
 
 /**
- * Builds the deterministic timeline segment schedule for video export or sequential playback.
+ * Builds the deterministic timeline segment schedule for video export or sequential playback,
+ * supporting per-frame dynamic durations when derived from video/AI pacing.
  */
 export function buildPlaybackSegments(
   frameCount: number,
-  speed: PlaybackSpeed
+  speed: PlaybackSpeed,
+  frameDurationsMs?: ReadonlyArray<number | undefined>
 ): { segments: PlaybackSegment[]; totalDurationMs: number } {
-  const transitionMs = getTransitionDurationMs(speed);
-  const holdMs = Math.round(550 / speed);
+  const defaultTransitionMs = getTransitionDurationMs(speed);
+  const defaultHoldMs = Math.round(550 / speed);
   const initialHoldMs = Math.round(650 / speed);
 
   const segments: PlaybackSegment[] = [
@@ -284,6 +316,23 @@ export function buildPlaybackSegments(
   ];
 
   for (let i = 0; i < frameCount - 1; i++) {
+    const customDuration = frameDurationsMs?.[i];
+    const hasCustomDuration =
+      typeof customDuration === 'number' &&
+      Number.isFinite(customDuration) &&
+      customDuration > 0;
+
+    const transitionMs = hasCustomDuration
+      ? getFrameTransitionDurationMs(speed, customDuration)
+      : defaultTransitionMs;
+    const stepTotalMs = hasCustomDuration
+      ? getFrameStepDurationMs(speed, customDuration)
+      : defaultTransitionMs + defaultHoldMs;
+    const holdMs =
+      i === frameCount - 2
+        ? Math.max(Math.round(900 / speed), Math.max(150, stepTotalMs - transitionMs))
+        : Math.max(150, stepTotalMs - transitionMs);
+
     segments.push({
       fromIdx: i,
       toIdx: i + 1,
@@ -293,7 +342,7 @@ export function buildPlaybackSegments(
     segments.push({
       fromIdx: i + 1,
       toIdx: i + 1,
-      durationMs: i === frameCount - 2 ? Math.round(900 / speed) : holdMs,
+      durationMs: holdMs,
       isTransition: false,
     });
   }

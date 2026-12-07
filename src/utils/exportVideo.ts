@@ -1269,7 +1269,11 @@ export async function exportBoardAnimationToVideo(
       };
     });
 
-    const { segments, totalDurationMs } = buildPlaybackSegments(frames.length, speed);
+    const { segments, totalDurationMs } = buildPlaybackSegments(
+      frames.length,
+      speed,
+      frames.map((f) => f.durationMs)
+    );
 
     // Paint clean initial frame before starting recorder
     renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch, avatarImages);
@@ -1542,7 +1546,11 @@ export async function exportBoardAnimation3DToVideo(
       };
     });
 
-    const { segments, totalDurationMs } = buildPlaybackSegments(frames.length, speed);
+    const { segments, totalDurationMs } = buildPlaybackSegments(
+      frames.length,
+      speed,
+      frames.map((f) => f.durationMs)
+    );
 
     paint3DComposite(frames[0], frames[0], 0, 1);
     callbacks.onFrameIndexSync?.(0);

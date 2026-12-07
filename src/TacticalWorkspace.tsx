@@ -65,6 +65,7 @@ import {
   clampEquipmentScale,
   sanitizeBoardState,
 } from './engine/polygonValidation';
+import { compileAiScenarioToBoardState } from './engine/aiScenarioMapper';
 import { useBoardPlayback } from './hooks/useBoardPlayback';
 import {
   createDefaultTrainerProfile,
@@ -259,6 +260,11 @@ export function TacticalWorkspace() {
     setPlacementEquipment(null);
   }, []);
 
+  const frameDurationsMs = useMemo(
+    () => boardState.frames.map((f) => f.durationMs),
+    [boardState.frames]
+  );
+
   const {
     isPlaying,
     speed,
@@ -271,7 +277,8 @@ export function TacticalWorkspace() {
   } = useBoardPlayback(
     boardState.frames.length,
     boardState.activeFrameIndex,
-    clearSelectionOnPlaybackStart
+    clearSelectionOnPlaybackStart,
+    frameDurationsMs
   );
 
   // Debounced auto-save to localStorage & active TrainerProfile sync
@@ -1028,74 +1035,20 @@ export function TacticalWorkspace() {
     [activeProfileId]
   );
 
-  // Load AI Scenario onto the Board
+  // Load AI Scenario onto the Board with exact surface projection & inventory control
   const handleLoadScenario = useCallback(
     (scenario: GeminiScenario) => {
+      if (!Array.isArray(scenario.fotogramas) || scenario.fotogramas.length === 0) {
+        return;
+      }
       stopPlayback();
       setSelectedItem(null);
-      const mappedEquipment = (scenario.materialesEnCancha || [])
-        .filter((m) => m.tipo !== 'pelota')
-        .map((m, idx) => ({
-          id: `ai-eq-${Date.now()}-${idx}`,
-          tipo: m.tipo as Exclude<EquipmentType, 'pelota'>,
-          x: clampNormX(m.x),
-          y: clampNormY(m.y),
-          color: m.color || '#f97316',
-          rotation: 0,
-        }));
-
-      const mappedFrames: AnimationFrame[] = (scenario.fotogramas || []).map(
-        (fg, fIdx) => ({
-          id: `ai-frame-${Date.now()}-${fIdx}`,
-          paso: fg.paso || fIdx + 1,
-          jugadores: (fg.jugadores || []).map((j, jIdx) => ({
-            id: j.id || `${j.equipo}${j.dorsal}-${jIdx}`,
-            dorsal: j.dorsal || jIdx + 1,
-            nombre: j.nombre || `J${j.dorsal}`,
-            equipo: j.equipo === 'B' ? 'B' : 'A',
-            x: clampNormX(j.x),
-            y: clampNormY(j.y),
-          })),
-          pelotas:
-            Array.isArray(fg.pelotas) && fg.pelotas.length > 0
-              ? fg.pelotas.map((b, bIdx) => ({
-                  id: `ai-ball-${bIdx}`,
-                  x: clampNormX(b.x),
-                  y: clampNormY(b.y),
-                }))
-              : [],
-          flechas: (fg.flechas || []).map((a, aIdx) => ({
-            id: `ai-arr-${fIdx}-${aIdx}`,
-            tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
-            x1: clampNormX(a.x1),
-            y1: clampNormY(a.y1),
-            x2: clampNormX(a.x2),
-            y2: clampNormY(a.y2),
-            color: a.color || (a.tipo === 'movimiento' ? '#facc15' : '#ffffff'),
-          })),
-          zonas: [],
-          textos: (fg.textos || [])
-            .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
-            .map((t, tIdx) => ({
-              id: `ai-txt-${fIdx}-${tIdx}`,
-              text: t.text.trim().slice(0, 80),
-              x: clampNormX(t.x),
-              y: clampNormY(t.y),
-              color: t.color || '#ffffff',
-              fontSize: t.fontSize || 14,
-            })),
-        })
-      );
-
-      if (mappedFrames.length === 0) return;
-
       setBoardState((prev) =>
-        sanitizeBoardState({
-          ...prev,
-          pitchMode: scenario.tipoCancha || prev.pitchMode,
-          equipment: mappedEquipment,
-          frames: mappedFrames,
-          activeFrameIndex: 0,
+        compileAiScenarioToBoardState(scenario, {
+          activePitchMode: prev.pitchMode,
+          isPitchFlipped: Boolean(prev.isPitchFlipped),
+          existingEquipment: prev.equipment,
+          teamAppearance: prev.teamAppearance,
         })
       );
       showToast(`Escenario "${scenario.nombre}" cargado en la pizarra`);

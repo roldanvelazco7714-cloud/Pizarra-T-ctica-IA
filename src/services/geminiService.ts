@@ -2,10 +2,12 @@ import { QuotaFeatureKey } from '../types/subscription';
 import {
   EquipmentType,
   GeminiExerciseResponse,
+  GeminiZone,
   PitchMode,
   TeamId,
 } from '../types/tactical';
-import { clampNormX, clampNormY } from '../utils/coordinates';
+import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
+import { sanitizeZones } from '../engine/polygonValidation';
 import {
   sanitizeMultilineText,
   sanitizeSafeColor,
@@ -48,6 +50,11 @@ export interface UploadedVideoFrame {
   timestampSec: number;
 }
 
+export interface VideoTimelineMeta {
+  durationSec: number;
+  keyframeTimestampsSec: number[];
+}
+
 export interface CoachAiPromptInput {
   prompt: string;
   modalidad?: string;
@@ -56,11 +63,13 @@ export interface CoachAiPromptInput {
   objetivoTactico?: string;
   lineasTrabajo?: string;
   materialesDisponibles?: string;
+  allowedEquipmentTypes?: EquipmentType[];
   pitchModeActual?: PitchMode;
   goalSide?: 'right' | 'left';
   uploadedImage?: { base64: string; mimeType: string } | null;
   uploadedVideo?: { base64: string; mimeType: string; fileName?: string } | null;
   uploadedVideoFrames?: UploadedVideoFrame[] | null;
+  videoTimelineMeta?: VideoTimelineMeta | null;
   boardCapture?: { base64: string; mimeType: string } | null;
   onRetry?: (attempt: number, maxAttempts: number, delayMs: number) => void;
 }
@@ -199,8 +208,60 @@ const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'estaca',
 ]);
 
-function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseResponse {
+function sanitizeGeminiZones(rawZones: unknown): GeminiZone[] {
+  if (!Array.isArray(rawZones)) return [];
+  const candidates = rawZones
+    .filter((z): z is Record<string, unknown> => Boolean(z && typeof z === 'object'))
+    .map((z, idx) => ({
+      id: `gz-${idx}`,
+      forma:
+        z.forma === 'ellipse' || z.forma === 'polygon'
+          ? (z.forma as 'ellipse' | 'polygon')
+          : ('rect' as const),
+      x: clampNormX(Number(z.x), 0),
+      y: clampNormY(Number(z.y), 0),
+      width: clampNormSize(Number(z.width)),
+      height: clampNormSize(Number(z.height)),
+      points: Array.isArray(z.points)
+        ? z.points
+            .filter(
+              (pt): pt is { x: number; y: number } =>
+                Boolean(
+                  pt &&
+                    typeof pt === 'object' &&
+                    typeof (pt as { x?: unknown }).x === 'number' &&
+                    typeof (pt as { y?: unknown }).y === 'number'
+                )
+            )
+            .map((pt) => ({ x: clampNormX(pt.x), y: clampNormY(pt.y) }))
+        : undefined,
+      color: sanitizeSafeColor(typeof z.color === 'string' ? z.color : undefined, '#facc15'),
+      fillOpacity:
+        typeof z.fillOpacity === 'number' && Number.isFinite(z.fillOpacity)
+          ? Math.max(0.05, Math.min(0.85, z.fillOpacity))
+          : 0.24,
+    }));
+
+  return sanitizeZones(candidates).map((z) => ({
+    forma: z.forma,
+    x: z.x,
+    y: z.y,
+    width: z.width,
+    height: z.height,
+    ...(z.points ? { points: z.points } : {}),
+    color: z.strokeColor || z.color,
+    fillOpacity: z.fillOpacity,
+  }));
+}
+
+function sanitizeExerciseResponse(
+  raw: GeminiExerciseResponse,
+  allowedEquipmentTypes?: EquipmentType[]
+): GeminiExerciseResponse {
   const met = raw.metodologia || ({} as GeminiExerciseResponse['metodologia']);
+  const allowedSet =
+    allowedEquipmentTypes !== undefined ? new Set<EquipmentType>(allowedEquipmentTypes) : null;
+  const ballsAllowed = allowedSet === null || allowedSet.has('pelota');
 
   return {
     titulo: sanitizeText(raw.titulo, 120) || 'Ejercicio Táctico',
@@ -218,16 +279,41 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
       nombre: sanitizeText(esc.nombre, 100) || `Escenario ${sIdx + 1}`,
       descripcion: sanitizeMultilineText(esc.descripcion, 800),
       tipoCancha: VALID_PITCH_MODES.has(esc.tipoCancha) ? esc.tipoCancha : 'f11',
-      materialesEnCancha: (Array.isArray(esc.materialesEnCancha) ? esc.materialesEnCancha : []).map(
-        (m) => ({
-          tipo: VALID_EQUIPMENT_TYPES.has(m.tipo) ? m.tipo : 'cono',
+      ...(allowedEquipmentTypes !== undefined
+        ? { allowedEquipmentTypes: [...allowedEquipmentTypes] }
+        : {}),
+      zonasEnCancha: sanitizeGeminiZones(esc.zonasEnCancha),
+      materialesEnCancha: (Array.isArray(esc.materialesEnCancha) ? esc.materialesEnCancha : [])
+        .filter((m) => {
+          if (!m || !VALID_EQUIPMENT_TYPES.has(m.tipo) || m.tipo === 'pelota') {
+            return false;
+          }
+          return allowedSet === null || allowedSet.has(m.tipo);
+        })
+        .map((m) => ({
+          tipo: m.tipo,
           x: clampNormX(m.x),
           y: clampNormY(m.y),
           color: sanitizeSafeColor(m.color, '#f97316'),
-        })
-      ),
+          ...(typeof m.rotation === 'number' && Number.isFinite(m.rotation)
+            ? { rotation: ((m.rotation % 360) + 360) % 360 }
+            : {}),
+          ...(typeof m.scale === 'number' && Number.isFinite(m.scale)
+            ? { scale: Math.max(0.5, Math.min(2.2, Number(m.scale.toFixed(2)))) }
+            : {}),
+        })),
       fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).map((fg, idx) => ({
         paso: typeof fg.paso === 'number' && Number.isFinite(fg.paso) ? fg.paso : idx + 1,
+        ...(typeof fg.timestampSec === 'number' &&
+        Number.isFinite(fg.timestampSec) &&
+        fg.timestampSec >= 0
+          ? { timestampSec: Number(fg.timestampSec.toFixed(2)) }
+          : {}),
+        ...(typeof fg.duracionMs === 'number' &&
+        Number.isFinite(fg.duracionMs) &&
+        fg.duracionMs > 0
+          ? { duracionMs: Math.round(Math.max(400, Math.min(3200, fg.duracionMs))) }
+          : {}),
         jugadores: (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
           const team: TeamId = j.equipo === 'B' ? 'B' : 'A';
           const dorsal =
@@ -241,10 +327,12 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
             y: clampNormY(j.y),
           };
         }),
-        pelotas: (Array.isArray(fg.pelotas) ? fg.pelotas : []).map((b) => ({
-          x: clampNormX(b.x),
-          y: clampNormY(b.y),
-        })),
+        pelotas: ballsAllowed
+          ? (Array.isArray(fg.pelotas) ? fg.pelotas : []).map((b) => ({
+              x: clampNormX(b.x),
+              y: clampNormY(b.y),
+            }))
+          : [],
         flechas: (Array.isArray(fg.flechas) ? fg.flechas : []).map((a) => ({
           tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
           x1: clampNormX(a.x1),
@@ -256,6 +344,7 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
             a.tipo === 'movimiento' ? '#facc15' : '#ffffff'
           ),
         })),
+        zonas: sanitizeGeminiZones(fg.zonas),
         textos: (Array.isArray(fg.textos) ? fg.textos : [])
           .map((t) => ({
             text: sanitizeText(t?.text, 80),
@@ -291,11 +380,15 @@ export async function generateTacticalExercise(
     objetivoTactico: input.objetivoTactico,
     lineasTrabajo: input.lineasTrabajo,
     materialesDisponibles: input.materialesDisponibles,
+    ...(input.allowedEquipmentTypes !== undefined
+      ? { allowedEquipmentTypes: input.allowedEquipmentTypes }
+      : {}),
     pitchModeActual: input.pitchModeActual,
     goalSide: input.goalSide,
     uploadedImage: input.uploadedImage ?? null,
     uploadedVideo: input.uploadedVideo ?? null,
     uploadedVideoFrames: input.uploadedVideoFrames ?? null,
+    videoTimelineMeta: input.videoTimelineMeta ?? null,
     boardCapture: input.boardCapture ?? null,
   };
 
@@ -362,7 +455,7 @@ export async function generateTacticalExercise(
       input.onRetry
     );
 
-    return sanitizeExerciseResponse(exercise);
+    return sanitizeExerciseResponse(exercise, input.allowedEquipmentTypes);
   } catch (err) {
     if (err instanceof QuotaExceededError) {
       throw err;

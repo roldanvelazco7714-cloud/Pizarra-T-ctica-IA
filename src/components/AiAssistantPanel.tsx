@@ -33,8 +33,13 @@ import {
   GEMINI_MODEL_ID,
   QuotaExceededError,
   UploadedVideoFrame,
+  VideoTimelineMeta,
   generateTacticalExercise,
 } from '../services/geminiService';
+import {
+  QUICK_MATERIAL_LABELS,
+  mapMaterialLabelsToEquipmentTypes,
+} from '../engine/aiScenarioMapper';
 import {
   ParsedVoiceTactics,
   parseTacticalVoiceCommand,
@@ -79,110 +84,7 @@ interface AiAssistantPanelProps {
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
 }
 
-const QUICK_MATERIALS = ['Conos', 'Platos', 'Pelotas', 'Arcos móviles', 'Vallas', 'Escaleras'];
-const VIDEO_INLINE_MAX_BYTES = 3 * 1024 * 1024;
-const VIDEO_KEYFRAME_COUNT = 6;
-
-async function extractVideoKeyframes(
-  file: File,
-  frameCount = VIDEO_KEYFRAME_COUNT
-): Promise<{ frames: UploadedVideoFrame[]; previewUrl: string }> {
-  const objectUrl = URL.createObjectURL(file);
-  const video = document.createElement('video');
-  video.preload = 'auto';
-  video.muted = true;
-  video.playsInline = true;
-  video.src = objectUrl;
-
-  const canvas = document.createElement('canvas');
-
-  const waitForEvent = (eventName: string, timeoutMs: number): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        cleanup();
-        reject(new Error('Tiempo de espera agotado al procesar los fotogramas del video.'));
-      }, timeoutMs);
-
-      const onSuccess = () => {
-        cleanup();
-        resolve();
-      };
-
-      const onError = () => {
-        cleanup();
-        reject(new Error('El navegador no pudo decodificar este formato de video.'));
-      };
-
-      const cleanup = () => {
-        window.clearTimeout(timer);
-        video.removeEventListener(eventName, onSuccess);
-        video.removeEventListener('error', onError);
-      };
-
-      video.addEventListener(eventName, onSuccess, { once: true });
-      video.addEventListener('error', onError, { once: true });
-    });
-
-  try {
-    await waitForEvent('loadeddata', 12000);
-    const rawDuration = video.duration;
-    const duration =
-      Number.isFinite(rawDuration) && rawDuration > 0.1 ? rawDuration : 1;
-    const videoW = Math.max(1, video.videoWidth || 640);
-    const videoH = Math.max(1, video.videoHeight || 360);
-    const MAX_DIM = 768;
-    const scale = Math.min(1, MAX_DIM / Math.max(videoW, videoH));
-    const targetW = Math.max(1, Math.round(videoW * scale));
-    const targetH = Math.max(1, Math.round(videoH * scale));
-
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) {
-      throw new Error('No se pudo inicializar el lienzo para muestrear el video.');
-    }
-
-    const totalFrames = duration < 0.5 ? 2 : frameCount;
-    const frames: UploadedVideoFrame[] = [];
-
-    for (let i = 0; i < totalFrames; i++) {
-      const ratio = totalFrames === 1 ? 0 : i / (totalFrames - 1);
-      const targetTime = Math.min(
-        Math.max(0, duration - 0.05),
-        duration * (0.04 + ratio * 0.9)
-      );
-      video.currentTime = targetTime;
-      await waitForEvent('seeked', 5000);
-
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, targetW, targetH);
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
-      const base64 = dataUrl.split(',')[1] || '';
-      if (base64) {
-        frames.push({
-          base64,
-          mimeType: 'image/jpeg',
-          timestampSec: targetTime,
-        });
-      }
-    }
-
-    if (frames.length === 0) {
-      throw new Error('No se pudieron extraer fotogramas del video seleccionado.');
-    }
-
-    return { frames, previewUrl: objectUrl };
-  } catch (err) {
-    URL.revokeObjectURL(objectUrl);
-    throw err;
-  } finally {
-    video.removeAttribute('src');
-    video.load();
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-}
+const VIDEO_INLINE_MAX_BYTES = 2.2 * 1024 * 1024;
 
 const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   isOpen,
@@ -227,6 +129,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     previewUrl: string;
     fileName: string;
     sizeMb: string;
+    timelineMeta?: VideoTimelineMeta | null;
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
@@ -495,27 +398,49 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
         setUploadedImg(null);
 
+        const { extractDynamicVideoKeyframes } = await import(
+          '../utils/videoKeyframeExtractor'
+        );
+
         if (file.size > VIDEO_INLINE_MAX_BYTES) {
-          const { frames, previewUrl } = await extractVideoKeyframes(file);
+          const analysis = await extractDynamicVideoKeyframes(file);
           setUploadedVideo({
-            frames,
+            frames: analysis.frames,
             mimeType: 'image/jpeg',
-            previewUrl,
+            previewUrl: analysis.previewUrl,
             fileName: file.name,
             sizeMb,
+            timelineMeta: {
+              durationSec: analysis.durationSec,
+              keyframeTimestampsSec: analysis.keyframeTimestampsSec,
+            },
           });
           showTimedToast(
-            `Video optimizado (${sizeMb} MB → ${frames.length} fotogramas clave)`
+            `Video analizado (${analysis.durationSec.toFixed(1)}s → ${analysis.frames.length} fotogramas dinámicos)`
           );
         } else {
           const base64 = await readFileAsBase64(file);
           const previewUrl = URL.createObjectURL(file);
+          let timelineMeta: VideoTimelineMeta | null = null;
+          try {
+            const analysis = await extractDynamicVideoKeyframes(file);
+            timelineMeta = {
+              durationSec: analysis.durationSec,
+              keyframeTimestampsSec: analysis.keyframeTimestampsSec,
+            };
+            if (analysis.previewUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(analysis.previewUrl);
+            }
+          } catch {
+            // Fallback cleanly to inline video when client-side probe cannot seek clip
+          }
           setUploadedVideo({
             base64,
             mimeType,
             previewUrl,
             fileName: file.name,
             sizeMb,
+            timelineMeta,
           });
         }
       } catch (err) {
@@ -586,6 +511,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         espacio === 'Media cancha' ||
         espacio === 'Área + zona de finalización';
 
+      const allowedEquipmentTypes =
+        mapMaterialLabelsToEquipmentTypes(selectedMaterials);
+
       const data = await generateTacticalExercise(
         idToken,
         {
@@ -601,6 +529,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           objetivoTactico: cleanObjetivo,
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
+          allowedEquipmentTypes,
           pitchModeActual: pitchMode,
           ...(shouldSendGoalSide ? { goalSide } : {}),
           uploadedImage: uploadedImg
@@ -614,6 +543,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               }
             : null,
           uploadedVideoFrames: uploadedVideo?.frames ?? null,
+          videoTimelineMeta: uploadedVideo?.timelineMeta ?? null,
           boardCapture,
           onRetry: (attempt, maxAttempts, delayMs) => {
             setRetryStatus(
@@ -867,7 +797,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   Materiales disponibles
                 </label>
                 <div className="flex flex-wrap gap-1">
-                  {QUICK_MATERIALS.map((mat) => {
+                  {QUICK_MATERIAL_LABELS.map((mat) => {
                     const active = selectedMaterials.includes(mat);
                     return (
                       <button
@@ -885,6 +815,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     );
                   })}
                 </div>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  La IA usará exclusivamente los materiales seleccionados.
+                </p>
               </div>
             </div>
           )}

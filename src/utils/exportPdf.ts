@@ -1,8 +1,6 @@
 import { DEFAULT_TEAM_APPEARANCE } from '../data/defaultData';
 import {
-  AnimationFrame,
   BoardState,
-  EquipmentType,
   GeminiExerciseResponse,
   GeminiMethodology,
   GeminiScenario,
@@ -11,7 +9,7 @@ import {
   SquadPlayer,
   TeamAppearance,
 } from '../types/tactical';
-import { clampNormX, clampNormY } from './coordinates';
+import { compileAiScenarioToBoardState } from '../engine/aiScenarioMapper';
 import { sanitizeBoardState } from '../engine/polygonValidation';
 import { renderBoardSnapshotToDataUrl } from './exportVideo';
 import { computeBmi, isValidImageDataUrl, preloadAvatarImages } from './imageCompression';
@@ -83,79 +81,11 @@ export function scenarioToBoardState(
   teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
   isPitchFlipped = false
 ): BoardState {
-  const equipment = (scenario.materialesEnCancha || [])
-    .filter((m) => m.tipo !== 'pelota')
-    .map((m, idx) => ({
-      id: `pdf-eq-${idx}`,
-      tipo: m.tipo as Exclude<EquipmentType, 'pelota'>,
-      x: clampNormX(m.x),
-      y: clampNormY(m.y),
-      color: m.color || '#f97316',
-      rotation: 0,
-    }));
-
-  const frames: AnimationFrame[] = (scenario.fotogramas || []).map((fg, fIdx) => ({
-    id: `pdf-frame-${fIdx}`,
-    paso: fg.paso || fIdx + 1,
-    jugadores: (fg.jugadores || []).map((j, jIdx) => ({
-      id: j.id || `${j.equipo}${j.dorsal}-${jIdx}`,
-      dorsal: j.dorsal || jIdx + 1,
-      nombre: j.nombre || `J${j.dorsal}`,
-      equipo: j.equipo === 'B' ? 'B' : 'A',
-      x: clampNormX(j.x),
-      y: clampNormY(j.y),
-    })),
-    pelotas:
-      Array.isArray(fg.pelotas) && fg.pelotas.length > 0
-        ? fg.pelotas.map((b, bIdx) => ({
-            id: `pdf-ball-${bIdx}`,
-            x: clampNormX(b.x),
-            y: clampNormY(b.y),
-          }))
-        : [],
-    flechas: (fg.flechas || []).map((a, aIdx) => ({
-      id: `pdf-arr-${fIdx}-${aIdx}`,
-      tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
-      x1: clampNormX(a.x1),
-      y1: clampNormY(a.y1),
-      x2: clampNormX(a.x2),
-      y2: clampNormY(a.y2),
-      color: a.color || (a.tipo === 'movimiento' ? '#facc15' : '#ffffff'),
-    })),
-    zonas: [],
-    textos: (fg.textos || [])
-      .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
-      .map((t, tIdx) => ({
-        id: `pdf-txt-${fIdx}-${tIdx}`,
-        text: t.text.trim().slice(0, 80),
-        x: clampNormX(t.x),
-        y: clampNormY(t.y),
-        color: t.color || '#ffffff',
-        fontSize: t.fontSize || 14,
-      })),
-  }));
-
-  return {
-    pitchMode: scenario.tipoCancha || 'f11',
+  return compileAiScenarioToBoardState(scenario, {
+    activePitchMode: scenario.tipoCancha || 'f11',
     isPitchFlipped,
-    equipment,
     teamAppearance,
-    activeFrameIndex: 0,
-    frames:
-      frames.length > 0
-        ? frames
-        : [
-            {
-              id: 'pdf-empty',
-              paso: 1,
-              jugadores: [],
-              pelotas: [],
-              flechas: [],
-              zonas: [],
-              textos: [],
-            },
-          ],
-  };
+  });
 }
 
 export async function exportTacticalMethodologyPdf(

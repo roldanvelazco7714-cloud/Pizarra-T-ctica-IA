@@ -33,6 +33,7 @@ const MATERIAL_PATTERNS: Array<{ type: EquipmentType; label: string; regex: RegE
   { type: 'arco', label: 'Arcos móviles', regex: /\barcos?\b|\bporter[ií]as?\b|\bmini\s*arcos?\b/i },
   { type: 'valla', label: 'Vallas', regex: /\bvallas?\b/i },
   { type: 'escalera', label: 'Escaleras', regex: /\bescaleras?\b/i },
+  { type: 'estaca', label: 'Picas / Estacas', regex: /\bpicas?\b|\bestacas?\b|\bmu[ñn]ecos?\b/i },
 ];
 
 const OBJECTIVE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
