@@ -56,6 +56,89 @@ function getExtendedNavigator(): NavigatorWithClientHints | null {
   return navigator as NavigatorWithClientHints;
 }
 
+function hasRealTouchScreen(nav: NavigatorWithClientHints): boolean {
+  const maxTouchPoints =
+    typeof nav.maxTouchPoints === 'number' ? nav.maxTouchPoints : 0;
+  return (
+    maxTouchPoints > 0 ||
+    (typeof window !== 'undefined' && 'ontouchstart' in window)
+  );
+}
+
+function isCoarseTouchPrimaryPointer(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    return (
+      window.matchMedia('(pointer: coarse)').matches &&
+      !window.matchMedia('(pointer: fine)').matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isLinuxArmSignature(
+  rawPlatform: string,
+  ua: string,
+  chPlatform: string
+): boolean {
+  const combined = `${rawPlatform} ${ua} ${chPlatform}`;
+  return (
+    /Linux\s*(arm|aarch64)/i.test(combined) ||
+    /\b(aarch64|armv\d+\w*)\b/i.test(rawPlatform)
+  );
+}
+
+function isAppleTouchDesktopSpoof(
+  ua: string,
+  rawPlatform: string,
+  chPlatform: string,
+  maxTouchPoints: number
+): boolean {
+  return (
+    maxTouchPoints > 1 &&
+    (/Macintosh/i.test(ua) ||
+      rawPlatform === 'MacIntel' ||
+      /macOS/i.test(chPlatform))
+  );
+}
+
+function isAndroidOrTouchArmContext(nav: NavigatorWithClientHints): boolean {
+  const ua = nav.userAgent || '';
+  const rawPlatform = nav.platform || '';
+  const chPlatform = nav.userAgentData?.platform || '';
+  const combined = `${rawPlatform} ${ua} ${chPlatform}`;
+  const hasTouch = hasRealTouchScreen(nav);
+
+  if (
+    /Android/i.test(ua) ||
+    /Android/i.test(chPlatform) ||
+    /Android/i.test(rawPlatform)
+  ) {
+    return true;
+  }
+
+  if (hasTouch && isLinuxArmSignature(rawPlatform, ua, chPlatform)) {
+    return true;
+  }
+
+  if (
+    hasTouch &&
+    !/CrOS|Chrome\s?OS|Win|Mac/i.test(combined) &&
+    /Linux/i.test(combined) &&
+    isCoarseTouchPrimaryPointer()
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 function getCanonicalPlatform(): CanonicalPlatform {
   const nav = getExtendedNavigator();
   if (!nav) return 'unknown';
@@ -66,17 +149,17 @@ function getCanonicalPlatform(): CanonicalPlatform {
   const maxTouchPoints =
     typeof nav.maxTouchPoints === 'number' ? nav.maxTouchPoints : 0;
 
-  if (
-    /iPad/i.test(ua) ||
-    ((/Macintosh/i.test(ua) || rawPlatform === 'MacIntel') &&
-      maxTouchPoints > 1)
-  ) {
+  if (/iPad/i.test(ua)) {
     return 'ipados';
   }
   if (/iPhone|iPod/i.test(ua) || /iPhone|iPod/i.test(rawPlatform)) {
     return 'ios';
   }
-  if (/Android/i.test(ua) || /Android/i.test(chPlatform)) {
+  if (isAppleTouchDesktopSpoof(ua, rawPlatform, chPlatform, maxTouchPoints)) {
+    const { screenMin } = getNormalizedScreenMetrics();
+    return screenMin > 0 && screenMin < 600 ? 'ios' : 'ipados';
+  }
+  if (isAndroidOrTouchArmContext(nav)) {
     return 'android';
   }
   if (/CrOS/i.test(ua) || /Chrome\s?OS/i.test(chPlatform)) {
@@ -321,37 +404,44 @@ export function classifyDeviceCategory(): DeviceCategory {
 
   const ua = nav.userAgent || '';
   const rawPlatform = nav.platform || '';
+  const chPlatform = nav.userAgentData?.platform || '';
   const maxTouchPoints =
     typeof nav.maxTouchPoints === 'number' ? nav.maxTouchPoints : 0;
   const { screenMin } = getNormalizedScreenMetrics();
   const canonicalPlatform = getCanonicalPlatform();
 
-  if (
-    /iPad/i.test(ua) ||
-    ((/Macintosh/i.test(ua) || rawPlatform === 'MacIntel') &&
-      maxTouchPoints > 1)
-  ) {
+  // Priority 1: Apple iPad / iPhone (including Desktop Mode where iPadOS/iOS spoofs Macintosh / MacIntel)
+  if (/iPad/i.test(ua)) {
     return 'tablet';
   }
 
-  if (/iPhone|iPod/i.test(ua)) {
+  if (/iPhone|iPod/i.test(ua) || /iPhone|iPod/i.test(rawPlatform)) {
     return 'mobile';
   }
 
+  if (isAppleTouchDesktopSpoof(ua, rawPlatform, chPlatform, maxTouchPoints)) {
+    return screenMin > 0 && screenMin < 600 ? 'mobile' : 'tablet';
+  }
+
+  // Priority 2: Explicit tablet UA
   if (/Tablet|PlayBook|Silk|Kindle/i.test(ua)) {
     return 'tablet';
   }
 
-  if (/Android/i.test(ua)) {
-    if (/Mobile/i.test(ua) && screenMin > 0 && screenMin < 600) {
+  // Priority 3: Android & touch Linux ARM / coarse-touch Linux (never desktop when touch)
+  if (isAndroidOrTouchArmContext(nav)) {
+    if (screenMin >= 600) {
+      return 'tablet';
+    }
+    if (screenMin > 0 && screenMin < 600) {
       return 'mobile';
     }
-    if (/Mobile/i.test(ua) && screenMin === 0) {
-      return 'mobile';
-    }
-    return 'tablet';
+    return /Mobile/i.test(ua) || nav.userAgentData?.mobile === true
+      ? 'mobile'
+      : 'tablet';
   }
 
+  // Priority 4: Other mobile UAs / Client Hints
   if (
     nav.userAgentData?.mobile === true ||
     /Mobi|Windows Phone|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua)
@@ -359,13 +449,14 @@ export function classifyDeviceCategory(): DeviceCategory {
     return 'mobile';
   }
 
+  // Priority 5: Non-desktop-OS generic touch fallback
   const isDesktopOs =
     canonicalPlatform === 'windows' ||
     canonicalPlatform === 'macos' ||
     canonicalPlatform === 'linux' ||
     canonicalPlatform === 'chromeos';
 
-  if (maxTouchPoints > 1 && !isDesktopOs) {
+  if (hasRealTouchScreen(nav) && !isDesktopOs) {
     if (screenMin > 0 && screenMin < 600) {
       return 'mobile';
     }
