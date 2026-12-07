@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   createUserWithEmailAndPassword,
   getRedirectResult,
@@ -24,9 +32,31 @@ import {
   subscribeUserAccount,
 } from '../services/usageService';
 import {
+  computeUnlinkQuota,
+  DeviceSlot,
+  subscribeUserDevices,
+  unlinkDevice,
+  UnlinkDeviceResult,
+  UnlinkQuotaStatus,
+  UserDevicesDoc,
+  verifyAndRegisterDevice,
+} from '../services/deviceLockService';
+import {
+  DeviceCategory,
+  DeviceFingerprint,
+  getDeviceFingerprint,
+} from '../utils/deviceFingerprint';
+import {
   QuotaFeatureKey,
   UserAccountDoc,
 } from '../types/subscription';
+
+export type DeviceLockStatus =
+  | 'idle'
+  | 'checking'
+  | 'authorized'
+  | 'blocked'
+  | 'error';
 
 interface AuthContextValue {
   user: User | null;
@@ -34,6 +64,13 @@ interface AuthContextValue {
   authLoading: boolean;
   authError: string | null;
   upgradeModalFeature: QuotaFeatureKey | null;
+  deviceStatus: DeviceLockStatus;
+  deviceFingerprint: DeviceFingerprint | null;
+  userDevices: UserDevicesDoc | null;
+  blockedByDevice: DeviceSlot | null;
+  deviceError: string | null;
+  deviceRetrying: boolean;
+  unlinkQuotaStatus: UnlinkQuotaStatus;
   clearAuthError: () => void;
   signInWithEmail: (email: string, password: string) => Promise<boolean>;
   registerWithEmail: (
@@ -44,6 +81,8 @@ interface AuthContextValue {
   signInWithGoogle: () => Promise<boolean>;
   resetPassword: (email: string) => Promise<boolean>;
   signOutUser: () => Promise<void>;
+  retryDeviceVerification: () => Promise<void>;
+  unlinkDeviceSlot: (category: DeviceCategory) => Promise<UnlinkDeviceResult>;
   getIdToken: (forceRefresh?: boolean) => Promise<string>;
   canUseFeature: (feature: QuotaFeatureKey) => boolean;
   consumeFeature: (feature: QuotaFeatureKey) => Promise<boolean>;
@@ -88,6 +127,97 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authError, setAuthError] = useState<string | null>(null);
   const [upgradeModalFeature, setUpgradeModalFeature] = useState<QuotaFeatureKey | null>(null);
 
+  const [deviceStatus, setDeviceStatus] = useState<DeviceLockStatus>('idle');
+  const [deviceFingerprint, setDeviceFingerprint] = useState<DeviceFingerprint | null>(null);
+  const [userDevices, setUserDevices] = useState<UserDevicesDoc | null>(null);
+  const [blockedByDevice, setBlockedByDevice] = useState<DeviceSlot | null>(null);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [deviceRetrying, setDeviceRetrying] = useState<boolean>(false);
+
+  const authRunIdRef = useRef(0);
+  const selfUnlinkingRef = useRef(false);
+  const unsubscribeDevicesRef = useRef<(() => void) | null>(null);
+
+  const runDeviceVerification = useCallback(
+    async (targetUser: User, runId: number): Promise<void> => {
+      unsubscribeDevicesRef.current?.();
+      unsubscribeDevicesRef.current = null;
+
+      try {
+        const fingerprint = await getDeviceFingerprint();
+        if (authRunIdRef.current !== runId) return;
+
+        setDeviceFingerprint(fingerprint);
+        const result = await verifyAndRegisterDevice(targetUser.uid, fingerprint);
+        if (authRunIdRef.current !== runId) return;
+
+        setUserDevices(result.devices);
+
+        if (result.allowed) {
+          setBlockedByDevice(null);
+          setDeviceError(null);
+          setDeviceStatus('authorized');
+
+          unsubscribeDevicesRef.current = subscribeUserDevices(
+            targetUser.uid,
+            (liveDoc) => {
+              if (authRunIdRef.current !== runId) return;
+              setUserDevices(liveDoc);
+
+              if (!liveDoc) {
+                if (!selfUnlinkingRef.current && firebaseAuth) {
+                  setAuthError(
+                    'El registro de este dispositivo fue reiniciado. Inicia sesión nuevamente.'
+                  );
+                  void signOut(firebaseAuth);
+                }
+                return;
+              }
+
+              const liveSlot = liveDoc[fingerprint.deviceType];
+              if (
+                liveSlot !== null &&
+                liveSlot.machineHash !== fingerprint.machineHash
+              ) {
+                setBlockedByDevice(liveSlot);
+                setDeviceStatus('blocked');
+                return;
+              }
+
+              if (
+                liveSlot === null &&
+                !selfUnlinkingRef.current &&
+                firebaseAuth
+              ) {
+                setAuthError(
+                  'Este dispositivo fue desvinculado desde otro equipo autorizado. Inicia sesión nuevamente si deseas volver a vincularlo.'
+                );
+                void signOut(firebaseAuth);
+              }
+            },
+            () => {
+              // Keep last known authorized state on transient snapshot errors
+            }
+          );
+        } else {
+          setBlockedByDevice(result.occupyingDevice);
+          setDeviceError(null);
+          setDeviceStatus('blocked');
+        }
+      } catch (err) {
+        if (authRunIdRef.current !== runId) return;
+        setBlockedByDevice(null);
+        setDeviceStatus('error');
+        setDeviceError(
+          err instanceof Error
+            ? `No se pudo verificar este dispositivo: ${err.message}`
+            : 'No se pudo verificar si este dispositivo está autorizado.'
+        );
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     if (!isFirebaseConfigured || !firebaseAuth) {
       setAuthLoading(false);
@@ -96,37 +226,46 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const auth = firebaseAuth;
     let unsubscribeDoc: (() => void) | null = null;
-    let cancelled = false;
 
     void getRedirectResult(auth).catch((err) => {
-      if (!cancelled) {
-        setAuthError(mapFirebaseAuthError(err));
-      }
+      setAuthError(mapFirebaseAuthError(err));
     });
 
     const unsubscribeAuth = onAuthStateChanged(auth, (nextUser) => {
+      const runId = ++authRunIdRef.current;
       unsubscribeDoc?.();
       unsubscribeDoc = null;
+      unsubscribeDevicesRef.current?.();
+      unsubscribeDevicesRef.current = null;
 
       if (!nextUser) {
         setUser(null);
         setAccount(null);
+        setDeviceStatus('idle');
+        setUserDevices(null);
+        setBlockedByDevice(null);
+        setDeviceError(null);
+        setDeviceRetrying(false);
         setAuthLoading(false);
         return;
       }
 
       setUser(nextUser);
+      setDeviceStatus('checking');
+      setBlockedByDevice(null);
+      setDeviceError(null);
       setAuthError(null);
 
-      void ensureUserAccountDoc(nextUser)
+      const accountPromise = ensureUserAccountDoc(nextUser)
         .then((docData) => {
-          if (cancelled) return;
+          if (authRunIdRef.current !== runId) return;
           setAccount(docData);
-          setAuthLoading(false);
           unsubscribeDoc = subscribeUserAccount(
             nextUser,
             (liveDoc) => {
-              if (!cancelled) setAccount(liveDoc);
+              if (authRunIdRef.current === runId) {
+                setAccount(liveDoc);
+              }
             },
             () => {
               // Keep last known account snapshot on transient listener errors
@@ -134,22 +273,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           );
         })
         .catch((err) => {
-          if (cancelled) return;
-          setAuthLoading(false);
+          if (authRunIdRef.current !== runId) return;
           setAuthError(
             err instanceof Error
               ? `No se pudo cargar tu perfil de cuenta: ${err.message}`
               : 'No se pudo cargar tu perfil de cuenta.'
           );
         });
+
+      const devicePromise = runDeviceVerification(nextUser, runId);
+
+      void Promise.allSettled([accountPromise, devicePromise]).then(() => {
+        if (authRunIdRef.current === runId) {
+          setAuthLoading(false);
+        }
+      });
     });
 
     return () => {
-      cancelled = true;
+      authRunIdRef.current += 1;
       unsubscribeAuth();
       unsubscribeDoc?.();
+      unsubscribeDevicesRef.current?.();
+      unsubscribeDevicesRef.current = null;
     };
-  }, []);
+  }, [runDeviceVerification]);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
@@ -229,12 +377,71 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const signOutUser = useCallback(async () => {
     if (!firebaseAuth) return;
+    unsubscribeDevicesRef.current?.();
+    unsubscribeDevicesRef.current = null;
     setAuthError(null);
     await signOut(firebaseAuth);
     setAccount(null);
     setUser(null);
+    setDeviceStatus('idle');
+    setUserDevices(null);
+    setBlockedByDevice(null);
+    setDeviceError(null);
+    setDeviceRetrying(false);
     setUpgradeModalFeature(null);
   }, []);
+
+  const retryDeviceVerification = useCallback(async () => {
+    if (!user) return;
+    const runId = authRunIdRef.current;
+    setDeviceRetrying(true);
+    setDeviceError(null);
+    try {
+      await runDeviceVerification(user, runId);
+    } finally {
+      if (authRunIdRef.current === runId) {
+        setDeviceRetrying(false);
+      }
+    }
+  }, [user, runDeviceVerification]);
+
+  const unlinkDeviceSlot = useCallback(
+    async (category: DeviceCategory): Promise<UnlinkDeviceResult> => {
+      if (!user || !deviceFingerprint || deviceStatus !== 'authorized') {
+        return {
+          success: false,
+          error:
+            'Solo un dispositivo autorizado puede desvincular equipos de esta cuenta.',
+          quota: computeUnlinkQuota(userDevices?.unlinkHistory ?? []),
+        };
+      }
+
+      const isSelf = category === deviceFingerprint.deviceType;
+      selfUnlinkingRef.current = isSelf;
+      try {
+        const result = await unlinkDevice(
+          user.uid,
+          category,
+          deviceFingerprint
+        );
+        if (result.devices) {
+          setUserDevices(result.devices);
+        }
+        if (result.success && result.unlinkedSelf) {
+          await signOutUser();
+        }
+        return result;
+      } finally {
+        selfUnlinkingRef.current = false;
+      }
+    },
+    [user, deviceFingerprint, deviceStatus, userDevices, signOutUser]
+  );
+
+  const unlinkQuotaStatus = useMemo(
+    () => computeUnlinkQuota(userDevices?.unlinkHistory ?? []),
+    [userDevices]
+  );
 
   const getIdToken = useCallback(
     async (forceRefresh = false) => {
@@ -297,12 +504,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authLoading,
         authError,
         upgradeModalFeature,
+        deviceStatus,
+        deviceFingerprint,
+        userDevices,
+        blockedByDevice,
+        deviceError,
+        deviceRetrying,
+        unlinkQuotaStatus,
         clearAuthError,
         signInWithEmail,
         registerWithEmail,
         signInWithGoogle,
         resetPassword,
         signOutUser,
+        retryDeviceVerification,
+        unlinkDeviceSlot,
         getIdToken,
         canUseFeature,
         consumeFeature,

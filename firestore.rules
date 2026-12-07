@@ -2,6 +2,60 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isValidDeviceSlot(slot) {
+      return slot == null
+        || (slot is map
+          && slot.keys().hasAll(['machineHash', 'deviceName', 'linkedAt', 'lastActive'])
+          && slot.keys().hasOnly(['machineHash', 'deviceName', 'linkedAt', 'lastActive'])
+          && slot.machineHash is string
+          && slot.machineHash.size() == 64
+          && slot.deviceName is string
+          && slot.deviceName.size() > 0
+          && slot.deviceName.size() <= 80
+          && slot.linkedAt is number
+          && slot.lastActive is number
+          && slot.lastActive >= slot.linkedAt);
+    }
+
+    function hasValidUserDevicesShape(data) {
+      return data.keys().hasAll(['desktop', 'tablet', 'mobile', 'unlinkHistory'])
+        && data.keys().hasOnly(['desktop', 'tablet', 'mobile', 'unlinkHistory', 'updatedAt'])
+        && isValidDeviceSlot(data.desktop)
+        && isValidDeviceSlot(data.tablet)
+        && isValidDeviceSlot(data.mobile)
+        && data.unlinkHistory is list;
+    }
+
+    function validSlotTransition(oldSlot, newSlot) {
+      return (oldSlot == null && isValidDeviceSlot(newSlot))
+        || (oldSlot != null && newSlot == null)
+        || (oldSlot != null
+          && newSlot != null
+          && isValidDeviceSlot(newSlot)
+          && newSlot.machineHash == oldSlot.machineHash
+          && newSlot.linkedAt == oldSlot.linkedAt
+          && newSlot.lastActive >= oldSlot.lastActive);
+    }
+
+    function countUnlinks(oldData, newData) {
+      return (oldData.desktop != null && newData.desktop == null ? 1 : 0)
+        + (oldData.tablet != null && newData.tablet == null ? 1 : 0)
+        + (oldData.mobile != null && newData.mobile == null ? 1 : 0);
+    }
+
+    function isValidUnlinkHistoryAppend(oldHist, newHist) {
+      return oldHist is list
+        && newHist is list
+        && newHist.size() == oldHist.size() + 1
+        && (oldHist.size() < 1 || newHist[oldHist.size() - 1] == oldHist[oldHist.size() - 1])
+        && (oldHist.size() < 2
+          || (newHist[oldHist.size() - 2] == oldHist[oldHist.size() - 2]
+            && oldHist[oldHist.size() - 2] < request.time.toMillis() - 2592000000))
+        && newHist[newHist.size() - 1] is number
+        && newHist[newHist.size() - 1] >= request.time.toMillis() - 86400000
+        && newHist[newHist.size() - 1] <= request.time.toMillis() + 86400000;
+    }
+
     match /users/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
 
@@ -26,6 +80,30 @@ service cloud.firestore {
         && request.resource.data.usage.pngCount >= resource.data.usage.pngCount
         && request.resource.data.usage.pptCount >= resource.data.usage.pptCount
         && request.resource.data.usage.playerSheetDownloadCount >= resource.data.usage.playerSheetDownloadCount;
+
+      allow delete: if false;
+    }
+
+    match /user_devices/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && hasValidUserDevicesShape(request.resource.data)
+        && request.resource.data.unlinkHistory.size() == 0;
+
+      allow update: if request.auth != null
+        && request.auth.uid == uid
+        && hasValidUserDevicesShape(request.resource.data)
+        && validSlotTransition(resource.data.desktop, request.resource.data.desktop)
+        && validSlotTransition(resource.data.tablet, request.resource.data.tablet)
+        && validSlotTransition(resource.data.mobile, request.resource.data.mobile)
+        && (
+          (countUnlinks(resource.data, request.resource.data) == 0
+            && request.resource.data.unlinkHistory == resource.data.unlinkHistory)
+          || (countUnlinks(resource.data, request.resource.data) == 1
+            && isValidUnlinkHistoryAppend(resource.data.unlinkHistory, request.resource.data.unlinkHistory))
+        );
 
       allow delete: if false;
     }

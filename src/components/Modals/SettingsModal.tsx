@@ -10,11 +10,23 @@ import {
   LogOut,
   User as UserIcon,
   Sparkles,
+  Monitor,
+  Tablet,
+  Smartphone,
+  ShieldCheck,
+  Unlink,
+  Loader2,
+  AlertTriangle,
+  CheckCircle2,
 } from 'lucide-react';
 import { TrainerProfile } from '../../types/tactical';
 import { FREE_PLAN_LIMITS } from '../../types/subscription';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeMultilineText, sanitizeText } from '../../utils/sanitize';
+import {
+  DEVICE_CATEGORY_META,
+  DeviceCategory,
+} from '../../utils/deviceFingerprint';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -28,6 +40,35 @@ interface SettingsModalProps {
   onUpdateProfileContext: (aiContextualMemory: string) => void;
 }
 
+const ORDERED_DEVICE_CATEGORIES: DeviceCategory[] = ['desktop', 'tablet', 'mobile'];
+
+function formatDeviceTimestamp(timestamp: number): string {
+  try {
+    return new Intl.DateTimeFormat('es-ES', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    }).format(new Date(timestamp));
+  } catch {
+    return '-';
+  }
+}
+
+function formatUnlinkNextDate(timestamp: number): string {
+  try {
+    return new Intl.DateTimeFormat('es-ES', {
+      dateStyle: 'medium',
+    }).format(new Date(timestamp));
+  } catch {
+    return 'próximamente';
+  }
+}
+
+function renderDeviceSlotIcon(category: DeviceCategory, className: string) {
+  if (category === 'desktop') return <Monitor className={className} />;
+  if (category === 'tablet') return <Tablet className={className} />;
+  return <Smartphone className={className} />;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
@@ -39,17 +80,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCreateProfile,
   onUpdateProfileContext,
 }) => {
-  const { user, account, signOutUser, openUpgradeModal } = useAuth();
+  const {
+    user,
+    account,
+    deviceFingerprint,
+    userDevices,
+    unlinkQuotaStatus,
+    unlinkDeviceSlot,
+    signOutUser,
+    openUpgradeModal,
+  } = useAuth();
   const [newName, setNewName] = useState('');
   const [newClub, setNewClub] = useState('');
   const [contextNotes, setContextNotes] = useState(
     activeProfile.preferences.aiContextualMemory || ''
   );
+  const [confirmUnlinkCategory, setConfirmUnlinkCategory] =
+    useState<DeviceCategory | null>(null);
+  const [unlinkingCategory, setUnlinkingCategory] =
+    useState<DeviceCategory | null>(null);
+  const [deviceFeedback, setDeviceFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   if (!isOpen) return null;
 
   const isPro = account?.plan === 'pro';
   const usage = account?.usage;
+
+  const handleConfirmUnlink = async (category: DeviceCategory) => {
+    if (unlinkingCategory !== null) return;
+    setDeviceFeedback(null);
+    setUnlinkingCategory(category);
+    try {
+      const res = await unlinkDeviceSlot(category);
+      if (!res.success) {
+        setDeviceFeedback({
+          type: 'error',
+          text: res.error || 'No se pudo desvincular el dispositivo.',
+        });
+        setConfirmUnlinkCategory(null);
+        return;
+      }
+
+      setConfirmUnlinkCategory(null);
+      if (res.unlinkedSelf) {
+        onClose();
+        return;
+      }
+
+      setDeviceFeedback({
+        type: 'success',
+        text: `Cupo de ${DEVICE_CATEGORY_META[category].label} liberado correctamente.`,
+      });
+    } finally {
+      setUnlinkingCategory(null);
+    }
+  };
 
   const handleCreateProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,6 +248,175 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>Cerrar sesión</span>
               </button>
             </div>
+          </div>
+
+          {/* Linked Devices & Controlled Unlink (Max 1 PC + 1 Tablet + 1 Phone) */}
+          <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  <span>Dispositivos vinculados</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Máximo 1 PC, 1 Tablet y 1 Teléfono por cuenta
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center px-2.5 py-1 rounded-full border text-[11px] font-bold shrink-0 ${
+                  unlinkQuotaStatus.remaining > 0
+                    ? 'bg-emerald-950/50 border-emerald-600/50 text-emerald-300'
+                    : 'bg-amber-950/50 border-amber-600/50 text-amber-300'
+                }`}
+              >
+                Desvinculaciones: {unlinkQuotaStatus.remaining}/{unlinkQuotaStatus.limit} (30 días)
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              {ORDERED_DEVICE_CATEGORIES.map((category) => {
+                const slot = userDevices?.[category] ?? null;
+                const meta = DEVICE_CATEGORY_META[category];
+                const isCurrentDevice =
+                  slot !== null &&
+                  deviceFingerprint !== null &&
+                  slot.machineHash === deviceFingerprint.machineHash;
+                const isConfirming = confirmUnlinkCategory === category;
+                const isUnlinking = unlinkingCategory === category;
+
+                return (
+                  <div
+                    key={category}
+                    className={`p-2.5 rounded-xl border transition-colors ${
+                      isCurrentDevice
+                        ? 'bg-emerald-950/25 border-emerald-600/50'
+                        : 'bg-slate-900/90 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
+                            slot
+                              ? isCurrentDevice
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-slate-800 border-slate-700 text-slate-200'
+                              : 'bg-slate-950 border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {renderDeviceSlotIcon(category, 'w-4 h-4')}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-bold text-white">
+                              {meta.label}
+                            </span>
+                            {isCurrentDevice && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                                Este dispositivo
+                              </span>
+                            )}
+                          </div>
+                          {slot ? (
+                            <div className="text-[11px] text-slate-300 truncate">
+                              {slot.deviceName} · Última actividad:{' '}
+                              {formatDeviceTimestamp(slot.lastActive)}
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-400">
+                              Espacio disponible
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {slot ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeviceFeedback(null);
+                            setConfirmUnlinkCategory(isConfirming ? null : category);
+                          }}
+                          disabled={
+                            !unlinkQuotaStatus.canUnlink || unlinkingCategory !== null
+                          }
+                          className="min-h-[34px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-red-950/70 disabled:opacity-45 disabled:hover:bg-slate-800 border border-slate-700 hover:border-red-700/70 text-[11px] font-bold text-slate-200 hover:text-red-200 flex items-center gap-1.5 shrink-0 touch-manipulation transition-colors"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>Desvincular</span>
+                        </button>
+                      ) : (
+                        <span className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[10px] font-semibold text-emerald-400 shrink-0">
+                          Libre
+                        </span>
+                      )}
+                    </div>
+
+                    {isConfirming && slot && (
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <p className="text-[11px] text-amber-200 leading-snug">
+                          ¿Desvincular este equipo? Usará 1 de tus 2 desvinculaciones cada 30 días.
+                          {isCurrentDevice && ' Se cerrará tu sesión actual.'}
+                        </p>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleConfirmUnlink(category);
+                            }}
+                            disabled={isUnlinking}
+                            className="min-h-[32px] px-3 py-1 rounded-lg bg-red-700 hover:bg-red-600 disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5 touch-manipulation"
+                          >
+                            {isUnlinking && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            )}
+                            <span>Confirmar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmUnlinkCategory(null)}
+                            disabled={isUnlinking}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 text-[11px] font-semibold touch-manipulation"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {!unlinkQuotaStatus.canUnlink && unlinkQuotaStatus.nextAvailableAt && (
+              <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-600/50 text-[11px] text-amber-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Alcanzaste el límite de 2 desvinculaciones cada 30 días. Podrás desvincular otro equipo a partir del{' '}
+                  <strong className="text-white">
+                    {formatUnlinkNextDate(unlinkQuotaStatus.nextAvailableAt)}
+                  </strong>
+                  .
+                </span>
+              </div>
+            )}
+
+            {deviceFeedback && (
+              <div
+                className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                  deviceFeedback.type === 'success'
+                    ? 'bg-emerald-950/50 border-emerald-600/50 text-emerald-200'
+                    : 'bg-red-950/50 border-red-700/60 text-red-200'
+                }`}
+              >
+                {deviceFeedback.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                )}
+                <span>{deviceFeedback.text}</span>
+              </div>
+            )}
           </div>
 
           {/* Trainer Profile Management (Directive 11) */}

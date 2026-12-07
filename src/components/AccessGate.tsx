@@ -5,7 +5,9 @@ import {
   EyeOff,
   Loader2,
   Lock,
+  LogOut,
   Mail,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   UserPlus,
@@ -17,6 +19,7 @@ import {
   missingFirebaseEnvVars,
 } from '../services/firebaseClient';
 import { sanitizeEmailInput, sanitizeText } from '../utils/sanitize';
+import { DeviceLimitModal } from './Modals/DeviceLimitModal';
 
 type AuthTab = 'login' | 'register';
 
@@ -33,11 +36,19 @@ export const AccessGate: React.FC<AccessGateProps> = ({
     user,
     authLoading,
     authError,
+    deviceStatus,
+    deviceFingerprint,
+    userDevices,
+    blockedByDevice,
+    deviceError,
+    deviceRetrying,
     clearAuthError,
     signInWithEmail,
     registerWithEmail,
     signInWithGoogle,
     resetPassword,
+    retryDeviceVerification,
+    signOutUser,
   } = useAuth();
 
   const [tab, setTab] = useState<AuthTab>('login');
@@ -94,6 +105,88 @@ export const AccessGate: React.FC<AccessGateProps> = ({
   }
 
   if (user) {
+    if (deviceStatus === 'idle' || deviceStatus === 'checking') {
+      return (
+        <main className="h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+            <p className="text-xs font-semibold text-slate-300">
+              Verificando sesión y dispositivo autorizado...
+            </p>
+          </div>
+        </main>
+      );
+    }
+
+    if (deviceStatus === 'blocked' && deviceFingerprint && blockedByDevice) {
+      return (
+        <DeviceLimitModal
+          userEmail={user.email || ''}
+          currentFingerprint={deviceFingerprint}
+          occupyingDevice={blockedByDevice}
+          userDevices={userDevices}
+          retrying={deviceRetrying}
+          onRetry={() => {
+            void retryDeviceVerification();
+          }}
+          onSignOut={() => {
+            void signOutUser();
+          }}
+        />
+      );
+    }
+
+    if (deviceStatus !== 'authorized') {
+      return (
+        <main
+          role="alertdialog"
+          aria-modal="true"
+          className="min-h-[100dvh] w-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-slate-900 border border-amber-500/50 rounded-2xl p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2.5 text-amber-300">
+              <ShieldAlert className="w-5 h-5 shrink-0" />
+              <h1 className="text-base font-bold text-white">
+                No se pudo validar el dispositivo
+              </h1>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {deviceError ||
+                'No se pudo confirmar la autorización de este dispositivo. Comprueba tu conexión e intenta nuevamente.'}
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  void retryDeviceVerification();
+                }}
+                disabled={deviceRetrying}
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2 touch-manipulation"
+              >
+                {deviceRetrying ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-4 h-4" />
+                )}
+                <span>Reintentar verificación</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void signOutUser();
+                }}
+                disabled={deviceRetrying}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-red-950/70 disabled:opacity-60 border border-slate-700 hover:border-red-700/70 text-slate-200 hover:text-red-200 text-xs font-bold flex items-center justify-center gap-2 touch-manipulation"
+              >
+                <LogOut className="w-4 h-4" />
+                <span>Cerrar sesión</span>
+              </button>
+            </div>
+          </div>
+        </main>
+      );
+    }
+
     return <>{children}</>;
   }
 
