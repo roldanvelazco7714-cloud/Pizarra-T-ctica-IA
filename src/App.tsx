@@ -1469,7 +1469,7 @@ export function App() {
             {viewMode === '3d' ? (
               <Suspense
                 fallback={
-                  <div className="w-full h-full rounded-xl border border-emerald-900/70 bg-slate-950 flex items-center justify-center text-xs font-semibold text-emerald-300">
+                  <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950 flex items-center justify-center text-xs font-semibold text-emerald-300">
                     Cargando motor táctico 3D...
                   </div>
                 }

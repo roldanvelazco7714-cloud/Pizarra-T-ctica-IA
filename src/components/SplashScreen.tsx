@@ -115,8 +115,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onComplete }) => {
         {/* Synchronized Asset Preload Progress Bar */}
         <div className="w-52 sm:w-64 h-1.5 bg-slate-800/90 rounded-full overflow-hidden border border-slate-700/70 mt-1">
           <div
-            className="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 rounded-full transition-all duration-500 ease-out"
-            style={{ width: `${progress}%` }}
+            className="h-full w-full origin-left bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-400 rounded-full transition-transform duration-500 ease-out"
+            style={{ transform: `scaleX(${progress / 100})` }}
           />
         </div>
       </div>

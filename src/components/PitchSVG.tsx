@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback, useMemo, useEffect } from 'react';
+import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffect } from 'react';
 import {
   EquipmentType,
   PitchArrow,
@@ -378,7 +378,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   const moveRafRef = useRef<number>(0);
 
   // Lock wrapper dimensions strictly to 1000:650 aspect ratio so preview and Canvas export align 1:1
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = outerRef.current;
     if (!el) return;
 
@@ -827,18 +827,27 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   return (
     <div
       ref={outerRef}
-      className="relative w-full h-full flex items-center justify-center overflow-hidden"
+      style={{ containerType: 'size' }}
+      className="relative flex-1 w-full h-full min-h-0 flex items-center justify-center overflow-hidden"
     >
       <div
         ref={boardCaptureRef}
         style={
           boxSize
-            ? { width: `${boxSize.width}px`, height: `${boxSize.height}px` }
-            : undefined
+            ? {
+                width: `${boxSize.width}px`,
+                height: `${boxSize.height}px`,
+                aspectRatio: `${VIEW_W} / ${VIEW_H}`,
+              }
+            : {
+                aspectRatio: `${VIEW_W} / ${VIEW_H}`,
+                width: `min(100cqw, calc(100cqh * ${VIEW_W} / ${VIEW_H}))`,
+                height: `min(100cqh, calc(100cqw * ${VIEW_H} / ${VIEW_W}))`,
+                maxWidth: '100%',
+                maxHeight: '100%',
+              }
         }
-        className={`relative rounded-xl overflow-hidden shadow-2xl border border-emerald-900/70 ${
-          boxSize ? '' : 'w-full h-full'
-        }`}
+        className="relative rounded-xl overflow-hidden shadow-2xl border border-emerald-900/70 bg-emerald-950/40 shrink-0"
       >
         <svg
           ref={svgRef}

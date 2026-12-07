@@ -51,5 +51,14 @@ export default defineConfig({
         ]
       }
     })
-  ]
+  ],
+  build: {
+    minify: 'esbuild',
+    cssMinify: true,
+    target: 'es2020',
+    sourcemap: false
+  },
+  esbuild: {
+    drop: ['debugger']
+  }
 });

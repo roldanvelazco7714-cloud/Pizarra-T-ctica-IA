@@ -955,7 +955,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     }, [players, balls, equipment, teamAppearance]);
 
     return (
-      <div className="relative w-full h-full rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">
+      <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
         {/* Interactive 3D Camera Presets Bar */}
