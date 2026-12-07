@@ -650,6 +650,43 @@ export function addValidatedZoneToState(
 }
 
 /**
+ * Updates an existing zone in place without changing array length/order so undo remains intact.
+ */
+export function updateZoneInState(state: BoardState, updatedZone: PitchZone): BoardState {
+  const validated = sanitizeZone(updatedZone);
+  if (!validated) return state;
+
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    zonas: frame.zonas.map((z) => (z.id === validated.id ? validated : z)),
+  }));
+}
+
+/**
+ * Updates an existing arrow/stroke in place without changing array length/order so undo remains intact.
+ */
+export function updateArrowInState(state: BoardState, updatedArrow: PitchArrow): BoardState {
+  const safeArrow: PitchArrow = {
+    ...updatedArrow,
+    x1: clampNormX(updatedArrow.x1),
+    y1: clampNormY(updatedArrow.y1),
+    x2: clampNormX(updatedArrow.x2),
+    y2: clampNormY(updatedArrow.y2),
+    ...(typeof updatedArrow.cx === 'number' && Number.isFinite(updatedArrow.cx)
+      ? { cx: clampNormX(updatedArrow.cx) }
+      : {}),
+    ...(typeof updatedArrow.cy === 'number' && Number.isFinite(updatedArrow.cy)
+      ? { cy: clampNormY(updatedArrow.cy) }
+      : {}),
+  };
+
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    flechas: frame.flechas.map((a) => (a.id === safeArrow.id ? safeArrow : a)),
+  }));
+}
+
+/**
  * Adds a validated free-text annotation to the active frame (Directive 12).
  */
 export function addTextAnnotationToState(

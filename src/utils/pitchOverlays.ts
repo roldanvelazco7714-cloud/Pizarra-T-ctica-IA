@@ -28,9 +28,12 @@ export function isHalfOrAreaMode(mode: PitchMode): boolean {
   return mode === 'media' || mode === 'media_carriles' || mode === 'area';
 }
 
-export function hasFourLanes(mode: PitchMode): boolean {
+export function hasFiveLanes(mode: PitchMode): boolean {
   return mode === 'f11_carriles' || mode === 'media_carriles';
 }
+
+/** Backward-compatible alias for `hasFiveLanes`. */
+export const hasFourLanes = hasFiveLanes;
 
 export function getBasePitchMode(mode: PitchMode): BasePitchMode {
   if (mode === 'f11_carriles') return 'f11';
@@ -63,7 +66,8 @@ export function getPlayableViewBoxRect(
 
 /**
  * Computes exact non-mirrored 2D/3D/Export overlay geometry (in 1000x650 viewBox space)
- * for 4 longitudinal lanes (Carril 1..4) and 3 equal tactical thirds (Zona 1..3).
+ * for 5 clean longitudinal tactical lanes (4 dashed lines aligned with penalty & goal boxes, zero text badges)
+ * and 3 equal tactical thirds (Zona 1..3).
  */
 export function getPitchOverlayGeometry(
   pitchMode: PitchMode,
@@ -73,33 +77,37 @@ export function getPitchOverlayGeometry(
   const playableBox = getPlayableViewBoxRect(pitchMode, isPitchFlipped);
   const { xMin, xMax, yMin, yMax } = playableBox;
   const spanX = xMax - xMin;
-  const spanY = yMax - yMin;
 
   const laneLines: OverlayLine[] = [];
   const laneLabels: OverlayLabel[] = [];
 
-  if (hasFourLanes(pitchMode)) {
-    const laneH = spanY / 4;
-    for (let i = 1; i <= 3; i++) {
-      const ly = Number((yMin + laneH * i).toFixed(2));
-      laneLines.push({ x1: xMin, y1: ly, x2: xMax, y2: ly });
-    }
-
+  if (hasFiveLanes(pitchMode)) {
     const base = getBasePitchMode(pitchMode);
-    const labelX =
-      base === 'media'
-        ? isPitchFlipped
-          ? 865
-          : 135
-        : 260;
-
-    for (let i = 0; i < 4; i++) {
-      const cy = Number((yMin + laneH * (i + 0.5)).toFixed(2));
-      laneLabels.push({
-        text: `Carril ${i + 1}`,
-        x: labelX,
-        y: cy,
-      });
+    if (base === 'f11') {
+      // 4 lines aligned to Área Grande (150, 500) & Área Chica (242, 408) -> 5 clean lanes
+      laneLines.push(
+        { x1: 35, y1: 150, x2: 965, y2: 150 },
+        { x1: 35, y1: 242, x2: 965, y2: 242 },
+        { x1: 35, y1: 408, x2: 965, y2: 408 },
+        { x1: 35, y1: 500, x2: 965, y2: 500 }
+      );
+    } else if (base === 'media') {
+      // Half pitch: outer lines meet penalty box edge (x=680 normal, x=320 flipped); inner lines run full length
+      if (isPitchFlipped) {
+        laneLines.push(
+          { x1: 320, y1: 120, x2: 960, y2: 120 },
+          { x1: 45, y1: 218, x2: 960, y2: 218 },
+          { x1: 45, y1: 432, x2: 960, y2: 432 },
+          { x1: 320, y1: 530, x2: 960, y2: 530 }
+        );
+      } else {
+        laneLines.push(
+          { x1: 40, y1: 120, x2: 680, y2: 120 },
+          { x1: 40, y1: 218, x2: 955, y2: 218 },
+          { x1: 40, y1: 432, x2: 955, y2: 432 },
+          { x1: 40, y1: 530, x2: 680, y2: 530 }
+        );
+      }
     }
   }
 
@@ -184,7 +192,7 @@ function drawPillLabelCanvas(
 }
 
 /**
- * Renders 4-lane dividers & 3-thirds tactical dividers onto a 2D canvas
+ * Renders 5-lane dividers (without text labels) & 3-thirds tactical dividers onto a 2D canvas
  * (used by Pitch3DView turf texture and Canvas 2D video/PDF/PNG export).
  */
 export function drawPitchOverlaysCanvas(
@@ -198,7 +206,7 @@ export function drawPitchOverlaysCanvas(
 
   if (geom.laneLines.length > 0) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.44)';
     ctx.lineWidth = 1.8 * scale;
     ctx.setLineDash([9 * scale, 7 * scale]);
     ctx.lineDashOffset = 0;
@@ -209,16 +217,6 @@ export function drawPitchOverlaysCanvas(
       ctx.stroke();
     }
     ctx.restore();
-
-    for (const lbl of geom.laneLabels) {
-      drawPillLabelCanvas(
-        ctx,
-        lbl,
-        'rgba(255, 255, 255, 0.28)',
-        'rgba(248, 250, 252, 0.92)',
-        scale
-      );
-    }
   }
 
   if (geom.thirdLines.length > 0) {

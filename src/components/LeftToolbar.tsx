@@ -17,10 +17,16 @@ import {
   LayoutGrid,
   Pentagon,
   Square,
+  Triangle,
   PanelLeftOpen,
   PanelLeftClose,
 } from 'lucide-react';
-import { EquipmentType, ToolMode, ZoneShapeMode } from '../types/tactical';
+import {
+  EquipmentType,
+  ToolMode,
+  ZoneShapeMode,
+  ZoneStrokeStyle,
+} from '../types/tactical';
 import { EquipmentSelectorPopover } from './EquipmentSelectorPopover';
 
 interface LeftToolbarProps {
@@ -36,6 +42,8 @@ interface LeftToolbarProps {
   onSelectShapeStrokeColor: (color: string) => void;
   shapeFillOpacity: number;
   onChangeShapeFillOpacity: (opacity: number) => void;
+  shapeStrokeStyle: ZoneStrokeStyle;
+  onSelectShapeStrokeStyle: (style: ZoneStrokeStyle) => void;
   activePlacementType: EquipmentType | null;
   onSelectEquipmentForPlacement: (type: EquipmentType) => void;
   onAddEquipmentToCenter: (type: EquipmentType) => void;
@@ -85,6 +93,8 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
   onSelectShapeStrokeColor,
   shapeFillOpacity,
   onChangeShapeFillOpacity,
+  shapeStrokeStyle,
+  onSelectShapeStrokeStyle,
   activePlacementType,
   onSelectEquipmentForPlacement,
   onAddEquipmentToCenter,
@@ -128,6 +138,7 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
     { id: 'zona', label: 'Zona / Polígono', shortLabel: 'Zona', icon: <SquareDashed className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'rectangulo', label: 'Rectángulo Configurable', shortLabel: 'Rect.', icon: <Square className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'elipse', label: 'Elipse / Círculo Configurable', shortLabel: 'Elipse', icon: <Circle className="w-4 h-4 md:w-5 md:h-5" /> },
+    { id: 'triangulo', label: 'Triángulo Configurable', shortLabel: 'Triáng.', icon: <Triangle className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'texto', label: 'Texto Libre en Campo', shortLabel: 'Texto', icon: <Type className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'borrador', label: 'Borrador', shortLabel: 'Borrar', icon: <Eraser className="w-4 h-4 md:w-5 md:h-5" /> },
   ];
@@ -219,8 +230,11 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
         </div>
       )}
 
-      {/* Configurable Shape Style Controls (Fill, Stroke, Opacity) */}
-      {(toolMode === 'rectangulo' || toolMode === 'elipse' || toolMode === 'zona') && (
+      {/* Configurable Shape Style Controls (Fill, Stroke, Opacity & Line Pattern) */}
+      {(toolMode === 'rectangulo' ||
+        toolMode === 'elipse' ||
+        toolMode === 'triangulo' ||
+        toolMode === 'zona') && (
         <div className="w-full bg-slate-950 border border-slate-800 rounded-xl p-1.5 space-y-1.5">
           <div className="flex items-center justify-between gap-1">
             <label htmlFor="shape-fill-color" className="text-[9px] font-bold text-slate-300" title="Color de relleno">
@@ -269,6 +283,34 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
               title="Opacidad de relleno"
               className="w-full accent-emerald-500 h-1.5 cursor-pointer"
             />
+          </div>
+          <div className="grid grid-cols-2 gap-1 pt-0.5" role="group" aria-label="Tipo de contorno">
+            <button
+              type="button"
+              onClick={() => onSelectShapeStrokeStyle('solid')}
+              aria-pressed={shapeStrokeStyle === 'solid'}
+              title="Contorno continuo"
+              className={`min-h-[26px] rounded-md text-[9px] font-bold transition-colors touch-manipulation ${
+                shapeStrokeStyle === 'solid'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              Cont.
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectShapeStrokeStyle('dashed')}
+              aria-pressed={shapeStrokeStyle === 'dashed'}
+              title="Contorno punteado"
+              className={`min-h-[26px] rounded-md text-[9px] font-bold transition-colors touch-manipulation ${
+                shapeStrokeStyle === 'dashed'
+                  ? 'bg-emerald-700 text-white'
+                  : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              Punt.
+            </button>
           </div>
         </div>
       )}

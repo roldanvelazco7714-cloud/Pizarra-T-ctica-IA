@@ -9,9 +9,11 @@ import {
   PitchPlayer,
   PitchTextAnnotation,
   PitchZone,
+  SelectedBoardItem,
   TeamAppearance,
   ToolMode,
   ZoneShapeMode,
+  ZoneStrokeStyle,
 } from '../types/tactical';
 import {
   VIEW_W,
@@ -33,9 +35,17 @@ import {
   isHalfOrAreaMode,
 } from '../utils/pitchOverlays';
 import {
+  ArrowEditHandle,
+  BoxResizeHandle,
   computeCurvedArrowGeometry,
   computeDefaultCurveControlPoint,
   computeZigzagArrowGeometry,
+  getTriangleVertices,
+  movePolygonVertex,
+  resizeBoxZone,
+  translateArrow,
+  translateZone,
+  updateArrowHandle,
 } from '../utils/drawingGeometry';
 import { resolveSmartPassTrajectories } from '../engine/smartPassing';
 import { sanitizeText } from '../utils/sanitize';
@@ -66,6 +76,7 @@ interface PitchSVGProps {
   shapeFillColor: string;
   shapeStrokeColor: string;
   shapeFillOpacity: number;
+  shapeStrokeStyle: ZoneStrokeStyle;
   players: PitchPlayer[];
   balls: PitchBall[];
   prevFrameBalls?: ReadonlyArray<PitchBall>;
@@ -82,13 +93,15 @@ interface PitchSVGProps {
   transitionMs: number;
   placementEquipment?: EquipmentType | null;
   onPlaceEquipmentAt?: (type: EquipmentType, x: number, y: number) => void;
-  selectedItem: { kind: 'player' | 'ball' | 'equipment' | 'text'; id: string } | null;
-  onSelectItem: (item: { kind: 'player' | 'ball' | 'equipment' | 'text'; id: string } | null) => void;
+  selectedItem: SelectedBoardItem | null;
+  onSelectItem: (item: SelectedBoardItem | null) => void;
   onMovePlayer: (id: string, x: number, y: number) => void;
   onMoveBall: (id: string, x: number, y: number) => void;
   onMoveEquipment: (id: string, x: number, y: number) => void;
   onAddArrow: (arrow: Omit<PitchArrow, 'id'>) => void;
+  onUpdateArrow: (arrow: PitchArrow) => void;
   onAddZone: (zone: Omit<PitchZone, 'id'>) => void;
+  onUpdateZone: (zone: PitchZone) => void;
   onAddText: (text: Omit<PitchTextAnnotation, 'id'>) => void;
   onMoveText: (id: string, x: number, y: number) => void;
   onDeleteText: (id: string) => void;
@@ -292,7 +305,7 @@ const PitchMarkings = React.memo<{
       </>
     )}
 
-    {/* 4 Longitudinal Lanes Overlay (Carril 1..4) — non-mirrored labels */}
+    {/* 5 Clean Longitudinal Lanes Overlay (4 dashed lines, no text badges) */}
     {overlayGeom.laneLines.length > 0 && (
       <g>
         {overlayGeom.laneLines.map((ln, idx) => (
@@ -303,40 +316,10 @@ const PitchMarkings = React.memo<{
             x2={ln.x2}
             y2={ln.y2}
             stroke="#ffffff"
-            strokeOpacity="0.42"
+            strokeOpacity="0.44"
             strokeWidth="1.8"
             strokeDasharray="9 7"
           />
-        ))}
-        {overlayGeom.laneLabels.map((lbl) => (
-          <g key={lbl.text} transform={`translate(${lbl.x}, ${lbl.y})`}>
-            <rect
-              x="-32"
-              y="-10"
-              width="64"
-              height="20"
-              rx="6"
-              fill="#020617"
-              fillOpacity="0.68"
-              stroke="#ffffff"
-              strokeOpacity="0.28"
-              strokeWidth="1"
-            />
-            <text
-              x="0"
-              y="0.5"
-              textAnchor="middle"
-              dominantBaseline="central"
-              fill="#f8fafc"
-              fillOpacity="0.92"
-              stroke="none"
-              fontSize="11.5"
-              fontWeight="700"
-              fontFamily="system-ui, -apple-system, sans-serif"
-            >
-              {lbl.text}
-            </text>
-          </g>
         ))}
       </g>
     )}
@@ -426,6 +409,38 @@ type DragTarget =
   | { kind: 'ball'; id: string }
   | { kind: 'equipment'; id: string }
   | { kind: 'text'; id: string }
+  | {
+      kind: 'zone-move';
+      id: string;
+      originX: number;
+      originY: number;
+      initialZone: PitchZone;
+    }
+  | {
+      kind: 'zone-resize';
+      id: string;
+      handle: BoxResizeHandle;
+      initialZone: PitchZone;
+    }
+  | {
+      kind: 'zone-vertex';
+      id: string;
+      vertexIndex: number;
+      initialZone: PitchZone;
+    }
+  | {
+      kind: 'arrow-move';
+      id: string;
+      originX: number;
+      originY: number;
+      initialArrow: PitchArrow;
+    }
+  | {
+      kind: 'arrow-handle';
+      id: string;
+      handle: ArrowEditHandle;
+      initialArrow: PitchArrow;
+    }
   | null;
 
 const STROKE_TOOL_SET = new Set<ToolMode>([
@@ -490,6 +505,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   shapeFillColor,
   shapeStrokeColor,
   shapeFillOpacity,
+  shapeStrokeStyle,
   players,
   balls,
   prevFrameBalls,
@@ -512,7 +528,9 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   onMoveBall,
   onMoveEquipment,
   onAddArrow,
+  onUpdateArrow,
   onAddZone,
+  onUpdateZone,
   onAddText,
   onMoveText,
   onDeleteText,
@@ -539,7 +557,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     y1: number;
     x2: number;
     y2: number;
-    forma: 'rect' | 'ellipse';
+    forma: 'rect' | 'ellipse' | 'triangle';
   } | null>(null);
   const [polyPoints, setPolyPoints] = useState<Array<{ x: number; y: number }>>([]);
   const [draftText, setDraftText] = useState<{ x: number; y: number; value: string } | null>(null);
@@ -547,6 +565,9 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   const activePointerId = useRef<number | null>(null);
   const cachedCtmInverseRef = useRef<DOMMatrix | null>(null);
   const curveSamplesRef = useRef<Array<{ x: number; y: number }>>([]);
+  const hasMovedDragRef = useRef(false);
+  const dragStartCoordsRef = useRef<{ x: number; y: number }>({ x: 50, y: 50 });
+  const lastPolyTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const pendingMoveRef = useRef<{
     target: Exclude<DragTarget, null>;
     x: number;
@@ -589,6 +610,8 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       }
       pendingMoveRef.current = null;
       cachedCtmInverseRef.current = null;
+      hasMovedDragRef.current = false;
+      lastPolyTapRef.current = null;
       setDragging(null);
       setDraftArrow(null);
       setDraftRect(null);
@@ -601,11 +624,13 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   useEffect(() => {
     if (toolMode !== 'zona' || zoneShape !== 'polygon') {
       setPolyPoints((prev) => (prev.length > 0 ? [] : prev));
+      lastPolyTapRef.current = null;
     }
     if (
       toolMode !== 'rectangulo' &&
       toolMode !== 'elipse' &&
-      !(toolMode === 'zona' && (zoneShape === 'rect' || zoneShape === 'ellipse'))
+      toolMode !== 'triangulo' &&
+      !(toolMode === 'zona' && (zoneShape === 'rect' || zoneShape === 'ellipse' || zoneShape === 'triangle'))
     ) {
       setDraftRect(null);
     }
@@ -620,6 +645,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
 
   useEffect(() => {
     setPolyPoints((prev) => (prev.length > 0 ? [] : prev));
+    lastPolyTapRef.current = null;
     setDraftRect(null);
     setDraftArrow(null);
     setDraftText(null);
@@ -653,16 +679,57 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     if (!pending) return;
     pendingMoveRef.current = null;
 
-    if (pending.target.kind === 'player') {
-      onMovePlayer(pending.target.id, pending.x, pending.y);
-    } else if (pending.target.kind === 'ball') {
-      onMoveBall(pending.target.id, pending.x, pending.y);
-    } else if (pending.target.kind === 'equipment') {
-      onMoveEquipment(pending.target.id, pending.x, pending.y);
-    } else if (pending.target.kind === 'text') {
-      onMoveText(pending.target.id, pending.x, pending.y);
+    const target = pending.target;
+    if (target.kind === 'player') {
+      onMovePlayer(target.id, pending.x, pending.y);
+    } else if (target.kind === 'ball') {
+      onMoveBall(target.id, pending.x, pending.y);
+    } else if (target.kind === 'equipment') {
+      onMoveEquipment(target.id, pending.x, pending.y);
+    } else if (target.kind === 'text') {
+      onMoveText(target.id, pending.x, pending.y);
+    } else if (target.kind === 'zone-move') {
+      onUpdateZone(
+        translateZone(
+          target.initialZone,
+          pending.x - target.originX,
+          pending.y - target.originY
+        )
+      );
+    } else if (target.kind === 'zone-resize') {
+      onUpdateZone(
+        resizeBoxZone(target.initialZone, target.handle, pending.x, pending.y)
+      );
+    } else if (target.kind === 'zone-vertex') {
+      onUpdateZone(
+        movePolygonVertex(
+          target.initialZone,
+          target.vertexIndex,
+          pending.x,
+          pending.y
+        )
+      );
+    } else if (target.kind === 'arrow-move') {
+      onUpdateArrow(
+        translateArrow(
+          target.initialArrow,
+          pending.x - target.originX,
+          pending.y - target.originY
+        )
+      );
+    } else if (target.kind === 'arrow-handle') {
+      onUpdateArrow(
+        updateArrowHandle(target.initialArrow, target.handle, pending.x, pending.y)
+      );
     }
-  }, [onMovePlayer, onMoveBall, onMoveEquipment, onMoveText]);
+  }, [
+    onMovePlayer,
+    onMoveBall,
+    onMoveEquipment,
+    onMoveText,
+    onUpdateZone,
+    onUpdateArrow,
+  ]);
 
   const handleBackgroundPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -719,8 +786,21 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       return;
     }
 
+    if (toolMode === 'triangulo') {
+      activePointerId.current = e.pointerId;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDraftRect({
+        x1: coords.x,
+        y1: coords.y,
+        x2: coords.x,
+        y2: coords.y,
+        forma: 'triangle',
+      });
+      return;
+    }
+
     if (toolMode === 'zona') {
-      if (zoneShape === 'rect' || zoneShape === 'ellipse') {
+      if (zoneShape === 'rect' || zoneShape === 'ellipse' || zoneShape === 'triangle') {
         activePointerId.current = e.pointerId;
         e.currentTarget.setPointerCapture(e.pointerId);
         setDraftRect({
@@ -731,22 +811,32 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           forma: zoneShape,
         });
       } else {
-        if (polyPoints.length >= 3) {
-          const first = polyPoints[0];
-          const dist = Math.hypot(coords.x - first.x, coords.y - first.y);
-          if (dist < 4.5) {
-            const validatedZone = buildValidatedPolygonZone(polyPoints, shapeStrokeColor, {
-              fillColor: shapeFillColor,
-              strokeColor: shapeStrokeColor,
-              fillOpacity: shapeFillOpacity,
-            });
-            if (validatedZone) {
-              onAddZone(validatedZone);
-            }
-            setPolyPoints([]);
-            return;
+        const now = Date.now();
+        const prevTap = lastPolyTapRef.current;
+        const isDoubleTap =
+          prevTap !== null &&
+          now - prevTap.time <= 380 &&
+          Math.hypot(coords.x - prevTap.x, coords.y - prevTap.y) < 4.5;
+        const first = polyPoints[0];
+        const isNearFirst =
+          first !== undefined &&
+          Math.hypot(coords.x - first.x, coords.y - first.y) < 5.2;
+
+        if (polyPoints.length >= 3 && (isNearFirst || isDoubleTap)) {
+          const validatedZone = buildValidatedPolygonZone(polyPoints, shapeStrokeColor, {
+            fillColor: shapeFillColor,
+            strokeColor: shapeStrokeColor,
+            fillOpacity: shapeFillOpacity,
+            strokeStyle: shapeStrokeStyle,
+          });
+          if (validatedZone) {
+            onAddZone(validatedZone);
           }
+          setPolyPoints([]);
+          lastPolyTapRef.current = null;
+          return;
         }
+        lastPolyTapRef.current = { time: now, x: coords.x, y: coords.y };
         setPolyPoints((prev) => [...prev, coords]);
       }
     }
@@ -757,6 +847,17 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     const coords = getCoords(e);
 
     if (dragging) {
+      if (!hasMovedDragRef.current) {
+        if (
+          Math.hypot(
+            coords.x - dragStartCoordsRef.current.x,
+            coords.y - dragStartCoordsRef.current.y
+          ) < 0.25
+        ) {
+          return;
+        }
+        hasMovedDragRef.current = true;
+      }
       pendingMoveRef.current = { target: dragging, x: coords.x, y: coords.y };
       if (!moveRafRef.current) {
         moveRafRef.current = requestAnimationFrame(flushPendingMove);
@@ -810,7 +911,12 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
         cancelAnimationFrame(moveRafRef.current);
         moveRafRef.current = 0;
       }
-      flushPendingMove();
+      if (hasMovedDragRef.current) {
+        flushPendingMove();
+      } else {
+        pendingMoveRef.current = null;
+      }
+      hasMovedDragRef.current = false;
       cachedCtmInverseRef.current = null;
       setDragging(null);
       return;
@@ -862,10 +968,25 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           fillColor: shapeFillColor,
           strokeColor: shapeStrokeColor,
           fillOpacity: shapeFillOpacity,
+          strokeStyle: shapeStrokeStyle,
         });
       }
       setDraftRect(null);
     }
+  };
+
+  const captureDrag = (
+    e: React.PointerEvent,
+    nextDragging: Exclude<DragTarget, null>,
+    coords: { x: number; y: number }
+  ) => {
+    dragStartCoordsRef.current = coords;
+    hasMovedDragRef.current = false;
+    if (svgRef.current) {
+      activePointerId.current = e.pointerId;
+      svgRef.current.setPointerCapture(e.pointerId);
+    }
+    setDragging(nextDragging);
   };
 
   const startEntityDrag = (
@@ -890,11 +1011,128 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       return;
     }
     refreshCachedCtm();
-    if (svgRef.current) {
-      activePointerId.current = e.pointerId;
-      svgRef.current.setPointerCapture(e.pointerId);
+    const coords = getCoords(e);
+    captureDrag(e, { kind, id }, coords);
+  };
+
+  const startZoneMove = (e: React.PointerEvent, zone: PitchZone) => {
+    if (toolMode === 'borrador') {
+      e.stopPropagation();
+      onDeleteZone(zone.id);
+      return;
     }
-    setDragging({ kind, id });
+    if (toolMode !== 'mover') return;
+    e.stopPropagation();
+    onSelectItem({ kind: 'zone', id: zone.id });
+    refreshCachedCtm();
+    const coords = getCoords(e);
+    captureDrag(
+      e,
+      {
+        kind: 'zone-move',
+        id: zone.id,
+        originX: coords.x,
+        originY: coords.y,
+        initialZone: {
+          ...zone,
+          points: zone.points ? zone.points.map((pt) => ({ ...pt })) : undefined,
+        },
+      },
+      coords
+    );
+  };
+
+  const startZoneResize = (
+    e: React.PointerEvent,
+    zone: PitchZone,
+    handle: BoxResizeHandle
+  ) => {
+    if (toolMode !== 'mover') return;
+    e.stopPropagation();
+    onSelectItem({ kind: 'zone', id: zone.id });
+    refreshCachedCtm();
+    const coords = getCoords(e);
+    captureDrag(
+      e,
+      {
+        kind: 'zone-resize',
+        id: zone.id,
+        handle,
+        initialZone: { ...zone },
+      },
+      coords
+    );
+  };
+
+  const startPolygonVertexDrag = (
+    e: React.PointerEvent,
+    zone: PitchZone,
+    vertexIndex: number
+  ) => {
+    if (toolMode !== 'mover') return;
+    e.stopPropagation();
+    onSelectItem({ kind: 'zone', id: zone.id });
+    refreshCachedCtm();
+    const coords = getCoords(e);
+    captureDrag(
+      e,
+      {
+        kind: 'zone-vertex',
+        id: zone.id,
+        vertexIndex,
+        initialZone: {
+          ...zone,
+          points: zone.points ? zone.points.map((pt) => ({ ...pt })) : undefined,
+        },
+      },
+      coords
+    );
+  };
+
+  const startArrowMove = (e: React.PointerEvent, arrow: PitchArrow) => {
+    if (toolMode === 'borrador') {
+      e.stopPropagation();
+      onDeleteArrow(arrow.id);
+      return;
+    }
+    if (toolMode !== 'mover') return;
+    e.stopPropagation();
+    onSelectItem({ kind: 'arrow', id: arrow.id });
+    refreshCachedCtm();
+    const coords = getCoords(e);
+    captureDrag(
+      e,
+      {
+        kind: 'arrow-move',
+        id: arrow.id,
+        originX: coords.x,
+        originY: coords.y,
+        initialArrow: { ...arrow },
+      },
+      coords
+    );
+  };
+
+  const startArrowHandleDrag = (
+    e: React.PointerEvent,
+    arrow: PitchArrow,
+    handle: ArrowEditHandle
+  ) => {
+    if (toolMode !== 'mover') return;
+    e.stopPropagation();
+    onSelectItem({ kind: 'arrow', id: arrow.id });
+    refreshCachedCtm();
+    const coords = getCoords(e);
+    captureDrag(
+      e,
+      {
+        kind: 'arrow-handle',
+        id: arrow.id,
+        handle,
+        initialArrow: { ...arrow },
+      },
+      coords
+    );
   };
 
   const finishPolygon = () => {
@@ -902,10 +1140,12 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       fillColor: shapeFillColor,
       strokeColor: shapeStrokeColor,
       fillOpacity: shapeFillOpacity,
+      strokeStyle: shapeStrokeStyle,
     });
     if (validatedZone) {
       onAddZone(validatedZone);
     }
+    lastPolyTapRef.current = null;
     setPolyPoints([]);
   };
 
@@ -995,6 +1235,22 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   }, [dragging?.kind, isPlaying, cleanCaptureMode, transitionMs]);
 
   const activeSelection = cleanCaptureMode || isPlaying ? null : selectedItem;
+
+  const selectedZone = useMemo(
+    () =>
+      activeSelection?.kind === 'zone'
+        ? zones.find((z) => z.id === activeSelection.id) ?? null
+        : null,
+    [activeSelection, zones]
+  );
+
+  const selectedArrow = useMemo(
+    () =>
+      activeSelection?.kind === 'arrow'
+        ? arrows.find((a) => a.id === activeSelection.id) ?? null
+        : null,
+    [activeSelection, arrows]
+  );
 
   const renderExactArrow = (
     x1Norm: number,
@@ -1186,9 +1442,19 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           <g>
             {zones.map((zone) => {
               const isErasable = toolMode === 'borrador';
+              const isMovable = toolMode === 'mover';
+              const isZoneInteractive = isErasable || isMovable;
               const zFill = zone.fillColor || zone.color;
               const zStroke = zone.strokeColor || zone.color;
               const zOpacity = clampFillOpacity(zone.fillOpacity, 0.24);
+              const zDash = zone.strokeStyle === 'solid' ? undefined : '7 5';
+              const zoneCls = isErasable
+                ? 'cursor-pointer hover:stroke-red-400 hover:fill-opacity-40'
+                : isMovable
+                  ? 'cursor-move'
+                  : 'pointer-events-none';
+              const zonePtr = isZoneInteractive ? 'all' : 'none';
+
               if (zone.forma === 'rect') {
                 return (
                   <rect
@@ -1204,18 +1470,10 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                     strokeWidth="2.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray="7 5"
-                    className={
-                      isErasable
-                        ? 'cursor-pointer hover:stroke-red-400 hover:fill-opacity-40'
-                        : 'pointer-events-none'
-                    }
-                    onPointerDown={(e) => {
-                      if (isErasable) {
-                        e.stopPropagation();
-                        onDeleteZone(zone.id);
-                      }
-                    }}
+                    strokeDasharray={zDash}
+                    pointerEvents={zonePtr}
+                    className={zoneCls}
+                    onPointerDown={(e) => startZoneMove(e, zone)}
                   />
                 );
               }
@@ -1238,18 +1496,34 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                     strokeWidth="2.5"
                     strokeLinecap="round"
                     strokeLinejoin="round"
-                    strokeDasharray="7 5"
-                    className={
-                      isErasable
-                        ? 'cursor-pointer hover:stroke-red-400 hover:fill-opacity-40'
-                        : 'pointer-events-none'
-                    }
-                    onPointerDown={(e) => {
-                      if (isErasable) {
-                        e.stopPropagation();
-                        onDeleteZone(zone.id);
-                      }
-                    }}
+                    strokeDasharray={zDash}
+                    pointerEvents={zonePtr}
+                    className={zoneCls}
+                    onPointerDown={(e) => startZoneMove(e, zone)}
+                  />
+                );
+              }
+              if (zone.forma === 'triangle') {
+                const wNorm = clampNormSize(zone.width);
+                const hNorm = clampNormSize(zone.height);
+                if (wNorm < 0.5 || hNorm < 0.5) return null;
+                const triPts = getTriangleVertices(zone.x, zone.y, wNorm, hNorm)
+                  .map((p) => `${normToViewX(p.x)},${normToViewY(p.y)}`)
+                  .join(' ');
+                return (
+                  <polygon
+                    key={zone.id}
+                    points={triPts}
+                    fill={zFill}
+                    fillOpacity={zOpacity}
+                    stroke={zStroke}
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray={zDash}
+                    pointerEvents={zonePtr}
+                    className={zoneCls}
+                    onPointerDown={(e) => startZoneMove(e, zone)}
                   />
                 );
               }
@@ -1269,21 +1543,21 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeDasharray="7 5"
+                  strokeDasharray={zDash}
+                  pointerEvents={zonePtr}
                   className={
-                    isErasable ? 'cursor-pointer hover:stroke-red-400' : 'pointer-events-none'
+                    isErasable
+                      ? 'cursor-pointer hover:stroke-red-400'
+                      : isMovable
+                        ? 'cursor-move'
+                        : 'pointer-events-none'
                   }
-                  onPointerDown={(e) => {
-                    if (isErasable) {
-                      e.stopPropagation();
-                      onDeleteZone(zone.id);
-                    }
-                  }}
+                  onPointerDown={(e) => startZoneMove(e, zone)}
                 />
               );
             })}
 
-            {/* Draft Rectangle or Ellipse Zone */}
+            {/* Draft Rectangle, Ellipse or Triangle Zone */}
             {draftRect && !cleanCaptureMode && draftRect.forma === 'rect' && (
               <rect
                 x={normToViewX(Math.min(draftRect.x1, draftRect.x2))}
@@ -1295,7 +1569,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                 fillOpacity={shapeFillOpacity}
                 stroke={shapeStrokeColor}
                 strokeWidth="2.5"
-                strokeDasharray="6 4"
+                strokeDasharray={shapeStrokeStyle === 'solid' ? undefined : '6 4'}
                 pointerEvents="none"
               />
             )}
@@ -1309,7 +1583,26 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                 fillOpacity={shapeFillOpacity}
                 stroke={shapeStrokeColor}
                 strokeWidth="2.5"
-                strokeDasharray="6 4"
+                strokeDasharray={shapeStrokeStyle === 'solid' ? undefined : '6 4'}
+                pointerEvents="none"
+              />
+            )}
+            {draftRect && !cleanCaptureMode && draftRect.forma === 'triangle' && (
+              <polygon
+                points={getTriangleVertices(
+                  Math.min(draftRect.x1, draftRect.x2),
+                  Math.min(draftRect.y1, draftRect.y2),
+                  Math.abs(draftRect.x2 - draftRect.x1),
+                  Math.abs(draftRect.y2 - draftRect.y1)
+                )
+                  .map((p) => `${normToViewX(p.x)},${normToViewY(p.y)}`)
+                  .join(' ')}
+                fill={shapeFillColor}
+                fillOpacity={shapeFillOpacity}
+                stroke={shapeStrokeColor}
+                strokeWidth="2.5"
+                strokeLinejoin="round"
+                strokeDasharray={shapeStrokeStyle === 'solid' ? undefined : '6 4'}
                 pointerEvents="none"
               />
             )}
@@ -1321,19 +1614,19 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                   points={polyPoints
                     .map((p) => `${normToViewX(p.x)},${normToViewY(p.y)}`)
                     .join(' ')}
-                  fill={drawColor}
-                  fillOpacity="0.18"
-                  stroke={drawColor}
+                  fill={shapeFillColor}
+                  fillOpacity={Math.max(0.14, shapeFillOpacity * 0.75)}
+                  stroke={shapeStrokeColor}
                   strokeWidth="2.5"
-                  strokeDasharray="6 4"
+                  strokeDasharray={shapeStrokeStyle === 'solid' ? undefined : '6 4'}
                 />
                 {polyPoints.map((pt, i) => (
                   <circle
                     key={i}
                     cx={normToViewX(pt.x)}
                     cy={normToViewY(pt.y)}
-                    r={i === 0 ? 7 : 5}
-                    fill={i === 0 ? '#facc15' : drawColor}
+                    r={i === 0 ? (polyPoints.length >= 3 ? 8.5 : 6.5) : 5}
+                    fill={i === 0 ? '#facc15' : shapeStrokeColor}
                     stroke="#ffffff"
                     strokeWidth="2"
                   />
@@ -1581,6 +1874,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
               const x2 = normToViewX(arrow.x2);
               const y2 = normToViewY(arrow.y2);
               const isErasable = toolMode === 'borrador';
+              const isMovable = toolMode === 'mover';
               const curveDef =
                 arrow.tipo === 'curva_flecha'
                   ? computeDefaultCurveControlPoint(arrow.x1, arrow.y1, arrow.x2, arrow.y2)
@@ -1595,13 +1889,14 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
               return (
                 <g
                   key={arrow.id}
-                  className={isErasable ? 'cursor-pointer' : 'pointer-events-none'}
-                  onPointerDown={(e) => {
-                    if (isErasable) {
-                      e.stopPropagation();
-                      onDeleteArrow(arrow.id);
-                    }
-                  }}
+                  className={
+                    isErasable
+                      ? 'cursor-pointer'
+                      : isMovable
+                        ? 'cursor-move'
+                        : 'pointer-events-none'
+                  }
+                  onPointerDown={(e) => startArrowMove(e, arrow)}
                 >
                   {arrow.tipo === 'curva_flecha' ? (
                     <path
@@ -2088,6 +2383,231 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
               );
             })}
           </g>
+
+          {/* SELECTION OUTLINE & RESIZE HANDLES LAYER (Mover mode) */}
+          {toolMode === 'mover' && !isPlaying && !cleanCaptureMode && selectedZone && (
+            <g>
+              {selectedZone.forma === 'polygon' &&
+              selectedZone.points &&
+              selectedZone.points.length >= 3 ? (
+                <>
+                  <polygon
+                    points={selectedZone.points
+                      .map((p) => `${normToViewX(p.x)},${normToViewY(p.y)}`)
+                      .join(' ')}
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="2.2"
+                    strokeDasharray="5 3"
+                    pointerEvents="none"
+                  />
+                  {selectedZone.points.map((pt, idx) => (
+                    <g
+                      key={`poly-handle-${idx}`}
+                      transform={`translate(${normToViewX(pt.x)}, ${normToViewY(pt.y)})`}
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) => startPolygonVertexDrag(e, selectedZone, idx)}
+                    >
+                      <circle cx="0" cy="0" r="20" fill="transparent" />
+                      <circle
+                        cx="0"
+                        cy="0"
+                        r="6.5"
+                        fill="#ffffff"
+                        stroke="#0284c7"
+                        strokeWidth="2.2"
+                      />
+                    </g>
+                  ))}
+                </>
+              ) : (
+                (() => {
+                  const zx = normToViewX(selectedZone.x);
+                  const zy = normToViewY(selectedZone.y);
+                  const zw = normToViewX(clampNormSize(selectedZone.width), 0);
+                  const zh = normToViewY(clampNormSize(selectedZone.height), 0);
+                  const corners: Array<{
+                    key: BoxResizeHandle;
+                    cx: number;
+                    cy: number;
+                    cursor: string;
+                  }> = [
+                    { key: 'nw', cx: zx, cy: zy, cursor: 'cursor-nwse-resize' },
+                    { key: 'ne', cx: zx + zw, cy: zy, cursor: 'cursor-nesw-resize' },
+                    { key: 'se', cx: zx + zw, cy: zy + zh, cursor: 'cursor-nwse-resize' },
+                    { key: 'sw', cx: zx, cy: zy + zh, cursor: 'cursor-nesw-resize' },
+                  ];
+                  return (
+                    <>
+                      <rect
+                        x={zx}
+                        y={zy}
+                        width={zw}
+                        height={zh}
+                        rx="4"
+                        fill="none"
+                        stroke="#38bdf8"
+                        strokeWidth="2"
+                        strokeDasharray="5 3"
+                        pointerEvents="none"
+                      />
+                      {corners.map((c) => (
+                        <g
+                          key={`zone-handle-${c.key}`}
+                          transform={`translate(${c.cx}, ${c.cy})`}
+                          className={c.cursor}
+                          onPointerDown={(e) => startZoneResize(e, selectedZone, c.key)}
+                        >
+                          <circle cx="0" cy="0" r="20" fill="transparent" />
+                          <circle
+                            cx="0"
+                            cy="0"
+                            r="6.5"
+                            fill="#ffffff"
+                            stroke="#0284c7"
+                            strokeWidth="2.2"
+                          />
+                        </g>
+                      ))}
+                    </>
+                  );
+                })()
+              )}
+            </g>
+          )}
+
+          {toolMode === 'mover' && !isPlaying && !cleanCaptureMode && selectedArrow && (
+            <g>
+              {(() => {
+                const ax1 = normToViewX(selectedArrow.x1);
+                const ay1 = normToViewY(selectedArrow.y1);
+                const ax2 = normToViewX(selectedArrow.x2);
+                const ay2 = normToViewY(selectedArrow.y2);
+                const isCurve = selectedArrow.tipo === 'curva_flecha';
+                const defCtrl = isCurve
+                  ? computeDefaultCurveControlPoint(
+                      selectedArrow.x1,
+                      selectedArrow.y1,
+                      selectedArrow.x2,
+                      selectedArrow.y2
+                    )
+                  : null;
+                const acx = normToViewX(
+                  typeof selectedArrow.cx === 'number' && Number.isFinite(selectedArrow.cx)
+                    ? selectedArrow.cx
+                    : (defCtrl?.cx ?? 50)
+                );
+                const acy = normToViewY(
+                  typeof selectedArrow.cy === 'number' && Number.isFinite(selectedArrow.cy)
+                    ? selectedArrow.cy
+                    : (defCtrl?.cy ?? 50)
+                );
+
+                return (
+                  <>
+                    {isCurve ? (
+                      <>
+                        <path
+                          d={`M ${ax1} ${ay1} Q ${acx} ${acy} ${ax2} ${ay2}`}
+                          fill="none"
+                          stroke="#38bdf8"
+                          strokeOpacity="0.55"
+                          strokeWidth="7"
+                          strokeDasharray="5 4"
+                          pointerEvents="none"
+                        />
+                        <line
+                          x1={ax1}
+                          y1={ay1}
+                          x2={acx}
+                          y2={acy}
+                          stroke="#facc15"
+                          strokeOpacity="0.55"
+                          strokeWidth="1.4"
+                          strokeDasharray="4 4"
+                          pointerEvents="none"
+                        />
+                        <line
+                          x1={acx}
+                          y1={acy}
+                          x2={ax2}
+                          y2={ay2}
+                          stroke="#facc15"
+                          strokeOpacity="0.55"
+                          strokeWidth="1.4"
+                          strokeDasharray="4 4"
+                          pointerEvents="none"
+                        />
+                        <g
+                          transform={`translate(${acx}, ${acy})`}
+                          className="cursor-grab active:cursor-grabbing"
+                          onPointerDown={(e) =>
+                            startArrowHandleDrag(e, selectedArrow, 'control')
+                          }
+                        >
+                          <circle cx="0" cy="0" r="20" fill="transparent" />
+                          <circle
+                            cx="0"
+                            cy="0"
+                            r="6.5"
+                            fill="#facc15"
+                            stroke="#0f172a"
+                            strokeWidth="2"
+                          />
+                        </g>
+                      </>
+                    ) : (
+                      <line
+                        x1={ax1}
+                        y1={ay1}
+                        x2={ax2}
+                        y2={ay2}
+                        stroke="#38bdf8"
+                        strokeOpacity="0.5"
+                        strokeWidth="7"
+                        strokeDasharray="5 4"
+                        pointerEvents="none"
+                      />
+                    )}
+                    <g
+                      transform={`translate(${ax1}, ${ay1})`}
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) =>
+                        startArrowHandleDrag(e, selectedArrow, 'start')
+                      }
+                    >
+                      <circle cx="0" cy="0" r="20" fill="transparent" />
+                      <circle
+                        cx="0"
+                        cy="0"
+                        r="6.5"
+                        fill="#ffffff"
+                        stroke="#0284c7"
+                        strokeWidth="2.2"
+                      />
+                    </g>
+                    <g
+                      transform={`translate(${ax2}, ${ay2})`}
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) =>
+                        startArrowHandleDrag(e, selectedArrow, 'end')
+                      }
+                    >
+                      <circle cx="0" cy="0" r="20" fill="transparent" />
+                      <circle
+                        cx="0"
+                        cy="0"
+                        r="6.5"
+                        fill="#ffffff"
+                        stroke="#0284c7"
+                        strokeWidth="2.2"
+                      />
+                    </g>
+                  </>
+                );
+              })()}
+            </g>
+          )}
         </svg>
 
         {/* Inline Free-Text Input Overlay (Directive 12) */}
@@ -2150,7 +2670,10 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setPolyPoints([])}
+              onClick={() => {
+                lastPolyTapRef.current = null;
+                setPolyPoints([]);
+              }}
               className="px-2 py-0.5 rounded-full bg-slate-700 hover:bg-slate-600 text-slate-200"
             >
               Cancelar

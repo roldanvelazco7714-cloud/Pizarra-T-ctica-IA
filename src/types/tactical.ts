@@ -30,10 +30,13 @@ export type ToolMode =
   | 'zona'
   | 'rectangulo'
   | 'elipse'
+  | 'triangulo'
   | 'texto'
   | 'borrador';
 
-export type ZoneShapeMode = 'rect' | 'polygon' | 'ellipse';
+export type ZoneStrokeStyle = 'dashed' | 'solid';
+
+export type ZoneShapeMode = 'rect' | 'polygon' | 'ellipse' | 'triangle';
 
 export type EquipmentType =
   | 'pelota'
@@ -135,17 +138,26 @@ export interface PitchArrow {
 
 export interface PitchZone {
   id: string;
-  forma: 'rect' | 'polygon' | 'ellipse';
-  x: number; // bounding box minX (rect, polygon & ellipse)
-  y: number; // bounding box minY (rect, polygon & ellipse)
-  width: number; // bounding box width (rect, polygon & ellipse)
-  height: number; // bounding box height (rect, polygon & ellipse)
+  forma: 'rect' | 'polygon' | 'ellipse' | 'triangle';
+  x: number; // bounding box minX (rect, polygon, ellipse & triangle)
+  y: number; // bounding box minY (rect, polygon, ellipse & triangle)
+  width: number; // bounding box width (rect, polygon, ellipse & triangle)
+  height: number; // bounding box height (rect, polygon, ellipse & triangle)
   points?: Array<{ x: number; y: number }>; // for polygon
   color: string; // legacy base color fallback
   fillColor?: string; // configurable fill color
   strokeColor?: string; // configurable stroke color
   fillOpacity?: number; // configurable fill opacity (0..1, default 0.24)
+  strokeStyle?: ZoneStrokeStyle; // outline stroke pattern ('dashed' default | 'solid')
 }
+
+export type SelectedBoardItem =
+  | { kind: 'player'; id: string }
+  | { kind: 'ball'; id: string }
+  | { kind: 'equipment'; id: string }
+  | { kind: 'text'; id: string }
+  | { kind: 'zone'; id: string }
+  | { kind: 'arrow'; id: string };
 
 export interface PitchTextAnnotation {
   id: string;
@@ -213,7 +225,7 @@ export interface GeminiMethodology {
 }
 
 export interface GeminiZone {
-  forma: 'rect' | 'ellipse' | 'polygon';
+  forma: 'rect' | 'ellipse' | 'polygon' | 'triangle';
   x: number;
   y: number;
   width: number;

@@ -223,8 +223,8 @@ function sanitizeGeminiZones(rawZones: unknown): GeminiZone[] {
     .map((z, idx) => ({
       id: `gz-${idx}`,
       forma:
-        z.forma === 'ellipse' || z.forma === 'polygon'
-          ? (z.forma as 'ellipse' | 'polygon')
+        z.forma === 'ellipse' || z.forma === 'polygon' || z.forma === 'triangle'
+          ? (z.forma as 'ellipse' | 'polygon' | 'triangle')
           : ('rect' as const),
       x: clampNormX(Number(z.x), 0),
       y: clampNormY(Number(z.y), 0),

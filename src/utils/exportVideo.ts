@@ -28,7 +28,7 @@ import {
   getBasePitchMode,
   isHalfOrAreaMode,
 } from './pitchOverlays';
-import { drawTacticalArrowCanvas } from './drawingGeometry';
+import { drawTacticalArrowCanvas, getTriangleVertices } from './drawingGeometry';
 import {
   clampEquipmentScale,
   clampFillOpacity,
@@ -453,7 +453,7 @@ function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
     ctx.lineWidth = sv(2.5);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.setLineDash([sv(7), sv(5)]);
+    ctx.setLineDash(zone.strokeStyle === 'solid' ? [] : [sv(7), sv(5)]);
     ctx.lineDashOffset = 0;
 
     if (zone.forma === 'rect') {
@@ -473,6 +473,20 @@ function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
       }
       ctx.beginPath();
       ctx.ellipse(sx(zone.x) + w / 2, sy(zone.y) + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+      ctx.closePath();
+    } else if (zone.forma === 'triangle') {
+      const wNorm = clampNormSize(zone.width);
+      const hNorm = clampNormSize(zone.height);
+      if (wNorm < 0.5 || hNorm < 0.5) {
+        ctx.restore();
+        continue;
+      }
+      const triPts = getTriangleVertices(zone.x, zone.y, wNorm, hNorm);
+      ctx.beginPath();
+      triPts.forEach((pt, idx) => {
+        if (idx === 0) ctx.moveTo(sx(pt.x), sy(pt.y));
+        else ctx.lineTo(sx(pt.x), sy(pt.y));
+      });
       ctx.closePath();
     } else if (zone.points && zone.points.length >= 3) {
       ctx.beginPath();
@@ -1038,7 +1052,7 @@ function drawTextAnnotationsDirect(
 
 function zoneSignature(z: PitchZone): string {
   const pts = z.points ? z.points.map((p) => `${p.x},${p.y}`).join(';') : '';
-  return `${z.forma}|${z.fillColor || z.color}|${z.strokeColor || z.color}|${z.fillOpacity ?? 0.24}|${z.x}|${z.y}|${z.width}|${z.height}|${pts}`;
+  return `${z.forma}|${z.strokeStyle ?? 'dashed'}|${z.fillColor || z.color}|${z.strokeColor || z.color}|${z.fillOpacity ?? 0.24}|${z.x}|${z.y}|${z.width}|${z.height}|${pts}`;
 }
 
 function arrowSignature(a: PitchArrow): string {

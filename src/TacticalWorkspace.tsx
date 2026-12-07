@@ -27,9 +27,12 @@ import {
   EquipmentType,
   GeminiExerciseResponse,
   GeminiScenario,
+  PitchArrow,
   PitchMode,
   PitchTextAnnotation,
+  PitchZone,
   SavedExercise,
+  SelectedBoardItem,
   SquadPlayer,
   TacticalSystem,
   TeamAppearance,
@@ -37,6 +40,7 @@ import {
   ToolMode,
   TrainerProfile,
   ZoneShapeMode,
+  ZoneStrokeStyle,
 } from './types/tactical';
 import { INITIAL_BOARD_STATE } from './data/defaultData';
 import { applySystemToTeam } from './utils/formations';
@@ -61,6 +65,8 @@ import {
   toggleEquipmentAnchorInState,
   togglePlayerAnchorInState,
   toggleTextAnchorInState,
+  updateArrowInState,
+  updateZoneInState,
 } from './engine/animationEngine';
 import { isHalfOrAreaMode } from './utils/pitchOverlays';
 import {
@@ -204,15 +210,13 @@ export function TacticalWorkspace() {
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
   const [toolMode, setToolMode] = useState<ToolMode>('mover');
   const [placementEquipment, setPlacementEquipment] = useState<EquipmentType | null>(null);
-  const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('rect');
+  const [zoneShape, setZoneShape] = useState<ZoneShapeMode>('polygon');
   const [drawColor, setDrawColor] = useState<string>('#ffffff');
   const [shapeFillColor, setShapeFillColor] = useState<string>('#4ade80');
   const [shapeStrokeColor, setShapeStrokeColor] = useState<string>('#ffffff');
   const [shapeFillOpacity, setShapeFillOpacity] = useState<number>(0.24);
-  const [selectedItem, setSelectedItem] = useState<{
-    kind: 'player' | 'ball' | 'equipment' | 'text';
-    id: string;
-  } | null>(null);
+  const [shapeStrokeStyle, setShapeStrokeStyle] = useState<ZoneStrokeStyle>('dashed');
+  const [selectedItem, setSelectedItem] = useState<SelectedBoardItem | null>(null);
 
   const [isAiOpen, setIsAiOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -557,6 +561,14 @@ export function TacticalWorkspace() {
     []
   );
 
+  const handleUpdateZone = useCallback((zone: PitchZone) => {
+    setBoardState((prev) => updateZoneInState(prev, zone));
+  }, []);
+
+  const handleUpdateArrow = useCallback((arrow: PitchArrow) => {
+    setBoardState((prev) => updateArrowInState(prev, arrow));
+  }, []);
+
   const handleAddText = useCallback(
     (textDraft: Omit<PitchTextAnnotation, 'id'>) => {
       setBoardState((prev) => addTextAnnotationToState(prev, textDraft));
@@ -579,6 +591,7 @@ export function TacticalWorkspace() {
         ...f,
         flechas: f.flechas.filter((a) => a.id !== id),
       }));
+      setSelectedItem((prev) => (prev?.id === id ? null : prev));
     },
     [updateActiveFrame]
   );
@@ -589,6 +602,7 @@ export function TacticalWorkspace() {
         ...f,
         zonas: f.zonas.filter((z) => z.id !== id),
       }));
+      setSelectedItem((prev) => (prev?.id === id ? null : prev));
     },
     [updateActiveFrame]
   );
@@ -1150,6 +1164,11 @@ export function TacticalWorkspace() {
       ? currentFrame.pelotas.find((b) => b.id === selectedItem.id) || null
       : null;
 
+  const selectedZone =
+    selectedItem?.kind === 'zone'
+      ? currentFrame.zonas.find((z) => z.id === selectedItem.id) || null
+      : null;
+
   const selectedEntityAnchored =
     selectedItem?.kind === 'player'
       ? Boolean(currentFrame.jugadores.find((p) => p.id === selectedItem.id)?.anchored)
@@ -1413,6 +1432,8 @@ export function TacticalWorkspace() {
           onSelectShapeStrokeColor={setShapeStrokeColor}
           shapeFillOpacity={shapeFillOpacity}
           onChangeShapeFillOpacity={setShapeFillOpacity}
+          shapeStrokeStyle={shapeStrokeStyle}
+          onSelectShapeStrokeStyle={setShapeStrokeStyle}
           activePlacementType={placementEquipment}
           onSelectEquipmentForPlacement={handleSelectEquipmentForPlacement}
           onAddEquipmentToCenter={handleTapEquipment}
@@ -1475,6 +1496,7 @@ export function TacticalWorkspace() {
                 shapeFillColor={shapeFillColor}
                 shapeStrokeColor={shapeStrokeColor}
                 shapeFillOpacity={shapeFillOpacity}
+                shapeStrokeStyle={shapeStrokeStyle}
                 players={currentFrame.jugadores}
                 balls={currentFrame.pelotas}
                 prevFrameBalls={prevFrame?.pelotas}
@@ -1497,7 +1519,9 @@ export function TacticalWorkspace() {
                 onMoveBall={handleMoveBall}
                 onMoveEquipment={handleMoveEquipment}
                 onAddArrow={handleAddArrow}
+                onUpdateArrow={handleUpdateArrow}
                 onAddZone={handleAddZone}
+                onUpdateZone={handleUpdateZone}
                 onAddText={handleAddText}
                 onMoveText={handleMoveText}
                 onDeleteText={handleDeleteText}
@@ -1509,39 +1533,78 @@ export function TacticalWorkspace() {
               />
             )}
 
-            {/* Contextual Action Pill for Selected Item (Anchor Lock, Volumetric Scale, Rotate, Delete) */}
+            {/* Contextual Action Pill for Selected Item (Anchor Lock, Shape Stroke, Volumetric Scale, Rotate, Delete) */}
             {selectedItem && toolMode === 'mover' && !isPlaying && !isExportingVideo && (
               <div className="absolute bottom-3 right-3 z-20 flex flex-wrap items-center gap-1.5 bg-slate-900/95 border border-slate-700 px-2.5 py-1.5 rounded-full shadow-xl text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (selectedItem.kind === 'player') {
-                      setBoardState((prev) => togglePlayerAnchorInState(prev, selectedItem.id));
-                    } else if (selectedItem.kind === 'ball') {
-                      setBoardState((prev) => toggleBallAnchorInState(prev, selectedItem.id));
-                    } else if (selectedItem.kind === 'equipment') {
-                      setBoardState((prev) => toggleEquipmentAnchorInState(prev, selectedItem.id));
-                    } else if (selectedItem.kind === 'text') {
-                      setBoardState((prev) => toggleTextAnchorInState(prev, selectedItem.id));
-                    }
-                  }}
-                  title="Anclar / Desanclar posición cinemática en fotogramas"
-                  className={`px-2 py-1 rounded-full font-semibold flex items-center gap-1 ${
-                    selectedEntityAnchored
-                      ? 'bg-amber-600/30 border border-amber-500/60 text-amber-300'
-                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
-                  }`}
-                >
-                  {selectedEntityAnchored ? (
-                    <>
-                      <Unlock className="w-3.5 h-3.5" /> Desanclar
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3.5 h-3.5" /> Anclar
-                    </>
-                  )}
-                </button>
+                {selectedItem.kind !== 'zone' && selectedItem.kind !== 'arrow' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedItem.kind === 'player') {
+                        setBoardState((prev) => togglePlayerAnchorInState(prev, selectedItem.id));
+                      } else if (selectedItem.kind === 'ball') {
+                        setBoardState((prev) => toggleBallAnchorInState(prev, selectedItem.id));
+                      } else if (selectedItem.kind === 'equipment') {
+                        setBoardState((prev) => toggleEquipmentAnchorInState(prev, selectedItem.id));
+                      } else if (selectedItem.kind === 'text') {
+                        setBoardState((prev) => toggleTextAnchorInState(prev, selectedItem.id));
+                      }
+                    }}
+                    title="Anclar / Desanclar posición cinemática en fotogramas"
+                    className={`min-h-[36px] px-2.5 py-1 rounded-full font-semibold flex items-center gap-1 touch-manipulation ${
+                      selectedEntityAnchored
+                        ? 'bg-amber-600/30 border border-amber-500/60 text-amber-300'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    }`}
+                  >
+                    {selectedEntityAnchored ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" /> Desanclar
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5" /> Anclar
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {selectedZone && (
+                  <div
+                    className="flex items-center gap-1 bg-slate-800 rounded-full px-1 py-0.5 border border-slate-700"
+                    role="group"
+                    aria-label="Tipo de trazo de la forma"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateZone({ ...selectedZone, strokeStyle: 'solid' })
+                      }
+                      aria-pressed={selectedZone.strokeStyle === 'solid'}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors touch-manipulation ${
+                        selectedZone.strokeStyle === 'solid'
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Continuo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateZone({ ...selectedZone, strokeStyle: 'dashed' })
+                      }
+                      aria-pressed={(selectedZone.strokeStyle ?? 'dashed') === 'dashed'}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors touch-manipulation ${
+                        (selectedZone.strokeStyle ?? 'dashed') === 'dashed'
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Punteado
+                    </button>
+                  </div>
+                )}
 
                 {selectedEquipment && (
                   <>
@@ -1662,6 +1725,10 @@ export function TacticalWorkspace() {
                       }));
                     } else if (selectedItem.kind === 'text') {
                       setBoardState((prev) => deleteTextAnnotationInState(prev, selectedItem.id));
+                    } else if (selectedItem.kind === 'zone') {
+                      handleDeleteZone(selectedItem.id);
+                    } else if (selectedItem.kind === 'arrow') {
+                      handleDeleteArrow(selectedItem.id);
                     }
                     setSelectedItem(null);
                   }}

@@ -38,7 +38,7 @@ CERO DUPLICACIÓN DE ACTIVOS FIJOS (MUY IMPORTANTE):
 - Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" sin arcos fijos.
 
 CARRILES Y ZONAS EN TERCIOS:
-- Si el entrenador solicita o el boceto/video muestra 4 carriles longitudinales, usa "tipoCancha": "f11_carriles" (campo completo) o "media_carriles" (media cancha).
+- Si el entrenador solicita o el boceto/video muestra 5 carriles tácticos longitudinales (2 externos + 3 internos alineados al área grande), usa "tipoCancha": "f11_carriles" (campo completo) o "media_carriles" (media cancha).
 - Si solicita o requiere división en 3 zonas tácticas iguales / tercios (tercio defensivo, medio y ofensivo), establece "dividirEnTercios": true en el escenario.
 
 RESPETO ESTRICTO DEL INVENTARIO:
@@ -46,14 +46,14 @@ RESPETO ESTRICTO DEL INVENTARIO:
 - Si "pelota" no está en los materiales permitidos, deja "pelotas": [] en todos los fotogramas.
 
 PROCESAMIENTO UNIVERSAL (VIDEO Y BOCETOS / IMÁGENES):
-- Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8 o "movimiento" en #facc15), áreas o cuadros delimitados (ej. cuadro amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
+- Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8 o "movimiento" en #facc15), áreas o cuadros delimitados (ej. cuadro/triángulo amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "triangle" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
 - Videos o secuencias de fotogramas: analiza el progreso cronológico completo y calcula dinámicamente la cantidad óptima de fotogramas clave ("fotogramas") necesarios para capturar cada cambio de posesión, pase, desmarque, cobertura o transición real (sin usar un número fijo arbitrario). Incluye "timestampSec" creciente y "duracionMs" (400..3200 ms) acorde al ritmo real de cada transición para lograr una animación fluida sin saltos bruscos.
 - Devuelve al menos 2 escenarios cuando se diseñe o digitalice un ejercicio ("Ejercicio Base" / "Digitalización" y "Variante / Progresión") con texto técnico en español neutro.`;
 
 const ZONE_ITEM_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    forma: { type: 'STRING', enum: ['rect', 'ellipse', 'polygon'] },
+    forma: { type: 'STRING', enum: ['rect', 'ellipse', 'polygon', 'triangle'] },
     x: { type: 'NUMBER' },
     y: { type: 'NUMBER' },
     width: { type: 'NUMBER' },
@@ -296,15 +296,15 @@ function getPitchSurfaceDescription(pitchMode, goalSide) {
     case 'f9':
       return 'Fútbol 9 (f9): Campo adaptado. Arcos reglamentarios FIJOS YA PRESENTES en x=5.5 (izquierda, y:44.6..55.4) y x=94.5 (derecha, y:44.6..55.4). NO crear arcos en las líneas de fondo.';
     case 'f11_carriles':
-      return 'Fútbol 11 (4 Carriles Longitudinales, f11_carriles): Campo completo dividido horizontalmente en 4 carriles de arriba a abajo (Carril 1 a Carril 4). Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
+      return 'Fútbol 11 (5 Carriles Tácticos, f11_carriles): Campo completo con 4 líneas longitudinales discontinuas limpias sin etiquetas (2 carriles externos y 3 internos alineados al área grande). Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
     case 'media':
       return side === 'left'
         ? 'Media Cancha (media, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈4.5, y:42.3..57.7) y círculo central a la DERECHA (x≈96). NO duplicar el arco.'
         : 'Media Cancha (media, arco derecho): Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈95.5, y:42.3..57.7) y círculo central a la IZQUIERDA (x≈4). NO duplicar el arco.';
     case 'media_carriles':
       return side === 'left'
-        ? 'Media Cancha (4 Carriles Longitudinales, media_carriles, arco izquierdo): Dividida en 4 carriles (Carril 1 a Carril 4). Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈4.5, y:42.3..57.7) y círculo central a la DERECHA (x≈96). NO duplicar el arco.'
-        : 'Media Cancha (4 Carriles Longitudinales, media_carriles, arco derecho): Dividida en 4 carriles (Carril 1 a Carril 4). Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈95.5, y:42.3..57.7) y círculo central a la IZQUIERDA (x≈4). NO duplicar el arco.';
+        ? 'Media Cancha (5 Carriles Tácticos, media_carriles, arco izquierdo): 4 líneas longitudinales discontinuas limpias alineadas al área grande y chica sin etiquetas. Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈4.5, y:42.3..57.7) y círculo central a la DERECHA (x≈96). NO duplicar el arco.'
+        : 'Media Cancha (5 Carriles Tácticos, media_carriles, arco derecho): 4 líneas longitudinales discontinuas limpias alineadas al área grande y chica sin etiquetas. Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈95.5, y:42.3..57.7) y círculo central a la IZQUIERDA (x≈4). NO duplicar el arco.';
     case 'area':
       return side === 'left'
         ? 'Área Grande / Pelota Parada (area, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈6.5, y:38.5..61.5). NO duplicar el arco.'
@@ -378,13 +378,16 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
   const goalSide = input?.goalSide === 'left' ? 'left' : 'right';
   const espacioLower = String(input?.espacio || '').toLowerCase();
   const promptLower = String(input?.prompt || '').toLowerCase();
-  const wantsFourLanes = /(?:4|cuatro)\s*carriles/.test(espacioLower) || /(?:4|cuatro)\s*carriles/.test(promptLower);
-  const wantsThirds = /3\s*zonas|tercios/.test(espacioLower) || /\btercios\b|3\s*zonas/.test(promptLower);
+  const wantsLanes =
+    /(?:5|cinco|4|cuatro)\s*carriles/.test(espacioLower) ||
+    /(?:5|cinco|4|cuatro)\s*carriles/.test(promptLower);
+  const wantsThirds =
+    /3\s*zonas|tercios/.test(espacioLower) || /\btercios\b|3\s*zonas/.test(promptLower);
 
   parsed.escenarios = parsed.escenarios.map((esc) => {
     if (!esc || typeof esc !== 'object') return esc;
     let pitchMode = esc.tipoCancha || input?.pitchModeActual || 'f11';
-    if (wantsFourLanes) {
+    if (wantsLanes) {
       if (pitchMode === 'media' || espacioLower.includes('media cancha')) {
         pitchMode = 'media_carriles';
       } else if (pitchMode === 'f11') {
@@ -469,7 +472,7 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
   const espacioStr = String(input.espacio || '');
   const overlayHint =
     /carril|tercio|3\s*zonas/i.test(espacioStr)
-      ? `- Configuración espacial solicitada: ${espacioStr}. Activa "f11_carriles"/"media_carriles" si pide 4 carriles y "dividirEnTercios": true si pide 3 zonas/tercios.`
+      ? `- Configuración espacial solicitada: ${espacioStr}. Activa "f11_carriles"/"media_carriles" si pide 5 carriles (sin etiquetas) y "dividirEnTercios": true si pide 3 zonas/tercios.`
       : '';
 
   const structuredContext = [

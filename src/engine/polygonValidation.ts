@@ -3,6 +3,7 @@ import {
   BoardState,
   PitchTextAnnotation,
   PitchZone,
+  ZoneStrokeStyle,
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
@@ -92,7 +93,12 @@ export function computePolygonBounds(
 export function buildValidatedPolygonZone(
   rawPoints: ReadonlyArray<{ x: number; y: number }> | undefined | null,
   color: string,
-  style?: { fillColor?: string; strokeColor?: string; fillOpacity?: number }
+  style?: {
+    fillColor?: string;
+    strokeColor?: string;
+    fillOpacity?: number;
+    strokeStyle?: ZoneStrokeStyle;
+  }
 ): Omit<PitchZone, 'id'> | null {
   if (!Array.isArray(rawPoints) || rawPoints.length < 3) return null;
 
@@ -136,16 +142,17 @@ export function buildValidatedPolygonZone(
     fillColor,
     strokeColor,
     fillOpacity: clampFillOpacity(style?.fillOpacity, 0.24),
+    strokeStyle: style?.strokeStyle === 'solid' ? 'solid' : 'dashed',
   };
 }
 
 /**
- * Sanitizes a single PitchZone (rect, ellipse, or polygon):
+ * Sanitizes a single PitchZone (rect, ellipse, triangle, or polygon):
  * - Polygons with <3 valid vertices or zero/degenerate bounds are purged (returns null).
  * - Valid polygons always have their real bounding box (minX, minY, width, height) recalculated,
  *   eliminating any legacy zeroed metadata.
- * - Rectangles and ellipses with zero/degenerate width or height are purged.
- * - Preserves configurable fillColor, strokeColor, and fillOpacity.
+ * - Rectangles, ellipses, and triangles with zero/degenerate width or height are purged.
+ * - Preserves configurable fillColor, strokeColor, fillOpacity, and strokeStyle.
  */
 export function sanitizeZone(zone: PitchZone | null | undefined): PitchZone | null {
   if (!zone || typeof zone !== 'object') return null;
@@ -160,12 +167,14 @@ export function sanitizeZone(zone: PitchZone | null | undefined): PitchZone | nu
       ? zone.strokeColor.trim()
       : color;
   const fillOpacity = clampFillOpacity(zone.fillOpacity, 0.24);
+  const strokeStyle: ZoneStrokeStyle = zone.strokeStyle === 'solid' ? 'solid' : 'dashed';
 
   if (zone.forma === 'polygon') {
     const validated = buildValidatedPolygonZone(zone.points, color, {
       fillColor,
       strokeColor,
       fillOpacity,
+      strokeStyle,
     });
     if (!validated) return null;
     return {
@@ -174,7 +183,7 @@ export function sanitizeZone(zone: PitchZone | null | undefined): PitchZone | nu
     };
   }
 
-  if (zone.forma === 'rect' || zone.forma === 'ellipse') {
+  if (zone.forma === 'rect' || zone.forma === 'ellipse' || zone.forma === 'triangle') {
     if (
       typeof zone.x !== 'number' ||
       typeof zone.y !== 'number' ||
@@ -205,6 +214,7 @@ export function sanitizeZone(zone: PitchZone | null | undefined): PitchZone | nu
       fillColor,
       strokeColor,
       fillOpacity,
+      strokeStyle,
     };
   }
 

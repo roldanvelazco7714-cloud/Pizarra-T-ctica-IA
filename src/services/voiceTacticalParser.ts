@@ -56,24 +56,24 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
   const lower = clean.toLowerCase();
   let tokenHits = 0;
 
-  // 1. Pitch mode, 4-lane layout & thirds overlays
+  // 1. Pitch mode, 5-lane layout & thirds overlays
   let pitchMode: PitchMode = 'f11';
   let modalidadLabel: 'Fútbol 11' | 'Fútbol 9' = 'Fútbol 11';
   const hasHalfPitch = /media\s*cancha|medio\s*campo/i.test(lower);
-  const hasFourLanes = /(?:4|cuatro)\s*carriles/i.test(lower);
+  const hasFiveLanes = /(?:5|cinco|4|cuatro)\s*carriles|\bcarriles\s*t[aá]cticos/i.test(lower);
   const hasThirds = /\btercios?\b|\b(?:3|tres)\s*zonas\b/i.test(lower);
 
   if (/\bf[uú]tbol\s*9\b|\bf9\b/i.test(lower)) {
     pitchMode = 'f9';
     modalidadLabel = 'Fútbol 9';
     tokenHits++;
-  } else if (hasHalfPitch && hasFourLanes) {
+  } else if (hasHalfPitch && hasFiveLanes) {
     pitchMode = 'media_carriles';
     tokenHits += 2;
   } else if (hasHalfPitch) {
     pitchMode = 'media';
     tokenHits++;
-  } else if (hasFourLanes) {
+  } else if (hasFiveLanes) {
     pitchMode = 'f11_carriles';
     tokenHits++;
   } else if (/campo\s*liso|espacio\s*reducido|rondo/i.test(lower)) {
@@ -106,7 +106,7 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
     jokerCount > 0 ? ` + ${jokerCount} comodín${jokerCount > 1 ? 'es' : ''}` : ''
   }`;
 
-  // 3. Space / Dimensions (e.g. "20x30", "30 por 40 metros", "media cancha", "4 carriles", "3 zonas")
+  // 3. Space / Dimensions (e.g. "20x30", "30 por 40 metros", "media cancha", "5 carriles", "3 zonas")
   let espacioLabel =
     pitchMode === 'media' || pitchMode === 'media_carriles'
       ? 'Media cancha'
@@ -115,13 +115,13 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
   if (dimMatch) {
     espacioLabel = `${dimMatch[1]}x${dimMatch[2]} metros`;
     tokenHits++;
-  } else if (hasFourLanes && hasThirds && !hasHalfPitch) {
-    espacioLabel = 'Fútbol 11 (4 Carriles + 3 Zonas)';
+  } else if (hasFiveLanes && hasThirds && !hasHalfPitch) {
+    espacioLabel = 'Fútbol 11 (5 Carriles + 3 Zonas)';
     tokenHits++;
-  } else if (hasHalfPitch && hasFourLanes) {
-    espacioLabel = 'Media Cancha (4 Carriles)';
-  } else if (hasFourLanes) {
-    espacioLabel = 'Fútbol 11 (4 Carriles)';
+  } else if (hasHalfPitch && hasFiveLanes) {
+    espacioLabel = 'Media Cancha (5 Carriles)';
+  } else if (hasFiveLanes) {
+    espacioLabel = 'Fútbol 11 (5 Carriles)';
   } else if (hasThirds) {
     espacioLabel = '3 Zonas Tácticas (Tercios)';
     tokenHits++;

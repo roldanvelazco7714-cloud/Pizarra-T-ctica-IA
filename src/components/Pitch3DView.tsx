@@ -25,7 +25,7 @@ import {
   getBasePitchMode,
   isHalfOrAreaMode,
 } from '../utils/pitchOverlays';
-import { drawTacticalArrowCanvas } from '../utils/drawingGeometry';
+import { drawTacticalArrowCanvas, getTriangleVertices } from '../utils/drawingGeometry';
 
 export type CameraPreset3D = 'aerea' | 'tribuna' | 'cesped';
 
@@ -365,7 +365,8 @@ function buildTurfCanvasTexture(
     ctx.fillStyle = fill;
     ctx.strokeStyle = stroke;
     ctx.lineWidth = 3;
-    ctx.setLineDash([8, 6]);
+    ctx.setLineDash(z.strokeStyle === 'solid' ? [] : [8, 6]);
+    ctx.lineDashOffset = 0;
     ctx.beginPath();
     if (z.forma === 'rect') {
       ctx.rect(
@@ -386,6 +387,15 @@ function buildTurfCanvasTexture(
         0,
         Math.PI * 2
       );
+    } else if (z.forma === 'triangle') {
+      const triPts = getTriangleVertices(z.x, z.y, z.width, z.height);
+      triPts.forEach((p, idx) => {
+        const px = (p.x / 100) * 1000;
+        const py = (p.y / 100) * 650;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
     } else if (z.points && z.points.length >= 3) {
       z.points.forEach((p, idx) => {
         const px = (p.x / 100) * 1000;
@@ -797,9 +807,15 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     ) => {
       const turfMesh = turfMeshRef.current;
       if (!turfMesh) return;
-      const overlayKey = `${mode}|${flipped ? '1' : '0'}|${thirds ? '1' : '0'}|${nextZones
-        .map((z) => z.id)
-        .join(',')}|${nextArrows
+      const zoneSig = nextZones
+        .map(
+          (z) =>
+            `${z.id}:${z.forma}:${z.x},${z.y},${z.width},${z.height}:${z.strokeStyle ?? 'dashed'}:${z.fillColor ?? z.color}:${z.strokeColor ?? z.color}:${z.fillOpacity ?? 0.24}:${
+              z.points ? z.points.map((pt) => `${pt.x},${pt.y}`).join(';') : ''
+            }`
+        )
+        .join('|');
+      const overlayKey = `${mode}|${flipped ? '1' : '0'}|${thirds ? '1' : '0'}|${zoneSig}|${nextArrows
         .map((a) => `${a.id}:${a.tipo}:${a.x1},${a.y1},${a.x2},${a.y2},${a.cx ?? ''},${a.cy ?? ''}`)
         .join(',')}`;
       if (overlayKey === lastTurfOverlayKeyRef.current) return;

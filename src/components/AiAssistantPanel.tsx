@@ -92,18 +92,15 @@ function applySpaceSelectionToScenario(
 ): GeminiScenario {
   let tipoCancha = scenario.tipoCancha;
   let dividirEnTercios = scenario.dividirEnTercios;
+  const lowerSpace = espacioSelection.toLowerCase();
 
-  if (espacioSelection === 'Fútbol 11 (4 Carriles)' && tipoCancha === 'f11') {
+  if (lowerSpace.includes('media cancha') && /carriles/.test(lowerSpace)) {
+    if (tipoCancha === 'media') tipoCancha = 'media_carriles';
+  } else if (/carriles/.test(lowerSpace) && tipoCancha === 'f11') {
     tipoCancha = 'f11_carriles';
-  } else if (
-    espacioSelection === 'Media Cancha (4 Carriles)' &&
-    tipoCancha === 'media'
-  ) {
-    tipoCancha = 'media_carriles';
-  } else if (espacioSelection === '3 Zonas Tácticas (Tercios)') {
-    dividirEnTercios = true;
-  } else if (espacioSelection === 'Fútbol 11 (4 Carriles + 3 Zonas)') {
-    if (tipoCancha === 'f11') tipoCancha = 'f11_carriles';
+  }
+
+  if (/3\s*zonas|tercios/.test(lowerSpace)) {
     dividirEnTercios = true;
   }
 
@@ -538,6 +535,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         pitchMode === 'media_carriles' ||
         pitchMode === 'area' ||
         espacio === 'Media cancha' ||
+        espacio === 'Media Cancha (5 Carriles)' ||
         espacio === 'Media Cancha (4 Carriles)' ||
         espacio === 'Área + zona de finalización';
 
@@ -784,12 +782,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
                   >
                     <option value="Cancha completa">Cancha completa</option>
-                    <option value="Fútbol 11 (4 Carriles)">Fútbol 11 (4 Carriles)</option>
+                    <option value="Fútbol 11 (5 Carriles)">Fútbol 11 (5 Carriles)</option>
                     <option value="Media cancha">Media cancha</option>
-                    <option value="Media Cancha (4 Carriles)">Media Cancha (4 Carriles)</option>
+                    <option value="Media Cancha (5 Carriles)">Media Cancha (5 Carriles)</option>
                     <option value="3/4 de cancha">3/4 de cancha</option>
                     <option value="3 Zonas Tácticas (Tercios)">3 Zonas Tácticas (Tercios)</option>
-                    <option value="Fútbol 11 (4 Carriles + 3 Zonas)">Fútbol 11 (4 Carriles + 3 Zonas)</option>
+                    <option value="Fútbol 11 (5 Carriles + 3 Zonas)">Fútbol 11 (5 Carriles + 3 Zonas)</option>
                     <option value="Espacio reducido (30x25m)">Espacio reducido</option>
                     <option value="Área + zona de finalización">Área y frontal</option>
                   </select>

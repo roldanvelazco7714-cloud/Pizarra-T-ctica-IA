@@ -36,9 +36,9 @@ const FIELD_OPTIONS: FieldOption[] = [
   },
   {
     id: 'f11_carriles',
-    label: 'Fútbol 11 (4 Carriles)',
-    shortLabel: 'F11 · 4 Carr.',
-    description: 'Cancha completa dividida en 4 carriles longitudinales (Carril 1 al 4)',
+    label: 'Fútbol 11 (5 Carriles)',
+    shortLabel: 'F11 · 5 Carr.',
+    description: 'Cancha completa con 5 carriles tácticos limpios (2 externos y 3 internos)',
     renderThumb: () => (
       <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
         <rect width="120" height="78" fill="#0d663f" />
@@ -47,12 +47,15 @@ const FIELD_OPTIONS: FieldOption[] = [
           <line x1="60" y1="6" x2="60" y2="72" />
           <circle cx="60" cy="39" r="10" />
           <rect x="6" y="20" width="18" height="38" />
+          <rect x="6" y="29" width="7" height="20" />
           <rect x="96" y="20" width="18" height="38" />
+          <rect x="107" y="29" width="7" height="20" />
         </g>
-        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.55" strokeDasharray="3 2.5">
-          <line x1="6" y1="22.5" x2="114" y2="22.5" />
-          <line x1="6" y1="39" x2="114" y2="39" />
-          <line x1="6" y1="55.5" x2="114" y2="55.5" />
+        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5">
+          <line x1="6" y1="20" x2="114" y2="20" />
+          <line x1="6" y1="29" x2="114" y2="29" />
+          <line x1="6" y1="49" x2="114" y2="49" />
+          <line x1="6" y1="58" x2="114" y2="58" />
         </g>
       </svg>
     ),
@@ -96,9 +99,9 @@ const FIELD_OPTIONS: FieldOption[] = [
   },
   {
     id: 'media_carriles',
-    label: 'Media Cancha (4 Carriles)',
-    shortLabel: 'Media · 4 Carr.',
-    description: 'Mitad de campo dividida en 4 carriles longitudinales de amplitud',
+    label: 'Media Cancha (5 Carriles)',
+    shortLabel: 'Media · 5 Carr.',
+    description: 'Mitad de campo con 5 carriles tácticos alineados al área grande',
     renderThumb: () => (
       <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
         <rect width="120" height="78" fill="#0d663f" />
@@ -108,10 +111,11 @@ const FIELD_OPTIONS: FieldOption[] = [
           <rect x="78" y="16" width="34" height="46" />
           <rect x="98" y="27" width="14" height="24" />
         </g>
-        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.55" strokeDasharray="3 2.5">
-          <line x1="8" y1="22.5" x2="112" y2="22.5" />
-          <line x1="8" y1="39" x2="112" y2="39" />
-          <line x1="8" y1="55.5" x2="112" y2="55.5" />
+        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5">
+          <line x1="8" y1="16" x2="78" y2="16" />
+          <line x1="8" y1="27" x2="112" y2="27" />
+          <line x1="8" y1="51" x2="112" y2="51" />
+          <line x1="8" y1="62" x2="78" y2="62" />
         </g>
       </svg>
     ),

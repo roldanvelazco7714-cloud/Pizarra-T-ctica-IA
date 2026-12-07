@@ -1,11 +1,21 @@
-import { PitchArrow } from '../types/tactical';
+import { PitchArrow, PitchZone } from '../types/tactical';
 import {
   VIEW_H,
   VIEW_W,
+  clampNormSize,
   clampNormX,
   clampNormY,
   computeArrowGeometry,
 } from './coordinates';
+import { computePolygonBounds } from '../engine/polygonValidation';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type BoxResizeHandle = 'nw' | 'ne' | 'se' | 'sw';
+export type ArrowEditHandle = 'start' | 'end' | 'control';
 
 export interface CurvedArrowGeometry {
   pathD: string;
@@ -309,4 +319,220 @@ export function drawTacticalArrowCanvas(
   }
 
   ctx.restore();
+}
+
+/**
+ * Returns the 3 normalized vertices of an upright isosceles tactical triangle
+ * inscribed inside `(x, y, width, height)`.
+ */
+export function getTriangleVertices(
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): [Point2D, Point2D, Point2D] {
+  return [
+    { x: Number((x + width / 2).toFixed(2)), y: Number(y.toFixed(2)) },
+    { x: Number((x + width).toFixed(2)), y: Number((y + height).toFixed(2)) },
+    { x: Number(x.toFixed(2)), y: Number((y + height).toFixed(2)) },
+  ];
+}
+
+/**
+ * Translates any PitchZone (`rect`, `ellipse`, `triangle`, `polygon`) by `(dx, dy)`
+ * in normalized `0..100` pitch coordinates while clamping rigidly inside bounds.
+ */
+export function translateZone(zone: PitchZone, dx: number, dy: number): PitchZone {
+  if (zone.forma === 'polygon' && Array.isArray(zone.points) && zone.points.length >= 3) {
+    let minPx = Infinity;
+    let minPy = Infinity;
+    let maxPx = -Infinity;
+    let maxPy = -Infinity;
+    for (const pt of zone.points) {
+      if (pt.x < minPx) minPx = pt.x;
+      if (pt.y < minPy) minPy = pt.y;
+      if (pt.x > maxPx) maxPx = pt.x;
+      if (pt.y > maxPy) maxPy = pt.y;
+    }
+    const safeDx = Math.max(-minPx, Math.min(100 - maxPx, dx));
+    const safeDy = Math.max(-minPy, Math.min(100 - maxPy, dy));
+    const nextPoints = zone.points.map((pt) => ({
+      x: Number(clampNormX(pt.x + safeDx).toFixed(2)),
+      y: Number(clampNormY(pt.y + safeDy).toFixed(2)),
+    }));
+    const bounds = computePolygonBounds(nextPoints);
+    if (!bounds) return zone;
+    return {
+      ...zone,
+      x: bounds.minX,
+      y: bounds.minY,
+      width: bounds.width,
+      height: bounds.height,
+      points: nextPoints,
+    };
+  }
+
+  const maxX = Math.max(0, 100 - zone.width);
+  const maxY = Math.max(0, 100 - zone.height);
+  const nextX = Number(Math.max(0, Math.min(maxX, zone.x + dx)).toFixed(2));
+  const nextY = Number(Math.max(0, Math.min(maxY, zone.y + dy)).toFixed(2));
+  return {
+    ...zone,
+    x: nextX,
+    y: nextY,
+  };
+}
+
+/**
+ * Resizes a box-based zone (`rect`, `ellipse`, `triangle`) by dragging one of its
+ * four corner handles while keeping the opposite corner anchored.
+ */
+export function resizeBoxZone(
+  zone: PitchZone,
+  handle: BoxResizeHandle,
+  targetX: number,
+  targetY: number,
+  minSize = 3
+): PitchZone {
+  if (zone.forma === 'polygon') return zone;
+  const cx = clampNormX(targetX);
+  const cy = clampNormY(targetY);
+
+  let nextX = zone.x;
+  let nextY = zone.y;
+  let nextW = zone.width;
+  let nextH = zone.height;
+
+  if (handle === 'nw') {
+    const anchorX = zone.x + zone.width;
+    const anchorY = zone.y + zone.height;
+    nextX = Math.min(anchorX - minSize, Math.max(0, cx));
+    nextY = Math.min(anchorY - minSize, Math.max(0, cy));
+    nextW = anchorX - nextX;
+    nextH = anchorY - nextY;
+  } else if (handle === 'ne') {
+    const anchorX = zone.x;
+    const anchorY = zone.y + zone.height;
+    const right = Math.max(anchorX + minSize, Math.min(100, cx));
+    nextY = Math.min(anchorY - minSize, Math.max(0, cy));
+    nextX = anchorX;
+    nextW = right - anchorX;
+    nextH = anchorY - nextY;
+  } else if (handle === 'se') {
+    const anchorX = zone.x;
+    const anchorY = zone.y;
+    const right = Math.max(anchorX + minSize, Math.min(100, cx));
+    const bottom = Math.max(anchorY + minSize, Math.min(100, cy));
+    nextX = anchorX;
+    nextY = anchorY;
+    nextW = right - anchorX;
+    nextH = bottom - anchorY;
+  } else {
+    const anchorX = zone.x + zone.width;
+    const anchorY = zone.y;
+    nextX = Math.min(anchorX - minSize, Math.max(0, cx));
+    const bottom = Math.max(anchorY + minSize, Math.min(100, cy));
+    nextY = anchorY;
+    nextW = anchorX - nextX;
+    nextH = bottom - anchorY;
+  }
+
+  return {
+    ...zone,
+    x: Number(clampNormX(nextX).toFixed(2)),
+    y: Number(clampNormY(nextY).toFixed(2)),
+    width: Number(clampNormSize(Math.max(minSize, nextW)).toFixed(2)),
+    height: Number(clampNormSize(Math.max(minSize, nextH)).toFixed(2)),
+  };
+}
+
+/**
+ * Moves a single vertex of a free-form polygon zone and updates its bounding box.
+ */
+export function movePolygonVertex(
+  zone: PitchZone,
+  vertexIndex: number,
+  targetX: number,
+  targetY: number
+): PitchZone {
+  if (
+    zone.forma !== 'polygon' ||
+    !Array.isArray(zone.points) ||
+    vertexIndex < 0 ||
+    vertexIndex >= zone.points.length
+  ) {
+    return zone;
+  }
+  const nextPoints = zone.points.map((pt, idx) =>
+    idx === vertexIndex
+      ? {
+          x: Number(clampNormX(targetX).toFixed(2)),
+          y: Number(clampNormY(targetY).toFixed(2)),
+        }
+      : pt
+  );
+  const bounds = computePolygonBounds(nextPoints);
+  if (!bounds) return zone;
+  return {
+    ...zone,
+    x: bounds.minX,
+    y: bounds.minY,
+    width: bounds.width,
+    height: bounds.height,
+    points: nextPoints,
+  };
+}
+
+/**
+ * Translates any tactical arrow/line/curve/zig-zag uniformly within `0..100` bounds.
+ */
+export function translateArrow(arrow: PitchArrow, dx: number, dy: number): PitchArrow {
+  const hasCtrl =
+    arrow.tipo === 'curva_flecha' &&
+    typeof arrow.cx === 'number' &&
+    Number.isFinite(arrow.cx) &&
+    typeof arrow.cy === 'number' &&
+    Number.isFinite(arrow.cy);
+
+  const xs = hasCtrl ? [arrow.x1, arrow.x2, arrow.cx!] : [arrow.x1, arrow.x2];
+  const ys = hasCtrl ? [arrow.y1, arrow.y2, arrow.cy!] : [arrow.y1, arrow.y2];
+  const safeDx = Math.max(-Math.min(...xs), Math.min(100 - Math.max(...xs), dx));
+  const safeDy = Math.max(-Math.min(...ys), Math.min(100 - Math.max(...ys), dy));
+
+  return {
+    ...arrow,
+    x1: Number(clampNormX(arrow.x1 + safeDx).toFixed(2)),
+    y1: Number(clampNormY(arrow.y1 + safeDy).toFixed(2)),
+    x2: Number(clampNormX(arrow.x2 + safeDx).toFixed(2)),
+    y2: Number(clampNormY(arrow.y2 + safeDy).toFixed(2)),
+    ...(hasCtrl
+      ? {
+          cx: Number(clampNormX(arrow.cx! + safeDx).toFixed(2)),
+          cy: Number(clampNormY(arrow.cy! + safeDy).toFixed(2)),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Updates an endpoint or curve control handle of an existing arrow/stroke.
+ */
+export function updateArrowHandle(
+  arrow: PitchArrow,
+  handle: ArrowEditHandle,
+  targetX: number,
+  targetY: number
+): PitchArrow {
+  const nx = Number(clampNormX(targetX).toFixed(2));
+  const ny = Number(clampNormY(targetY).toFixed(2));
+
+  if (handle === 'start') {
+    if (Math.hypot(arrow.x2 - nx, arrow.y2 - ny) < 2) return arrow;
+    return { ...arrow, x1: nx, y1: ny };
+  }
+  if (handle === 'end') {
+    if (Math.hypot(nx - arrow.x1, ny - arrow.y1) < 2) return arrow;
+    return { ...arrow, x2: nx, y2: ny };
+  }
+  return { ...arrow, cx: nx, cy: ny };
 }

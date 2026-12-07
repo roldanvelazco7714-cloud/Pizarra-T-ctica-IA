@@ -20,10 +20,10 @@ interface PdfExportModalProps {
 
 const PITCH_NAMES: Record<BoardState['pitchMode'], string> = {
   f11: 'Fútbol 11 Completo',
-  f11_carriles: 'Fútbol 11 (4 Carriles)',
+  f11_carriles: 'Fútbol 11 (5 Carriles)',
   f9: 'Fútbol 9',
   media: 'Media Cancha',
-  media_carriles: 'Media Cancha (4 Carriles)',
+  media_carriles: 'Media Cancha (5 Carriles)',
   area: 'Área Grande (Pelota Parada)',
   liso: 'Campo Liso (Entrenamiento)',
 };

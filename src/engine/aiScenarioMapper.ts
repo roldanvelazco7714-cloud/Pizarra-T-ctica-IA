@@ -391,7 +391,9 @@ function projectZone(
   if (!rawZone || typeof rawZone !== 'object') return null;
 
   const forma =
-    rawZone.forma === 'ellipse' || rawZone.forma === 'polygon'
+    rawZone.forma === 'ellipse' ||
+    rawZone.forma === 'polygon' ||
+    rawZone.forma === 'triangle'
       ? rawZone.forma
       : 'rect';
   const strokeColor = sanitizeSafeColor(rawZone.color, '#facc15');
@@ -446,7 +448,12 @@ function projectZone(
   const validated = sanitizeZones([
     {
       id,
-      forma: forma === 'ellipse' ? 'ellipse' : 'rect',
+      forma:
+        forma === 'ellipse'
+          ? 'ellipse'
+          : forma === 'triangle'
+            ? 'triangle'
+            : 'rect',
       x: p1.x,
       y: p1.y,
       width,
