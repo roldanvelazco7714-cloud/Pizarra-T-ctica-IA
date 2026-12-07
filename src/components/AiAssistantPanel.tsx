@@ -42,6 +42,14 @@ import {
 import { exportGeminiResponseToPdf } from '../utils/exportPdf';
 import { useAuth } from '../context/AuthContext';
 import { FREE_PLAN_LIMITS } from '../types/subscription';
+import {
+  AI_COOLDOWN_MS,
+  VOICE_APPLY_COOLDOWN_MS,
+  checkAiRateLimit,
+  formatRateLimitMessage,
+  recordAiRequest,
+} from '../utils/rateLimiter';
+import { sanitizeMultilineText, sanitizeText } from '../utils/sanitize';
 
 interface SpeechRecognitionInstance {
   lang: string;
@@ -223,6 +231,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [cooldownSec, setCooldownSec] = useState<number>(() => {
+    const status = checkAiRateLimit();
+    return status.allowed ? 0 : Math.ceil(status.retryAfterMs / 1000);
+  });
   const [retryStatus, setRetryStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<GeminiExerciseResponse | null>(null);
@@ -232,10 +244,25 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
+  const requestLockRef = useRef<boolean>(false);
+  const lastVoiceApplyAtRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const videoPreviewUrlRef = useRef<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      const status = checkAiRateLimit();
+      if (status.allowed) {
+        setCooldownSec(0);
+      } else {
+        setCooldownSec(Math.ceil(status.retryAfterMs / 1000));
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [cooldownSec]);
 
   const showTimedToast = (msg: string) => {
     if (toastTimerRef.current) {
@@ -348,6 +375,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const handleApplyVoiceDirectly = async () => {
     const tokens = parsedVoice || parseTacticalVoiceCommand(prompt);
     if (!tokens.rawTranscript) return;
+    const now = Date.now();
+    if (now - lastVoiceApplyAtRef.current < VOICE_APPLY_COOLDOWN_MS) {
+      showTimedToast('Espera un instante antes de volver a aplicar por voz');
+      return;
+    }
+    lastVoiceApplyAtRef.current = now;
     const allowed = await consumeFeature('ia');
     if (!allowed) return;
     syncParsedTokensToForm(tokens);
@@ -506,7 +539,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   };
 
   const handleGenerate = async (analyzeBoard = false) => {
-    if (loading) return;
+    if (loading || requestLockRef.current) return;
     setError(null);
     setRetryStatus(null);
     if (!canUseFeature('ia')) {
@@ -514,6 +547,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       return;
     }
 
+    const rateStatus = checkAiRateLimit();
+    if (!rateStatus.allowed) {
+      setCooldownSec(Math.ceil(rateStatus.retryAfterMs / 1000));
+      setError(formatRateLimitMessage(rateStatus));
+      return;
+    }
+
+    requestLockRef.current = true;
     requestAbortRef.current?.abort();
     const controller = new AbortController();
     requestAbortRef.current = controller;
@@ -522,14 +563,22 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     let boardCapture: { base64: string; mimeType: string } | null = null;
     try {
       const idToken = await getIdToken();
+      recordAiRequest();
+      setCooldownSec(Math.ceil(AI_COOLDOWN_MS / 1000));
+
       if (analyzeBoard) {
         const cap = await onCaptureBoard();
         boardCapture = { base64: cap.base64, mimeType: cap.mimeType };
       }
 
-      const contextPrefix = trainerContextMemory?.trim()
-        ? `Contexto del Entrenador: ${trainerContextMemory.trim()}\n`
+      const cleanMemory = sanitizeMultilineText(trainerContextMemory, 600);
+      const contextPrefix = cleanMemory
+        ? `Contexto del Entrenador: ${cleanMemory}\n`
         : '';
+
+      const cleanPrompt = sanitizeMultilineText(prompt, 2000);
+      const cleanObjetivo = sanitizeText(objetivoTactico, 160);
+      const cleanCantidad = sanitizeText(cantidadJugadores, 80);
 
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
       const shouldSendGoalSide =
@@ -543,14 +592,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         {
           prompt:
             contextPrefix +
-            (prompt.trim() ||
+            (cleanPrompt ||
               (analyzeBoard
                 ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-                : `Diseña un ejercicio de ${objetivoTactico} para ${modalidad}.`)),
+                : `Diseña un ejercicio de ${cleanObjetivo} para ${modalidad}.`)),
           modalidad,
-          cantidadJugadores,
+          cantidadJugadores: cleanCantidad,
           espacio,
-          objetivoTactico,
+          objetivoTactico: cleanObjetivo,
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
           pitchModeActual: pitchMode,
@@ -596,6 +645,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       );
     } finally {
       boardCapture = null;
+      requestLockRef.current = false;
       if (requestAbortRef.current === controller) {
         requestAbortRef.current = null;
       }
@@ -927,7 +977,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             <button
               type="button"
               onClick={() => handleGenerate(true)}
-              disabled={loading}
+              disabled={loading || cooldownSec > 0}
               className="min-h-[42px] px-2.5 py-2 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 disabled:opacity-50 border border-indigo-500/60 text-indigo-200 text-xs font-semibold flex items-center justify-center gap-1.5"
             >
               <Camera className="w-4 h-4 text-indigo-400 shrink-0" />
@@ -939,13 +989,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             <button
               type="button"
               onClick={() => handleGenerate(false)}
-              disabled={loading}
+              disabled={loading || cooldownSec > 0}
               className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 touch-manipulation"
             >
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>{retryStatus || 'Diseñando tarea táctica...'}</span>
+                </>
+              ) : cooldownSec > 0 ? (
+                <>
+                  <Clock className="w-4 h-4" />
+                  <span>Enfriamiento seguro ({cooldownSec}s)</span>
                 </>
               ) : (
                 <>

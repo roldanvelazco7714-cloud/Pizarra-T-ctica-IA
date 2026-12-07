@@ -16,6 +16,7 @@ import {
   isFirebaseConfigured,
   missingFirebaseEnvVars,
 } from '../services/firebaseClient';
+import { sanitizeEmailInput, sanitizeText } from '../utils/sanitize';
 
 type AuthTab = 'login' | 'register';
 
@@ -111,20 +112,21 @@ export const AccessGate: React.FC<AccessGateProps> = ({
     setInfoMsg(null);
     clearAuthError();
 
-    const cleanEmail = email.trim();
-    if (!cleanEmail) {
-      setLocalError('Ingresa tu correo electrónico.');
+    const cleanEmail = sanitizeEmailInput(email);
+    const cleanDisplayName = sanitizeText(displayName, 60);
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setLocalError('Ingresa un correo electrónico válido.');
       return;
     }
-    if (password.length < 6) {
-      setLocalError('La contraseña debe tener al menos 6 caracteres.');
+    if (password.length < 6 || password.length > 128) {
+      setLocalError('La contraseña debe tener entre 6 y 128 caracteres.');
       return;
     }
 
     setSubmitting(true);
     try {
       if (tab === 'register') {
-        await registerWithEmail(cleanEmail, password, displayName);
+        await registerWithEmail(cleanEmail, password, cleanDisplayName);
       } else {
         await signInWithEmail(cleanEmail, password);
       }
@@ -152,9 +154,9 @@ export const AccessGate: React.FC<AccessGateProps> = ({
     setInfoMsg(null);
     clearAuthError();
 
-    const cleanEmail = email.trim();
-    if (!cleanEmail) {
-      setLocalError('Escribe tu correo electrónico arriba para enviarte el enlace de recuperación.');
+    const cleanEmail = sanitizeEmailInput(email);
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setLocalError('Escribe un correo electrónico válido arriba para enviarte el enlace de recuperación.');
       return;
     }
 

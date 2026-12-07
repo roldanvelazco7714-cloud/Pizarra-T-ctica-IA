@@ -15,6 +15,7 @@ import { clampNormX, clampNormY } from './coordinates';
 import { sanitizeBoardState } from '../engine/polygonValidation';
 import { renderBoardSnapshotToDataUrl } from './exportVideo';
 import { computeBmi, isValidImageDataUrl, preloadAvatarImages } from './imageCompression';
+import { sanitizeMultilineText } from './sanitize';
 
 export interface PdfVariantItem {
   nombre: string;
@@ -47,7 +48,8 @@ const PITCH_NAMES: Record<PitchMode, string> = {
  * render cleanly while unsupported emojis or Unicode arrows never produce garbled glyphs.
  */
 function sanitizePdfText(raw: string): string {
-  return (raw || '')
+  const safeBase = sanitizeMultilineText(raw, 4000);
+  return safeBase
     .replace(/\r\n/g, '\n')
     .replace(/[→➜➔]/g, '->')
     .replace(/[←]/g, '<-')

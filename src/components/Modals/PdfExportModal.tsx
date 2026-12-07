@@ -7,6 +7,7 @@ import {
   scenarioToBoardState,
 } from '../../utils/exportPdf';
 import { useAuth } from '../../context/AuthContext';
+import { sanitizeMultilineText, sanitizeText } from '../../utils/sanitize';
 
 interface PdfExportModalProps {
   isOpen: boolean;
@@ -142,19 +143,25 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
     }
     try {
       await exportTacticalMethodologyPdf({
-        titulo: titulo.trim() || 'Ficha Metodológica',
-        categoriaEquipo: categoriaEquipo.trim() || undefined,
+        titulo: sanitizeText(titulo, 120) || 'Ficha Metodológica',
+        categoriaEquipo: sanitizeText(categoriaEquipo, 60) || undefined,
         modalidadLabel: PITCH_NAMES[boardState.pitchMode],
-        notasCuerpoTecnico: notasCuerpoTecnico.trim() || undefined,
+        notasCuerpoTecnico: sanitizeMultilineText(notasCuerpoTecnico, 1000) || undefined,
         teamAppearance: boardState.teamAppearance,
         playerPhotos,
         metodologia: {
-          objetivoPrincipal: objetivo.trim(),
-          organizacion: organizacion.trim(),
-          materiales: parseLines(materialesText),
-          reglasDeProvocacion: parseLines(reglasText),
-          consignasClaves: parseLines(consignasText),
-          duracionSugerida: duracion.trim(),
+          objetivoPrincipal: sanitizeMultilineText(objetivo, 800),
+          organizacion: sanitizeMultilineText(organizacion, 800),
+          materiales: parseLines(materialesText)
+            .map((line) => sanitizeText(line, 120))
+            .filter(Boolean),
+          reglasDeProvocacion: parseLines(reglasText)
+            .map((line) => sanitizeText(line, 240))
+            .filter(Boolean),
+          consignasClaves: parseLines(consignasText)
+            .map((line) => sanitizeText(line, 240))
+            .filter(Boolean),
+          duracionSugerida: sanitizeText(duracion, 80),
         },
         variantes: previewVariants,
       });

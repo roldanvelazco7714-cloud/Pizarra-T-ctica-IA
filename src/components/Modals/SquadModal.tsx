@@ -3,6 +3,7 @@ import { X, UserPlus, Trash2, Upload, Check, RotateCcw, IdCard } from 'lucide-re
 import { SquadPlayer, TeamAppearance, TeamId } from '../../types/tactical';
 import { DEFAULT_SQUAD, DEFAULT_TEAM_APPEARANCE } from '../../data/defaultData';
 import { PlayerProfileModal } from './PlayerProfileModal';
+import { sanitizeText } from '../../utils/sanitize';
 
 interface SquadModalProps {
   isOpen: boolean;
@@ -61,13 +62,15 @@ export const SquadModal: React.FC<SquadModalProps> = ({
   const handleAddPlayer = (e: React.FormEvent) => {
     e.preventDefault();
     const num = parseInt(dorsal, 10);
-    if (Number.isNaN(num) || !nombre.trim()) return;
+    const safeNombre = sanitizeText(nombre, 14);
+    const safePosicion = sanitizeText(posicion, 10).toUpperCase() || 'JUG';
+    if (Number.isNaN(num) || !safeNombre) return;
 
     const newPlayer: SquadPlayer = {
       id: `${activeTab}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dorsal: num,
-      nombre: nombre.trim().slice(0, 14),
-      posicion: posicion.trim().toUpperCase() || 'JUG',
+      nombre: safeNombre,
+      posicion: safePosicion,
       equipo: activeTab,
       esTitular,
     };
@@ -98,7 +101,16 @@ export const SquadModal: React.FC<SquadModalProps> = ({
           const parsed = parseInt(value, 10);
           return { ...p, dorsal: Number.isNaN(parsed) ? 0 : parsed };
         }
-        return { ...p, [field]: value };
+        if (field === 'posicion') {
+          return {
+            ...p,
+            posicion: sanitizeText(value, 10, { preserveEdgeSpaces: true }).toUpperCase(),
+          };
+        }
+        return {
+          ...p,
+          nombre: sanitizeText(value, 24, { preserveEdgeSpaces: true }),
+        };
       })
     );
   };
@@ -117,8 +129,8 @@ export const SquadModal: React.FC<SquadModalProps> = ({
       if (parts.length >= 2) {
         const parsedDorsal = parseInt(parts[0], 10);
         const num = Number.isNaN(parsedDorsal) ? idx + 1 : parsedDorsal;
-        const name = parts[1].slice(0, 14);
-        const pos = (parts[2] || 'JUG').toUpperCase().slice(0, 5);
+        const name = sanitizeText(parts[1], 14) || `Jugador ${num}`;
+        const pos = sanitizeText(parts[2] || 'JUG', 5).toUpperCase() || 'JUG';
         imported.push({
           id: `${activeTab}-imp-${Date.now()}-${idx}`,
           dorsal: num,
@@ -236,7 +248,11 @@ export const SquadModal: React.FC<SquadModalProps> = ({
               onChange={(e) =>
                 onUpdateTeamAppearance({
                   ...teamAppearance,
-                  [activeTab === 'A' ? 'nombreA' : 'nombreB']: e.target.value,
+                  [activeTab === 'A' ? 'nombreA' : 'nombreB']: sanitizeText(
+                    e.target.value,
+                    24,
+                    { preserveEdgeSpaces: true }
+                  ),
                 })
               }
               className="bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white w-32"

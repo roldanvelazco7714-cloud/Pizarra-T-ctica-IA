@@ -5,6 +5,7 @@ import {
   PitchZone,
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
+import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
 
 export function clampFillOpacity(val: number | undefined, fallback = 0.24): number {
   if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
@@ -224,14 +225,13 @@ export function sanitizeTextAnnotation(
   item: PitchTextAnnotation | null | undefined
 ): PitchTextAnnotation | null {
   if (!item || typeof item !== 'object') return null;
-  const text = typeof item.text === 'string' ? item.text.trim().slice(0, 80) : '';
+  const text = sanitizeText(item.text, 80);
   if (!text) return null;
-  const color =
-    typeof item.color === 'string' && item.color.trim() ? item.color.trim() : '#ffffff';
-  const backgroundColor =
-    typeof item.backgroundColor === 'string' && item.backgroundColor.trim()
-      ? item.backgroundColor.trim()
-      : 'rgba(2, 6, 23, 0.82)';
+  const color = sanitizeSafeColor(item.color, '#ffffff');
+  const backgroundColor = sanitizeSafeColor(
+    item.backgroundColor,
+    'rgba(2, 6, 23, 0.82)'
+  );
 
   return {
     id:

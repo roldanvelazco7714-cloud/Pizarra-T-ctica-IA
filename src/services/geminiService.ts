@@ -6,6 +6,12 @@ import {
   TeamId,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from '../utils/coordinates';
+import {
+  sanitizeMultilineText,
+  sanitizeSafeColor,
+  sanitizeText,
+  sanitizeTextList,
+} from '../utils/sanitize';
 
 export const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
 const AI_PROXY_ENDPOINT = '/api/ai/generate';
@@ -197,32 +203,27 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
   const met = raw.metodologia || ({} as GeminiExerciseResponse['metodologia']);
 
   return {
-    titulo: typeof raw.titulo === 'string' && raw.titulo.trim() ? raw.titulo.trim() : 'Ejercicio Táctico',
+    titulo: sanitizeText(raw.titulo, 120) || 'Ejercicio Táctico',
     metodologia: {
-      objetivoPrincipal: String(met.objetivoPrincipal || 'Trabajo técnico-táctico en campo.'),
-      organizacion: String(met.organizacion || 'Distribución según diagrama.'),
-      materiales: Array.isArray(met.materiales) ? met.materiales.map(String).filter(Boolean) : [],
-      reglasDeProvocacion: Array.isArray(met.reglasDeProvocacion)
-        ? met.reglasDeProvocacion.map(String).filter(Boolean)
-        : [],
-      consignasClaves: Array.isArray(met.consignasClaves)
-        ? met.consignasClaves.map(String).filter(Boolean)
-        : [],
-      duracionSugerida: String(met.duracionSugerida || '2 x 10 min'),
+      objetivoPrincipal:
+        sanitizeMultilineText(met.objetivoPrincipal, 600) || 'Trabajo técnico-táctico en campo.',
+      organizacion:
+        sanitizeMultilineText(met.organizacion, 800) || 'Distribución según diagrama.',
+      materiales: sanitizeTextList(met.materiales, 120, 30),
+      reglasDeProvocacion: sanitizeTextList(met.reglasDeProvocacion, 240, 30),
+      consignasClaves: sanitizeTextList(met.consignasClaves, 240, 30),
+      duracionSugerida: sanitizeText(met.duracionSugerida, 80) || '2 x 10 min',
     },
     escenarios: (Array.isArray(raw.escenarios) ? raw.escenarios : []).map((esc, sIdx) => ({
-      nombre:
-        typeof esc.nombre === 'string' && esc.nombre.trim()
-          ? esc.nombre.trim()
-          : `Escenario ${sIdx + 1}`,
-      descripcion: String(esc.descripcion || ''),
+      nombre: sanitizeText(esc.nombre, 100) || `Escenario ${sIdx + 1}`,
+      descripcion: sanitizeMultilineText(esc.descripcion, 800),
       tipoCancha: VALID_PITCH_MODES.has(esc.tipoCancha) ? esc.tipoCancha : 'f11',
       materialesEnCancha: (Array.isArray(esc.materialesEnCancha) ? esc.materialesEnCancha : []).map(
         (m) => ({
           tipo: VALID_EQUIPMENT_TYPES.has(m.tipo) ? m.tipo : 'cono',
           x: clampNormX(m.x),
           y: clampNormY(m.y),
-          color: typeof m.color === 'string' && m.color.trim() ? m.color : '#f97316',
+          color: sanitizeSafeColor(m.color, '#f97316'),
         })
       ),
       fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).map((fg, idx) => ({
@@ -232,13 +233,9 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
           const dorsal =
             typeof j.dorsal === 'number' && Number.isFinite(j.dorsal) ? j.dorsal : jIdx + 1;
           return {
-            id:
-              typeof j.id === 'string' && j.id.trim()
-                ? j.id.trim()
-                : `${team}${dorsal}-${jIdx}`,
+            id: sanitizeText(j.id, 40) || `${team}${dorsal}-${jIdx}`,
             dorsal,
-            nombre:
-              typeof j.nombre === 'string' && j.nombre.trim() ? j.nombre.trim() : `J${dorsal}`,
+            nombre: sanitizeText(j.nombre, 24) || `J${dorsal}`,
             equipo: team,
             x: clampNormX(j.x),
             y: clampNormY(j.y),
@@ -254,25 +251,23 @@ function sanitizeExerciseResponse(raw: GeminiExerciseResponse): GeminiExerciseRe
           y1: clampNormY(a.y1),
           x2: clampNormX(a.x2),
           y2: clampNormY(a.y2),
-          color:
-            typeof a.color === 'string' && a.color.trim()
-              ? a.color
-              : a.tipo === 'movimiento'
-                ? '#facc15'
-                : '#ffffff',
+          color: sanitizeSafeColor(
+            a.color,
+            a.tipo === 'movimiento' ? '#facc15' : '#ffffff'
+          ),
         })),
         textos: (Array.isArray(fg.textos) ? fg.textos : [])
-          .filter((t) => typeof t?.text === 'string' && t.text.trim().length > 0)
           .map((t) => ({
-            text: t.text.trim().slice(0, 80),
-            x: clampNormX(t.x),
-            y: clampNormY(t.y),
-            color: typeof t.color === 'string' && t.color.trim() ? t.color : '#ffffff',
+            text: sanitizeText(t?.text, 80),
+            x: clampNormX(t?.x),
+            y: clampNormY(t?.y),
+            color: sanitizeSafeColor(t?.color, '#ffffff'),
             fontSize:
-              typeof t.fontSize === 'number' && Number.isFinite(t.fontSize)
+              typeof t?.fontSize === 'number' && Number.isFinite(t.fontSize)
                 ? Math.round(Math.max(10, Math.min(28, t.fontSize)))
                 : 14,
-          })),
+          }))
+          .filter((t) => t.text.length > 0),
       })),
     })),
   };

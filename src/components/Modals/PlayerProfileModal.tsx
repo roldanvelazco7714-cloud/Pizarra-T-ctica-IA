@@ -22,6 +22,7 @@ import {
 } from '../../utils/imageCompression';
 import { exportPlayerProfilePdf } from '../../utils/exportPdf';
 import { useAuth } from '../../context/AuthContext';
+import { sanitizeMultilineText, sanitizeText } from '../../utils/sanitize';
 
 interface PlayerProfileModalProps {
   isOpen: boolean;
@@ -147,17 +148,17 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
     return {
       ...player,
       dorsal: Number.isNaN(parsedDorsal) ? player.dorsal : Math.max(0, Math.min(99, parsedDorsal)),
-      nombre: nombre.trim().slice(0, 24) || player.nombre,
-      apellido: apellido.trim().slice(0, 40) || undefined,
-      fechaNacimiento: fechaNacimiento.trim() || undefined,
+      nombre: sanitizeText(nombre, 24) || player.nombre,
+      apellido: sanitizeText(apellido, 40) || undefined,
+      fechaNacimiento: sanitizeText(fechaNacimiento, 20) || undefined,
       edad:
         parsedEdad !== undefined && !Number.isNaN(parsedEdad) && parsedEdad >= 4
           ? parsedEdad
           : undefined,
-      categoria: categoria.trim().slice(0, 32) || undefined,
-      posicion: posicion.trim().toUpperCase().slice(0, 8) || 'JUG',
+      categoria: sanitizeText(categoria, 32) || undefined,
+      posicion: sanitizeText(posicion, 8).toUpperCase() || 'JUG',
       pieHabil,
-      observacionesTecnicas: observacionesTecnicas.trim().slice(0, 600) || undefined,
+      observacionesTecnicas: sanitizeMultilineText(observacionesTecnicas, 600) || undefined,
       fotoDataUrl,
       perfilFisico: {
         ...(validPeso !== undefined ? { pesoKg: validPeso } : {}),
@@ -198,10 +199,10 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
     const minVal = Math.round(Math.max(0, Math.min(600, parseInt(loadMinutos, 10) || 0)));
     const newRec: PhysicalLoadRecord = {
       id: `pf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      fecha: loadFecha || new Date().toISOString().slice(0, 10),
+      fecha: sanitizeText(loadFecha, 20) || new Date().toISOString().slice(0, 10),
       rpe: rpeVal,
       minutos: minVal,
-      notas: loadNotas.trim().slice(0, 240),
+      notas: sanitizeMultilineText(loadNotas, 240),
     };
     setHistorialCargas((prev) => [newRec, ...prev]);
     setLoadNotas('');

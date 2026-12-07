@@ -24,6 +24,7 @@ import {
   normToViewX,
   normToViewY,
 } from '../utils/coordinates';
+import { sanitizeText } from '../utils/sanitize';
 import {
   buildValidatedPolygonZone,
   clampEquipmentScale,
@@ -695,9 +696,10 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   };
 
   const commitDraftText = () => {
-    if (draftText && draftText.value.trim()) {
+    const cleanText = draftText ? sanitizeText(draftText.value, 80) : '';
+    if (draftText && cleanText) {
       onAddText({
-        text: draftText.value.trim(),
+        text: cleanText,
         x: draftText.x,
         y: draftText.y,
         color: drawColor,

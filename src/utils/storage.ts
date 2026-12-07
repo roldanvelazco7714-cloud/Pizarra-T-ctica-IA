@@ -7,6 +7,7 @@ import {
 } from '../data/defaultData';
 import { sanitizeBoardState } from '../engine/polygonValidation';
 import { isValidImageDataUrl } from './imageCompression';
+import { sanitizeMultilineText, sanitizeText, sanitizeTextList } from './sanitize';
 import {
   BoardState,
   PhysicalLoadRecord,
@@ -66,15 +67,15 @@ function sanitizeLoadRecord(raw: unknown, idx: number): PhysicalLoadRecord | nul
   return {
     id:
       typeof obj.id === 'string' && obj.id.trim()
-        ? obj.id.trim()
+        ? sanitizeText(obj.id, 60)
         : `load-${Date.now()}-${idx}`,
     fecha:
       typeof obj.fecha === 'string' && obj.fecha.trim()
-        ? obj.fecha.trim().slice(0, 20)
+        ? sanitizeText(obj.fecha, 20)
         : new Date().toISOString().slice(0, 10),
     rpe: Math.round(Math.max(1, Math.min(10, rpeRaw))),
     minutos: Math.round(Math.max(0, Math.min(600, minRaw))),
-    notas: typeof obj.notas === 'string' ? obj.notas.trim().slice(0, 240) : '',
+    notas: sanitizeMultilineText(obj.notas, 240),
   };
 }
 
@@ -129,45 +130,25 @@ export function sanitizeSquadPlayer(raw: unknown): SquadPlayer | null {
     typeof obj.dorsal === 'number' && Number.isFinite(obj.dorsal)
       ? Math.max(0, Math.min(99, Math.round(obj.dorsal)))
       : 0;
-  const nombre =
-    typeof obj.nombre === 'string' && obj.nombre.trim()
-      ? obj.nombre.trim().slice(0, 32)
-      : `Jugador ${dorsal || 1}`;
-  const posicion =
-    typeof obj.posicion === 'string' && obj.posicion.trim()
-      ? obj.posicion.trim().toUpperCase().slice(0, 10)
-      : 'JUG';
+  const nombre = sanitizeText(obj.nombre, 32) || `Jugador ${dorsal || 1}`;
+  const posicion = sanitizeText(obj.posicion, 10).toUpperCase() || 'JUG';
   const equipo = obj.equipo === 'B' ? 'B' : 'A';
   const esTitular = typeof obj.esTitular === 'boolean' ? obj.esTitular : true;
   const rolEntidad = obj.rolEntidad === 'staff' ? 'staff' : 'jugador';
-  const sigla =
-    typeof obj.sigla === 'string' && obj.sigla.trim()
-      ? obj.sigla.trim().slice(0, 6)
-      : undefined;
-  const apellido =
-    typeof obj.apellido === 'string' && obj.apellido.trim()
-      ? obj.apellido.trim().slice(0, 40)
-      : undefined;
+  const sigla = sanitizeText(obj.sigla, 6) || undefined;
+  const apellido = sanitizeText(obj.apellido, 40) || undefined;
   const edad =
     typeof obj.edad === 'number' && Number.isFinite(obj.edad) && obj.edad >= 4 && obj.edad <= 80
       ? Math.round(obj.edad)
       : undefined;
-  const fechaNacimiento =
-    typeof obj.fechaNacimiento === 'string' && obj.fechaNacimiento.trim()
-      ? obj.fechaNacimiento.trim().slice(0, 20)
-      : undefined;
-  const categoria =
-    typeof obj.categoria === 'string' && obj.categoria.trim()
-      ? obj.categoria.trim().slice(0, 32)
-      : undefined;
+  const fechaNacimiento = sanitizeText(obj.fechaNacimiento, 20) || undefined;
+  const categoria = sanitizeText(obj.categoria, 32) || undefined;
   const pieHabil =
     typeof obj.pieHabil === 'string' && VALID_FEET.has(obj.pieHabil as PreferredFoot)
       ? (obj.pieHabil as PreferredFoot)
       : undefined;
   const observacionesTecnicas =
-    typeof obj.observacionesTecnicas === 'string' && obj.observacionesTecnicas.trim()
-      ? obj.observacionesTecnicas.trim().slice(0, 600)
-      : undefined;
+    sanitizeMultilineText(obj.observacionesTecnicas, 600) || undefined;
   const fotoDataUrl = isValidImageDataUrl(obj.fotoDataUrl) ? obj.fotoDataUrl : undefined;
   const perfilFisico = sanitizePhysicalProfile(obj.perfilFisico);
 
@@ -327,17 +308,35 @@ export function saveCustomSystems(systems: TacticalSystem[]): void {
   }
 }
 
+function sanitizeSavedExercise(ex: SavedExercise): SavedExercise {
+  const sanitizedMetodologia = ex.metodologia
+    ? {
+        ...ex.metodologia,
+        objetivoPrincipal: sanitizeMultilineText(ex.metodologia.objetivoPrincipal, 600),
+        organizacion: sanitizeMultilineText(ex.metodologia.organizacion, 800),
+        materiales: sanitizeTextList(ex.metodologia.materiales, 120, 30),
+        reglasDeProvocacion: sanitizeTextList(ex.metodologia.reglasDeProvocacion, 240, 30),
+        consignasClaves: sanitizeTextList(ex.metodologia.consignasClaves, 240, 30),
+        duracionSugerida: sanitizeText(ex.metodologia.duracionSugerida, 80),
+      }
+    : undefined;
+
+  return {
+    ...ex,
+    titulo: sanitizeText(ex.titulo, 120) || 'Ejercicio Táctico',
+    fechaCreacion: sanitizeText(ex.fechaCreacion, 20) || new Date().toISOString().slice(0, 10),
+    ...(sanitizedMetodologia ? { metodologia: sanitizedMetodologia } : {}),
+    ...(ex.boardSnapshot ? { boardSnapshot: sanitizeBoardState(ex.boardSnapshot) } : {}),
+  };
+}
+
 export function loadExerciseLibrary(): SavedExercise[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.LIBRARY);
     if (!raw) return STARTER_LIBRARY_EXERCISES;
     const parsed = safeJsonParse<SavedExercise[]>(raw, STARTER_LIBRARY_EXERCISES);
     if (!Array.isArray(parsed)) return STARTER_LIBRARY_EXERCISES;
-    return parsed.map((ex) =>
-      ex.boardSnapshot
-        ? { ...ex, boardSnapshot: sanitizeBoardState(ex.boardSnapshot) }
-        : ex
-    );
+    return parsed.map(sanitizeSavedExercise);
   } catch {
     return STARTER_LIBRARY_EXERCISES;
   }
@@ -345,11 +344,7 @@ export function loadExerciseLibrary(): SavedExercise[] {
 
 export function saveExerciseLibrary(exercises: SavedExercise[]): void {
   try {
-    const sanitized = exercises.map((ex) =>
-      ex.boardSnapshot
-        ? { ...ex, boardSnapshot: sanitizeBoardState(ex.boardSnapshot) }
-        : ex
-    );
+    const sanitized = exercises.map(sanitizeSavedExercise);
     localStorage.setItem(STORAGE_KEYS.LIBRARY, JSON.stringify(sanitized));
   } catch {
     // Ignore quota errors

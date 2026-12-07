@@ -14,6 +14,7 @@ import {
 import { TrainerProfile } from '../../types/tactical';
 import { FREE_PLAN_LIMITS } from '../../types/subscription';
 import { useAuth } from '../../context/AuthContext';
+import { sanitizeMultilineText, sanitizeText } from '../../utils/sanitize';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -52,8 +53,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleCreateProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
-    onCreateProfile(newName.trim(), 'Entrenador', newClub.trim() || 'Club');
+    const safeName = sanitizeText(newName, 60);
+    const safeClub = sanitizeText(newClub, 60) || 'Club';
+    if (!safeName) return;
+    onCreateProfile(safeName, 'Entrenador', safeClub);
     setNewName('');
     setNewClub('');
   };
@@ -223,7 +226,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 rows={2}
                 value={contextNotes}
                 onChange={(e) => setContextNotes(e.target.value)}
-                onBlur={() => onUpdateProfileContext(contextNotes)}
+                onBlur={() =>
+                  onUpdateProfileContext(sanitizeMultilineText(contextNotes, 600))
+                }
                 placeholder="Ej: Modelo de juego posicional 1-4-3-3, presión tras pérdida en bloque alto, categorías Sub-19..."
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-2 text-xs text-white resize-none"
               />

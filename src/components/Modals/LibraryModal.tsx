@@ -4,6 +4,7 @@ import { SavedExercise, TeamAppearance } from '../../types/tactical';
 import { exportSavedExerciseToPdf } from '../../utils/exportPdf';
 import { useAuth } from '../../context/AuthContext';
 import { FREE_PLAN_LIMITS } from '../../types/subscription';
+import { sanitizeText } from '../../utils/sanitize';
 
 interface LibraryModalProps {
   isOpen: boolean;
@@ -38,10 +39,12 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim() || isSaving) return;
+    const safeTitle = sanitizeText(newTitle, 120);
+    const safeObjective = sanitizeText(newObjective, 300);
+    if (!safeTitle || isSaving) return;
     setIsSaving(true);
     try {
-      const saved = await onSaveCurrentBoard(newTitle.trim(), newObjective.trim());
+      const saved = await onSaveCurrentBoard(safeTitle, safeObjective);
       if (saved !== false) {
         setNewTitle('');
         setNewObjective('');
