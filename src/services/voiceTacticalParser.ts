@@ -13,6 +13,7 @@ import { sanitizeBoardState } from '../engine/polygonValidation';
 export interface ParsedVoiceTactics {
   rawTranscript: string;
   pitchMode: PitchMode;
+  dividirEnTercios?: boolean;
   modalidadLabel: 'Fútbol 11' | 'Fútbol 9';
   teamACount: number;
   teamBCount: number;
@@ -55,15 +56,25 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
   const lower = clean.toLowerCase();
   let tokenHits = 0;
 
-  // 1. Pitch mode & modality
+  // 1. Pitch mode, 4-lane layout & thirds overlays
   let pitchMode: PitchMode = 'f11';
   let modalidadLabel: 'Fútbol 11' | 'Fútbol 9' = 'Fútbol 11';
+  const hasHalfPitch = /media\s*cancha|medio\s*campo/i.test(lower);
+  const hasFourLanes = /(?:4|cuatro)\s*carriles/i.test(lower);
+  const hasThirds = /\btercios?\b|\b(?:3|tres)\s*zonas\b/i.test(lower);
+
   if (/\bf[uú]tbol\s*9\b|\bf9\b/i.test(lower)) {
     pitchMode = 'f9';
     modalidadLabel = 'Fútbol 9';
     tokenHits++;
-  } else if (/media\s*cancha|medio\s*campo/i.test(lower)) {
+  } else if (hasHalfPitch && hasFourLanes) {
+    pitchMode = 'media_carriles';
+    tokenHits += 2;
+  } else if (hasHalfPitch) {
     pitchMode = 'media';
+    tokenHits++;
+  } else if (hasFourLanes) {
+    pitchMode = 'f11_carriles';
     tokenHits++;
   } else if (/campo\s*liso|espacio\s*reducido|rondo/i.test(lower)) {
     pitchMode = 'liso';
@@ -95,17 +106,30 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
     jokerCount > 0 ? ` + ${jokerCount} comodín${jokerCount > 1 ? 'es' : ''}` : ''
   }`;
 
-  // 3. Space / Dimensions (e.g. "20x30", "30 por 40 metros", "media cancha")
-  let espacioLabel = pitchMode === 'media' ? 'Media cancha' : 'Campo completo';
+  // 3. Space / Dimensions (e.g. "20x30", "30 por 40 metros", "media cancha", "4 carriles", "3 zonas")
+  let espacioLabel =
+    pitchMode === 'media' || pitchMode === 'media_carriles'
+      ? 'Media cancha'
+      : 'Cancha completa';
   const dimMatch = lower.match(/(\d{2,3})\s*(?:x|por)\s*(\d{2,3})(?:\s*m(?:etros)?)?/);
   if (dimMatch) {
     espacioLabel = `${dimMatch[1]}x${dimMatch[2]} metros`;
     tokenHits++;
-  } else if (/espacio\s*reducido/i.test(lower)) {
-    espacioLabel = 'Espacio reducido (25x30m)';
+  } else if (hasFourLanes && hasThirds && !hasHalfPitch) {
+    espacioLabel = 'Fútbol 11 (4 Carriles + 3 Zonas)';
     tokenHits++;
-  } else if (/zona\s*de\s*finalizaci[oó]n|[uú]ltimo\s*tercio/i.test(lower)) {
-    espacioLabel = 'Último tercio';
+  } else if (hasHalfPitch && hasFourLanes) {
+    espacioLabel = 'Media Cancha (4 Carriles)';
+  } else if (hasFourLanes) {
+    espacioLabel = 'Fútbol 11 (4 Carriles)';
+  } else if (hasThirds) {
+    espacioLabel = '3 Zonas Tácticas (Tercios)';
+    tokenHits++;
+  } else if (/espacio\s*reducido/i.test(lower)) {
+    espacioLabel = 'Espacio reducido (30x25m)';
+    tokenHits++;
+  } else if (/zona\s*de\s*finalizaci[oó]n/i.test(lower)) {
+    espacioLabel = 'Área + zona de finalización';
     tokenHits++;
   }
 
@@ -161,6 +185,7 @@ export function parseTacticalVoiceCommand(transcript: string): ParsedVoiceTactic
   return {
     rawTranscript: clean,
     pitchMode,
+    dividirEnTercios: hasThirds,
     modalidadLabel,
     teamACount,
     teamBCount,
@@ -321,6 +346,7 @@ export function synthesizeBoardFromVoiceTokens(
   return sanitizeBoardState({
     ...baseState,
     pitchMode: parsed.pitchMode,
+    showThirdsZones: parsed.dividirEnTercios ?? baseState.showThirdsZones,
     equipment,
     frames: [frame],
     activeFrameIndex: 0,

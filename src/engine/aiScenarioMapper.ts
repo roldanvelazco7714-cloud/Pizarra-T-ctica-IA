@@ -1,5 +1,6 @@
 import {
   AnimationFrame,
+  ArrowStyleType,
   BoardState,
   EquipmentType,
   GeminiScenario,
@@ -15,6 +16,7 @@ import {
   TeamId,
 } from '../types/tactical';
 import { clampNormSize } from '../utils/coordinates';
+import { getBasePitchMode, isHalfOrAreaMode } from '../utils/pitchOverlays';
 import {
   clampEquipmentScale,
   clampFillOpacity,
@@ -121,7 +123,10 @@ export function getPitchSurfaceMatrix(
   pitchMode: PitchMode,
   isPitchFlipped = false
 ): PitchSurfaceMatrix {
-  if (pitchMode === 'f9') {
+  const baseMode = getBasePitchMode(pitchMode);
+  const flipped = Boolean(isPitchFlipped) && isHalfOrAreaMode(pitchMode);
+
+  if (baseMode === 'f9') {
     return {
       pitchMode,
       isPitchFlipped: false,
@@ -148,8 +153,7 @@ export function getPitchSurfaceMatrix(
     };
   }
 
-  if (pitchMode === 'media') {
-    const flipped = Boolean(isPitchFlipped);
+  if (baseMode === 'media') {
     return {
       pitchMode,
       isPitchFlipped: flipped,
@@ -172,8 +176,7 @@ export function getPitchSurfaceMatrix(
     };
   }
 
-  if (pitchMode === 'area') {
-    const flipped = Boolean(isPitchFlipped);
+  if (baseMode === 'area') {
     return {
       pitchMode,
       isPitchFlipped: flipped,
@@ -196,7 +199,7 @@ export function getPitchSurfaceMatrix(
     };
   }
 
-  if (pitchMode === 'liso') {
+  if (baseMode === 'liso') {
     return {
       pitchMode,
       isPitchFlipped: false,
@@ -207,7 +210,7 @@ export function getPitchSurfaceMatrix(
   }
 
   return {
-    pitchMode: 'f11',
+    pitchMode,
     isPitchFlipped: false,
     playable: { minX: 3.5, maxX: 96.5, minY: 4.62, maxY: 95.38 },
     innerSafe: { minX: 5.0, maxX: 95.0, minY: 7.0, maxY: 93.0 },
@@ -525,10 +528,20 @@ function computeDisplacementPacingMs(
 export interface CompileAiScenarioOptions {
   activePitchMode?: PitchMode;
   isPitchFlipped?: boolean;
+  showThirdsZones?: boolean;
   existingEquipment?: ReadonlyArray<PitchEquipment>;
   teamAppearance?: TeamAppearance;
   allowedEquipmentTypes?: ReadonlyArray<EquipmentType>;
 }
+
+const VALID_ARROW_STYLES = new Set<ArrowStyleType>([
+  'pase',
+  'movimiento',
+  'linea_continua',
+  'linea_discontinua',
+  'curva_flecha',
+  'zigzag',
+]);
 
 /**
  * Compiles an AI-generated scenario into a spatially exact, surface-projected,
@@ -692,7 +705,9 @@ export function compileAiScenarioToBoardState(
     const rawArrows: PitchArrow[] = (fg?.flechas || []).map((a, aIdx) => {
       const p1 = projectCoordPair(a?.x1, a?.y1, scale, matrix, matrix.playable);
       const p2 = projectCoordPair(a?.x2, a?.y2, scale, matrix, matrix.playable);
-      const tipo = a?.tipo === 'movimiento' ? 'movimiento' : 'pase';
+      const rawTipo = a?.tipo as ArrowStyleType | undefined;
+      const tipo: ArrowStyleType =
+        rawTipo && VALID_ARROW_STYLES.has(rawTipo) ? rawTipo : 'pase';
       return {
         id: `ai-arr-${fIdx}-${aIdx}`,
         tipo,
@@ -702,7 +717,7 @@ export function compileAiScenarioToBoardState(
         y2: p2.y,
         color: sanitizeSafeColor(
           a?.color,
-          tipo === 'movimiento' ? '#facc15' : '#ffffff'
+          tipo === 'movimiento' || tipo === 'zigzag' ? '#facc15' : '#ffffff'
         ),
       };
     });
@@ -828,6 +843,7 @@ export function compileAiScenarioToBoardState(
   return sanitizeBoardState({
     pitchMode,
     isPitchFlipped,
+    showThirdsZones: Boolean(scenario.dividirEnTercios || options.showThirdsZones),
     boardMode: safeFrames.length > 1 ? 'animation' : 'static',
     equipment,
     frames: safeFrames,

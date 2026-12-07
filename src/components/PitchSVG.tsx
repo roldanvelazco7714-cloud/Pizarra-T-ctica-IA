@@ -1,5 +1,6 @@
 import React, { useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import {
+  ArrowStyleType,
   EquipmentType,
   PitchArrow,
   PitchBall,
@@ -16,6 +17,8 @@ import {
   VIEW_W,
   VIEW_H,
   clampNormSize,
+  clampNormX,
+  clampNormY,
   clientToNormCoords,
   computeArrowGeometry,
   computePlayerLabelWidth,
@@ -24,6 +27,17 @@ import {
   normToViewX,
   normToViewY,
 } from '../utils/coordinates';
+import {
+  getBasePitchMode,
+  getPitchOverlayGeometry,
+  isHalfOrAreaMode,
+} from '../utils/pitchOverlays';
+import {
+  computeCurvedArrowGeometry,
+  computeDefaultCurveControlPoint,
+  computeZigzagArrowGeometry,
+} from '../utils/drawingGeometry';
+import { resolveSmartPassTrajectories } from '../engine/smartPassing';
 import { sanitizeText } from '../utils/sanitize';
 import {
   buildValidatedPolygonZone,
@@ -45,6 +59,7 @@ interface PitchSVGProps {
   activeFrameId?: string;
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
+  showThirdsZones?: boolean;
   toolMode: ToolMode;
   zoneShape: ZoneShapeMode;
   drawColor: string;
@@ -53,6 +68,9 @@ interface PitchSVGProps {
   shapeFillOpacity: number;
   players: PitchPlayer[];
   balls: PitchBall[];
+  prevFrameBalls?: ReadonlyArray<PitchBall>;
+  nextFrameBalls?: ReadonlyArray<PitchBall>;
+  isFinalFrame?: boolean;
   equipment: PitchEquipment[];
   arrows: PitchArrow[];
   zones: PitchZone[];
@@ -81,17 +99,24 @@ interface PitchSVGProps {
   onRemovePlayerFromPitch: (id: string) => void;
 }
 
-const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolean }>(
-  ({ pitchMode, isPitchFlipped = false }) => {
-    const flipAsymmetric =
-      isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
-    const flipTransform = flipAsymmetric
-      ? `translate(${VIEW_W}, 0) scale(-1, 1)`
-      : undefined;
+const PitchMarkings = React.memo<{
+  pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
+  showThirdsZones?: boolean;
+}>(({ pitchMode, isPitchFlipped = false, showThirdsZones = false }) => {
+  const baseMode = getBasePitchMode(pitchMode);
+  const flipAsymmetric = Boolean(isPitchFlipped) && isHalfOrAreaMode(pitchMode);
+  const flipTransform = flipAsymmetric
+    ? `translate(${VIEW_W}, 0) scale(-1, 1)`
+    : undefined;
+  const overlayGeom = useMemo(
+    () => getPitchOverlayGeometry(pitchMode, isPitchFlipped, showThirdsZones),
+    [pitchMode, isPitchFlipped, showThirdsZones]
+  );
 
-    return (
-      <g pointerEvents="none" stroke="#ffffff" strokeOpacity="0.92" fill="none">
-    {pitchMode === 'f11' && (
+  return (
+    <g pointerEvents="none" stroke="#ffffff" strokeOpacity="0.92" fill="none">
+      {baseMode === 'f11' && (
       <>
         <rect x="35" y="30" width="930" height="590" strokeWidth="2.8" />
         <line x1="500" y1="30" x2="500" y2="620" strokeWidth="2.5" />
@@ -135,7 +160,7 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolea
       </>
     )}
 
-    {pitchMode === 'f9' && (
+    {baseMode === 'f9' && (
       <>
         <rect x="55" y="55" width="890" height="540" strokeWidth="2.8" />
         <line x1="500" y1="55" x2="500" y2="595" strokeWidth="2.5" />
@@ -187,7 +212,7 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolea
       </>
     )}
 
-    {pitchMode === 'media' && (
+    {baseMode === 'media' && (
       <g transform={flipTransform}>
         <rect x="40" y="30" width="915" height="590" strokeWidth="3" />
         <path d="M 40 215 A 110 110 0 0 1 40 435" strokeWidth="2.8" />
@@ -211,7 +236,7 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolea
       </g>
     )}
 
-    {pitchMode === 'area' && (
+    {baseMode === 'area' && (
       <>
         <g transform={flipTransform}>
           {/* Último tercio a escala ampliada — Pelota Parada */}
@@ -255,7 +280,7 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolea
       </>
     )}
 
-    {pitchMode === 'liso' && (
+    {baseMode === 'liso' && (
       <>
         <rect x="35" y="30" width="930" height="590" strokeWidth="2.2" strokeOpacity="0.55" strokeDasharray="10 6" />
         <line x1="250" y1="30" x2="250" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
@@ -266,10 +291,106 @@ const PitchMarkings = React.memo<{ pitchMode: PitchMode; isPitchFlipped?: boolea
         <line x1="35" y1="473" x2="965" y2="473" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
       </>
     )}
+
+    {/* 4 Longitudinal Lanes Overlay (Carril 1..4) — non-mirrored labels */}
+    {overlayGeom.laneLines.length > 0 && (
+      <g>
+        {overlayGeom.laneLines.map((ln, idx) => (
+          <line
+            key={`lane-line-${idx}`}
+            x1={ln.x1}
+            y1={ln.y1}
+            x2={ln.x2}
+            y2={ln.y2}
+            stroke="#ffffff"
+            strokeOpacity="0.42"
+            strokeWidth="1.8"
+            strokeDasharray="9 7"
+          />
+        ))}
+        {overlayGeom.laneLabels.map((lbl) => (
+          <g key={lbl.text} transform={`translate(${lbl.x}, ${lbl.y})`}>
+            <rect
+              x="-32"
+              y="-10"
+              width="64"
+              height="20"
+              rx="6"
+              fill="#020617"
+              fillOpacity="0.68"
+              stroke="#ffffff"
+              strokeOpacity="0.28"
+              strokeWidth="1"
+            />
+            <text
+              x="0"
+              y="0.5"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="#f8fafc"
+              fillOpacity="0.92"
+              stroke="none"
+              fontSize="11.5"
+              fontWeight="700"
+              fontFamily="system-ui, -apple-system, sans-serif"
+            >
+              {lbl.text}
+            </text>
+          </g>
+        ))}
+      </g>
+    )}
+
+    {/* 3 Equal Tactical Thirds Overlay (Zona 1..3) — non-mirrored labels */}
+    {overlayGeom.thirdLines.length > 0 && (
+      <g>
+        {overlayGeom.thirdLines.map((ln, idx) => (
+          <line
+            key={`third-line-${idx}`}
+            x1={ln.x1}
+            y1={ln.y1}
+            x2={ln.x2}
+            y2={ln.y2}
+            stroke="#facc15"
+            strokeOpacity="0.55"
+            strokeWidth="2.1"
+            strokeDasharray="10 7"
+          />
+        ))}
+        {overlayGeom.thirdLabels.map((lbl) => (
+          <g key={lbl.text} transform={`translate(${lbl.x}, ${lbl.y})`}>
+            <rect
+              x="-31"
+              y="-10"
+              width="62"
+              height="20"
+              rx="6"
+              fill="#020617"
+              fillOpacity="0.72"
+              stroke="#facc15"
+              strokeOpacity="0.48"
+              strokeWidth="1"
+            />
+            <text
+              x="0"
+              y="0.5"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="#fef08a"
+              stroke="none"
+              fontSize="11.5"
+              fontWeight="700"
+              fontFamily="system-ui, -apple-system, sans-serif"
+            >
+              {lbl.text}
+            </text>
+          </g>
+        ))}
+      </g>
+    )}
   </g>
-    );
-  }
-);
+  );
+});
 PitchMarkings.displayName = 'PitchMarkings';
 
 const StaticTurfLayer = React.memo(() => (
@@ -307,12 +428,62 @@ type DragTarget =
   | { kind: 'text'; id: string }
   | null;
 
+const STROKE_TOOL_SET = new Set<ToolMode>([
+  'pase',
+  'movimiento',
+  'linea_continua',
+  'linea_discontinua',
+  'curva_flecha',
+  'zigzag',
+]);
+
+function isStrokeTool(tool: ToolMode): tool is ArrowStyleType {
+  return STROKE_TOOL_SET.has(tool);
+}
+
+function deriveCurveControlPoint(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  samples: ReadonlyArray<{ x: number; y: number }>
+): { cx: number; cy: number } {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const chordLen = Math.hypot(dx, dy);
+  if (chordLen < 1 || samples.length < 3) {
+    return computeDefaultCurveControlPoint(x1, y1, x2, y2);
+  }
+
+  let bestDist = 0;
+  let bestPt = samples[Math.floor(samples.length / 2)];
+  for (const pt of samples) {
+    // Perpendicular distance from pt to chord (x1, y1) -> (x2, y2)
+    const cross = Math.abs((pt.x - x1) * dy - (pt.y - y1) * dx);
+    const perp = cross / chordLen;
+    if (perp > bestDist) {
+      bestDist = perp;
+      bestPt = pt;
+    }
+  }
+
+  if (bestDist < 2.2) {
+    return computeDefaultCurveControlPoint(x1, y1, x2, y2);
+  }
+
+  return {
+    cx: clampNormX(2 * bestPt.x - (x1 + x2) / 2),
+    cy: clampNormY(2 * bestPt.y - (y1 + y2) / 2),
+  };
+}
+
 const PitchSVGInner: React.FC<PitchSVGProps> = ({
   svgRef,
   boardCaptureRef,
   activeFrameId,
   pitchMode,
   isPitchFlipped = false,
+  showThirdsZones = false,
   toolMode,
   zoneShape,
   drawColor,
@@ -321,6 +492,9 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   shapeFillOpacity,
   players,
   balls,
+  prevFrameBalls,
+  nextFrameBalls,
+  isFinalFrame = false,
   equipment,
   arrows,
   zones,
@@ -357,6 +531,8 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     y1: number;
     x2: number;
     y2: number;
+    cx?: number;
+    cy?: number;
   } | null>(null);
   const [draftRect, setDraftRect] = useState<{
     x1: number;
@@ -370,6 +546,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
 
   const activePointerId = useRef<number | null>(null);
   const cachedCtmInverseRef = useRef<DOMMatrix | null>(null);
+  const curveSamplesRef = useRef<Array<{ x: number; y: number }>>([]);
   const pendingMoveRef = useRef<{
     target: Exclude<DragTarget, null>;
     x: number;
@@ -432,8 +609,9 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     ) {
       setDraftRect(null);
     }
-    if (toolMode !== 'pase' && toolMode !== 'movimiento') {
+    if (!isStrokeTool(toolMode)) {
       setDraftArrow(null);
+      curveSamplesRef.current = [];
     }
     if (toolMode !== 'texto') {
       setDraftText(null);
@@ -501,9 +679,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       return;
     }
 
-    if (toolMode === 'pase' || toolMode === 'movimiento') {
+    if (isStrokeTool(toolMode)) {
       activePointerId.current = e.pointerId;
       e.currentTarget.setPointerCapture(e.pointerId);
+      curveSamplesRef.current =
+        toolMode === 'curva_flecha' ? [{ x: coords.x, y: coords.y }] : [];
       setDraftArrow({ x1: coords.x, y1: coords.y, x2: coords.x, y2: coords.y });
       return;
     }
@@ -585,7 +765,28 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     }
 
     if (draftArrow) {
-      setDraftArrow((prev) => (prev ? { ...prev, x2: coords.x, y2: coords.y } : null));
+      if (toolMode === 'curva_flecha') {
+        const samples = curveSamplesRef.current;
+        const last = samples[samples.length - 1];
+        if (
+          samples.length < 70 &&
+          (!last || Math.hypot(coords.x - last.x, coords.y - last.y) >= 1.4)
+        ) {
+          samples.push({ x: coords.x, y: coords.y });
+        }
+        const ctrl = deriveCurveControlPoint(
+          draftArrow.x1,
+          draftArrow.y1,
+          coords.x,
+          coords.y,
+          samples
+        );
+        setDraftArrow((prev) =>
+          prev ? { ...prev, x2: coords.x, y2: coords.y, cx: ctrl.cx, cy: ctrl.cy } : null
+        );
+      } else {
+        setDraftArrow((prev) => (prev ? { ...prev, x2: coords.x, y2: coords.y } : null));
+      }
       return;
     }
 
@@ -619,16 +820,28 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
 
     if (draftArrow) {
       const length = Math.hypot(draftArrow.x2 - draftArrow.x1, draftArrow.y2 - draftArrow.y1);
-      if (length > 2.5 && (toolMode === 'pase' || toolMode === 'movimiento')) {
+      if (length > 2.5 && isStrokeTool(toolMode)) {
+        const ctrl =
+          toolMode === 'curva_flecha'
+            ? deriveCurveControlPoint(
+                draftArrow.x1,
+                draftArrow.y1,
+                draftArrow.x2,
+                draftArrow.y2,
+                curveSamplesRef.current
+              )
+            : null;
         onAddArrow({
           tipo: toolMode,
           x1: draftArrow.x1,
           y1: draftArrow.y1,
           x2: draftArrow.x2,
           y2: draftArrow.y2,
+          ...(ctrl ? { cx: ctrl.cx, cy: ctrl.cy } : {}),
           color: drawColor,
         });
       }
+      curveSamplesRef.current = [];
       setDraftArrow(null);
       return;
     }
@@ -788,14 +1001,96 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
     y1Norm: number,
     x2Norm: number,
     y2Norm: number,
-    tipo: 'pase' | 'movimiento',
+    tipo: ArrowStyleType,
     color: string,
-    opacity = 1
+    opacity = 1,
+    cxNorm?: number,
+    cyNorm?: number
   ) => {
     const x1 = normToViewX(x1Norm);
     const y1 = normToViewY(y1Norm);
     const x2 = normToViewX(x2Norm);
     const y2 = normToViewY(y2Norm);
+
+    if (tipo === 'linea_continua' || tipo === 'linea_discontinua') {
+      if (Math.hypot(x2 - x1, y2 - y1) < 2) return null;
+      return (
+        <line
+          x1={x1}
+          y1={y1}
+          x2={x2}
+          y2={y2}
+          opacity={opacity}
+          stroke={color}
+          strokeWidth="3.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeDasharray={tipo === 'linea_discontinua' ? '10 7' : undefined}
+        />
+      );
+    }
+
+    if (tipo === 'curva_flecha') {
+      const defCtrl = computeDefaultCurveControlPoint(x1Norm, y1Norm, x2Norm, y2Norm);
+      const cx = normToViewX(
+        typeof cxNorm === 'number' && Number.isFinite(cxNorm) ? cxNorm : defCtrl.cx
+      );
+      const cy = normToViewY(
+        typeof cyNorm === 'number' && Number.isFinite(cyNorm) ? cyNorm : defCtrl.cy
+      );
+      const geom = computeCurvedArrowGeometry(x1, y1, x2, y2, cx, cy, 1);
+      if (!geom) return null;
+
+      return (
+        <g opacity={opacity} strokeLinecap="round" strokeLinejoin="round">
+          {geom.hasShaft && (
+            <path
+              d={geom.pathD}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          <polygon
+            points={`${geom.tipX},${geom.tipY} ${geom.wing1X},${geom.wing1Y} ${geom.wing2X},${geom.wing2Y}`}
+            fill={color}
+            stroke={color}
+            strokeWidth="0.6"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    }
+
+    if (tipo === 'zigzag') {
+      const geom = computeZigzagArrowGeometry(x1, y1, x2, y2, 1);
+      if (!geom) return null;
+
+      return (
+        <g opacity={opacity} strokeLinecap="round" strokeLinejoin="round">
+          {geom.hasShaft && (
+            <polyline
+              points={geom.pointsAttr}
+              fill="none"
+              stroke={color}
+              strokeWidth="3.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          <polygon
+            points={`${geom.tipX},${geom.tipY} ${geom.wing1X},${geom.wing1Y} ${geom.wing2X},${geom.wing2Y}`}
+            fill={color}
+            stroke={color}
+            strokeWidth="0.6"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    }
+
     const geom = computeArrowGeometry(x1, y1, x2, y2, 1);
     if (!geom) return null;
 
@@ -824,6 +1119,14 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
       </g>
     );
   };
+
+  const smartPassDestinations = useMemo(
+    () =>
+      !isPlaying && !cleanCaptureMode
+        ? resolveSmartPassTrajectories({ pelotas: balls, flechas: arrows })
+        : null,
+    [isPlaying, cleanCaptureMode, balls, arrows]
+  );
 
   return (
     <div
@@ -873,7 +1176,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
           <StaticTurfLayer />
 
           {/* PITCH MARKINGS LAYER */}
-          <PitchMarkings pitchMode={pitchMode} isPitchFlipped={isPitchFlipped} />
+          <PitchMarkings
+            pitchMode={pitchMode}
+            isPitchFlipped={isPitchFlipped}
+            showThirdsZones={showThirdsZones}
+          />
 
           {/* TACTICAL ZONES LAYER */}
           <g>
@@ -1274,6 +1581,16 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
               const x2 = normToViewX(arrow.x2);
               const y2 = normToViewY(arrow.y2);
               const isErasable = toolMode === 'borrador';
+              const curveDef =
+                arrow.tipo === 'curva_flecha'
+                  ? computeDefaultCurveControlPoint(arrow.x1, arrow.y1, arrow.x2, arrow.y2)
+                  : null;
+              const hitCx = normToViewX(
+                typeof arrow.cx === 'number' ? arrow.cx : (curveDef?.cx ?? 50)
+              );
+              const hitCy = normToViewY(
+                typeof arrow.cy === 'number' ? arrow.cy : (curveDef?.cy ?? 50)
+              );
 
               return (
                 <g
@@ -1286,22 +1603,43 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                     }
                   }}
                 >
-                  <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="22" />
-                  {renderExactArrow(arrow.x1, arrow.y1, arrow.x2, arrow.y2, arrow.tipo, arrow.color, 1)}
+                  {arrow.tipo === 'curva_flecha' ? (
+                    <path
+                      d={`M ${x1} ${y1} Q ${hitCx} ${hitCy} ${x2} ${y2}`}
+                      fill="none"
+                      stroke="transparent"
+                      strokeWidth="22"
+                    />
+                  ) : (
+                    <line x1={x1} y1={y1} x2={x2} y2={y2} stroke="transparent" strokeWidth="22" />
+                  )}
+                  {renderExactArrow(
+                    arrow.x1,
+                    arrow.y1,
+                    arrow.x2,
+                    arrow.y2,
+                    arrow.tipo,
+                    arrow.color,
+                    1,
+                    arrow.cx,
+                    arrow.cy
+                  )}
                 </g>
               );
             })}
 
-            {draftArrow && !cleanCaptureMode && (
+            {draftArrow && !cleanCaptureMode && isStrokeTool(toolMode) && (
               <g pointerEvents="none">
                 {renderExactArrow(
                   draftArrow.x1,
                   draftArrow.y1,
                   draftArrow.x2,
                   draftArrow.y2,
-                  toolMode === 'movimiento' ? 'movimiento' : 'pase',
+                  toolMode,
                   drawColor,
-                  0.85
+                  0.85,
+                  draftArrow.cx,
+                  draftArrow.cy
                 )}
               </g>
             )}
@@ -1527,11 +1865,71 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
 
           {/* BALLS LAYER */}
           <g>
+            {!isPlaying &&
+              !cleanCaptureMode &&
+              balls.map((ball) => {
+                if (ball.trajectory !== 'aereo') return null;
+                const nextBall = nextFrameBalls?.find((nb) => nb.id === ball.id);
+                const smartDest = smartPassDestinations?.get(ball.id);
+                const destXNorm =
+                  nextBall && Math.hypot(nextBall.x - ball.x, nextBall.y - ball.y) > 1.5
+                    ? nextBall.x
+                    : smartDest?.endX;
+                const destYNorm =
+                  nextBall && Math.hypot(nextBall.x - ball.x, nextBall.y - ball.y) > 1.5
+                    ? nextBall.y
+                    : smartDest?.endY;
+
+                if (destXNorm === undefined || destYNorm === undefined) return null;
+                const dist = Math.hypot(destXNorm - ball.x, destYNorm - ball.y);
+                if (dist <= 1.5) return null;
+
+                const sx1 = normToViewX(ball.x);
+                const sy1 = normToViewY(ball.y);
+                const sx2 = normToViewX(destXNorm);
+                const sy2 = normToViewY(destYNorm);
+                const liftPx = Math.min(72, Math.max(24, dist * 1.1));
+                const midX = (sx1 + sx2) / 2;
+                const midY = (sy1 + sy2) / 2 - liftPx;
+
+                return (
+                  <g key={`aerial-preview-${ball.id}`} pointerEvents="none">
+                    <path
+                      d={`M ${sx1} ${sy1} Q ${midX} ${midY} ${sx2} ${sy2}`}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="2.4"
+                      strokeDasharray="6 5"
+                      strokeOpacity="0.88"
+                    />
+                    <circle
+                      cx={sx2}
+                      cy={sy2}
+                      r="5"
+                      fill="#38bdf8"
+                      fillOpacity="0.32"
+                      stroke="#38bdf8"
+                      strokeWidth="1.5"
+                    />
+                  </g>
+                );
+              })}
+
             {balls.map((ball) => {
               const bx = normToViewX(ball.x);
               const by = normToViewY(ball.y);
               const isSelected =
                 activeSelection?.kind === 'ball' && activeSelection.id === ball.id;
+              const prevBall = prevFrameBalls?.find((pb) => pb.id === ball.id);
+              const movedFromPrev =
+                prevBall !== undefined &&
+                Math.hypot(ball.x - prevBall.x, ball.y - prevBall.y) > 1;
+              const isAerialTransition =
+                isPlaying &&
+                !cleanCaptureMode &&
+                movedFromPrev &&
+                (prevBall?.trajectory === 'aereo' ||
+                  (isFinalFrame && ball.trajectory === 'aereo'));
 
               return (
                 <g
@@ -1552,7 +1950,22 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                   }
                 >
                   <circle cx="0" cy="0" r="20" fill="transparent" />
-                  <circle cx="0" cy="2.5" r="11.5" fill="#000000" fillOpacity="0.38" />
+                  <circle
+                    key={isAerialTransition ? `sh-${activeFrameId}-${ball.id}` : 'sh-static'}
+                    cx="0"
+                    cy="2.5"
+                    r="11.5"
+                    fill="#000000"
+                    fillOpacity="0.38"
+                    className={isAerialTransition ? 'animate-ball-aerial-shadow' : undefined}
+                    style={
+                      isAerialTransition
+                        ? {
+                            animation: `ball-aerial-shadow ${transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                          }
+                        : undefined
+                    }
+                  />
                   {isSelected && (
                     <circle
                       cx="0"
@@ -1564,20 +1977,44 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                       strokeDasharray="3 3"
                     />
                   )}
-                  <circle
-                    cx="0"
-                    cy="0"
-                    r="11.5"
-                    fill="#ffffff"
-                    stroke="#0f172a"
-                    strokeWidth="1.8"
-                  />
-                  <polygon points="0,-5 4.7,-1.5 2.9,4 -2.9,4 -4.7,-1.5" fill="#0f172a" />
-                  <line x1="0" y1="-5" x2="0" y2="-11" stroke="#0f172a" strokeWidth="1.2" />
-                  <line x1="4.7" y1="-1.5" x2="10.5" y2="-3.5" stroke="#0f172a" strokeWidth="1.2" />
-                  <line x1="-4.7" y1="-1.5" x2="-10.5" y2="-3.5" stroke="#0f172a" strokeWidth="1.2" />
-                  <line x1="2.9" y1="4" x2="6.8" y2="9.2" stroke="#0f172a" strokeWidth="1.2" />
-                  <line x1="-2.9" y1="4" x2="-6.8" y2="9.2" stroke="#0f172a" strokeWidth="1.2" />
+                  <g
+                    key={isAerialTransition ? `arc-${activeFrameId}-${ball.id}` : 'arc-static'}
+                    className={isAerialTransition ? 'animate-ball-aerial-arc' : undefined}
+                    style={
+                      isAerialTransition
+                        ? {
+                            animation: `ball-aerial-arc ${transitionMs}ms cubic-bezier(0.22, 1, 0.36, 1)`,
+                          }
+                        : undefined
+                    }
+                  >
+                    <circle
+                      cx="0"
+                      cy="0"
+                      r="11.5"
+                      fill="#ffffff"
+                      stroke="#0f172a"
+                      strokeWidth="1.8"
+                    />
+                    <polygon points="0,-5 4.7,-1.5 2.9,4 -2.9,4 -4.7,-1.5" fill="#0f172a" />
+                    <line x1="0" y1="-5" x2="0" y2="-11" stroke="#0f172a" strokeWidth="1.2" />
+                    <line x1="4.7" y1="-1.5" x2="10.5" y2="-3.5" stroke="#0f172a" strokeWidth="1.2" />
+                    <line x1="-4.7" y1="-1.5" x2="-10.5" y2="-3.5" stroke="#0f172a" strokeWidth="1.2" />
+                    <line x1="2.9" y1="4" x2="6.8" y2="9.2" stroke="#0f172a" strokeWidth="1.2" />
+                    <line x1="-2.9" y1="4" x2="-6.8" y2="9.2" stroke="#0f172a" strokeWidth="1.2" />
+                  </g>
+                  {ball.trajectory === 'aereo' && !cleanCaptureMode && !isPlaying && (
+                    <g transform="translate(-10, -10)">
+                      <circle cx="0" cy="0" r="5.5" fill="#0369a1" stroke="#38bdf8" strokeWidth="1.2" />
+                      <path
+                        d="M -2.6 1.2 Q 0 -2.6 2.6 1.2"
+                        fill="none"
+                        stroke="#ffffff"
+                        strokeWidth="1.3"
+                        strokeLinecap="round"
+                      />
+                    </g>
+                  )}
                   {ball.anchored && !cleanCaptureMode && (
                     <g transform="translate(10, -10)">
                       <circle cx="0" cy="0" r="5.5" fill="#0f172a" stroke="#f59e0b" strokeWidth="1.3" />

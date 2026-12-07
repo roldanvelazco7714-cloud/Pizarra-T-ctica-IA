@@ -1,11 +1,32 @@
-export type PitchMode = 'f11' | 'f9' | 'media' | 'area' | 'liso';
+export type PitchMode =
+  | 'f11'
+  | 'f11_carriles'
+  | 'f9'
+  | 'media'
+  | 'media_carriles'
+  | 'area'
+  | 'liso';
 
 export type BoardWorkMode = 'static' | 'animation';
+
+export type ArrowStyleType =
+  | 'pase'
+  | 'movimiento'
+  | 'linea_continua'
+  | 'linea_discontinua'
+  | 'curva_flecha'
+  | 'zigzag';
+
+export type BallTrajectoryType = 'raso' | 'aereo';
 
 export type ToolMode =
   | 'mover'
   | 'pase'
   | 'movimiento'
+  | 'linea_continua'
+  | 'linea_discontinua'
+  | 'curva_flecha'
+  | 'zigzag'
   | 'zona'
   | 'rectangulo'
   | 'elipse'
@@ -84,6 +105,7 @@ export interface PitchBall {
   x: number; // 0..100
   y: number; // 0..100
   anchored?: boolean; // kinematic lock
+  trajectory?: BallTrajectoryType; // 'raso' (default) vs 'aereo' (lofted parabolic arc)
 }
 
 export interface PitchEquipment {
@@ -99,13 +121,16 @@ export interface PitchEquipment {
 
 export interface PitchArrow {
   id: string;
-  tipo: 'pase' | 'movimiento';
+  tipo: ArrowStyleType;
   x1: number;
   y1: number;
   x2: number;
   y2: number;
+  cx?: number; // normalized 0..100 quadratic Bezier control point for 'curva_flecha'
+  cy?: number;
   color: string;
   linkedBallId?: string; // optional explicit link for Smart Passing
+  trajectory?: BallTrajectoryType;
 }
 
 export interface PitchZone {
@@ -170,6 +195,7 @@ export interface TeamAppearance {
 export interface BoardState {
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
+  showThirdsZones?: boolean;
   boardMode?: BoardWorkMode; // 'static' (free canvas) vs 'animation' (timeline keyframes)
   equipment: PitchEquipment[];
   frames: AnimationFrame[];
@@ -201,6 +227,7 @@ export interface GeminiScenario {
   nombre: string;
   descripcion: string;
   tipoCancha: PitchMode;
+  dividirEnTercios?: boolean;
   allowedEquipmentTypes?: EquipmentType[];
   zonasEnCancha?: GeminiZone[];
   materialesEnCancha: Array<{

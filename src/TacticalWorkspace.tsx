@@ -55,12 +55,14 @@ import {
   placeSquadPlayerInState,
   rotateEquipmentInState,
   scaleEquipmentInState,
+  setBallTrajectoryInState,
   setBoardWorkModeInState,
   toggleBallAnchorInState,
   toggleEquipmentAnchorInState,
   togglePlayerAnchorInState,
   toggleTextAnchorInState,
 } from './engine/animationEngine';
+import { isHalfOrAreaMode } from './utils/pitchOverlays';
 import {
   clampEquipmentScale,
   sanitizeBoardState,
@@ -370,6 +372,13 @@ export function TacticalWorkspace() {
 
   const currentFrame: AnimationFrame =
     boardState.frames[displayFrameIndex] || boardState.frames[0];
+  const prevFrame =
+    displayFrameIndex > 0 ? boardState.frames[displayFrameIndex - 1] : undefined;
+  const nextFrame =
+    displayFrameIndex < boardState.frames.length - 1
+      ? boardState.frames[displayFrameIndex + 1]
+      : undefined;
+  const isFinalFrame = displayFrameIndex >= boardState.frames.length - 1;
 
   useEffect(() => {
     return () => {
@@ -691,6 +700,14 @@ export function TacticalWorkspace() {
     setBoardState((prev) => ({
       ...prev,
       isPitchFlipped: !prev.isPitchFlipped,
+    }));
+  }, [stopPlayback]);
+
+  const handleToggleThirdsZones = useCallback(() => {
+    stopPlayback();
+    setBoardState((prev) => ({
+      ...prev,
+      showThirdsZones: !prev.showThirdsZones,
     }));
   }, [stopPlayback]);
 
@@ -1047,6 +1064,7 @@ export function TacticalWorkspace() {
         compileAiScenarioToBoardState(scenario, {
           activePitchMode: prev.pitchMode,
           isPitchFlipped: Boolean(prev.isPitchFlipped),
+          showThirdsZones: Boolean(prev.showThirdsZones),
           existingEquipment: prev.equipment,
           teamAppearance: prev.teamAppearance,
         })
@@ -1121,10 +1139,15 @@ export function TacticalWorkspace() {
     }
   };
 
-  // Selected Item Quick Actions (Rotate/Scale equipment, Anchor Lock, Delete)
+  // Selected Item Quick Actions (Rotate/Scale equipment, Ball Trajectory, Anchor Lock, Delete)
   const selectedEquipment =
     selectedItem?.kind === 'equipment'
       ? boardState.equipment.find((e) => e.id === selectedItem.id)
+      : null;
+
+  const selectedBall =
+    selectedItem?.kind === 'ball'
+      ? currentFrame.pelotas.find((b) => b.id === selectedItem.id) || null
       : null;
 
   const selectedEntityAnchored =
@@ -1181,13 +1204,15 @@ export function TacticalWorkspace() {
               <FieldSelectorPopover
                 value={boardState.pitchMode}
                 isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                showThirdsZones={Boolean(boardState.showThirdsZones)}
                 onChange={(mode: PitchMode) =>
                   setBoardState((prev) => ({ ...prev, pitchMode: mode }))
                 }
                 onTogglePitchFlip={handleTogglePitchFlip}
+                onToggleThirdsZones={handleToggleThirdsZones}
               />
 
-              {(boardState.pitchMode === 'media' || boardState.pitchMode === 'area') && (
+              {isHalfOrAreaMode(boardState.pitchMode) && (
                 <button
                   type="button"
                   onClick={handleTogglePitchFlip}
@@ -1424,8 +1449,11 @@ export function TacticalWorkspace() {
                   ref={pitch3DRef}
                   pitchMode={boardState.pitchMode}
                   isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                  showThirdsZones={Boolean(boardState.showThirdsZones)}
                   players={currentFrame.jugadores}
                   balls={currentFrame.pelotas}
+                  prevFrameBalls={prevFrame?.pelotas}
+                  isFinalFrame={isFinalFrame}
                   equipment={boardState.equipment}
                   arrows={currentFrame.flechas}
                   zones={currentFrame.zonas}
@@ -1440,6 +1468,7 @@ export function TacticalWorkspace() {
                 activeFrameId={currentFrame.id}
                 pitchMode={boardState.pitchMode}
                 isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                showThirdsZones={Boolean(boardState.showThirdsZones)}
                 toolMode={toolMode}
                 zoneShape={zoneShape}
                 drawColor={drawColor}
@@ -1448,6 +1477,9 @@ export function TacticalWorkspace() {
                 shapeFillOpacity={shapeFillOpacity}
                 players={currentFrame.jugadores}
                 balls={currentFrame.pelotas}
+                prevFrameBalls={prevFrame?.pelotas}
+                nextFrameBalls={nextFrame?.pelotas}
+                isFinalFrame={isFinalFrame}
                 equipment={boardState.equipment}
                 arrows={currentFrame.flechas}
                 zones={currentFrame.zonas}
@@ -1565,6 +1597,48 @@ export function TacticalWorkspace() {
                       <RotateCw className="w-3.5 h-3.5" /> Rotar
                     </button>
                   </>
+                )}
+                {selectedBall && boardWorkMode === 'animation' && (
+                  <div
+                    className="flex items-center gap-1 bg-slate-800 rounded-full px-1 py-0.5 border border-slate-700"
+                    role="group"
+                    aria-label="Trayectoria del balón"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBoardState((prev) =>
+                          setBallTrajectoryInState(prev, selectedBall.id, 'raso')
+                        )
+                      }
+                      aria-pressed={(selectedBall.trajectory ?? 'raso') === 'raso'}
+                      title="Pase raso / recto a nivel del césped"
+                      className={`min-h-[36px] px-3 py-1 rounded-full text-[11px] font-semibold transition-colors touch-manipulation ${
+                        (selectedBall.trajectory ?? 'raso') === 'raso'
+                          ? 'bg-emerald-600 text-white shadow'
+                          : 'text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Raso / Recto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBoardState((prev) =>
+                          setBallTrajectoryInState(prev, selectedBall.id, 'aereo')
+                        )
+                      }
+                      aria-pressed={selectedBall.trajectory === 'aereo'}
+                      title="Pase aéreo / bombeado con arco parabólico"
+                      className={`min-h-[36px] px-3 py-1 rounded-full text-[11px] font-semibold transition-colors touch-manipulation ${
+                        selectedBall.trajectory === 'aereo'
+                          ? 'bg-sky-600 text-white shadow'
+                          : 'text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      Aéreo / Bombeado
+                    </button>
+                  </div>
                 )}
                 <button
                   type="button"

@@ -86,6 +86,34 @@ interface AiAssistantPanelProps {
 
 const VIDEO_INLINE_MAX_BYTES = 2.2 * 1024 * 1024;
 
+function applySpaceSelectionToScenario(
+  scenario: GeminiScenario,
+  espacioSelection: string
+): GeminiScenario {
+  let tipoCancha = scenario.tipoCancha;
+  let dividirEnTercios = scenario.dividirEnTercios;
+
+  if (espacioSelection === 'Fútbol 11 (4 Carriles)' && tipoCancha === 'f11') {
+    tipoCancha = 'f11_carriles';
+  } else if (
+    espacioSelection === 'Media Cancha (4 Carriles)' &&
+    tipoCancha === 'media'
+  ) {
+    tipoCancha = 'media_carriles';
+  } else if (espacioSelection === '3 Zonas Tácticas (Tercios)') {
+    dividirEnTercios = true;
+  } else if (espacioSelection === 'Fútbol 11 (4 Carriles + 3 Zonas)') {
+    if (tipoCancha === 'f11') tipoCancha = 'f11_carriles';
+    dividirEnTercios = true;
+  }
+
+  return {
+    ...scenario,
+    tipoCancha,
+    dividirEnTercios,
+  };
+}
+
 const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   isOpen,
   onClose,
@@ -507,8 +535,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
       const shouldSendGoalSide =
         pitchMode === 'media' ||
+        pitchMode === 'media_carriles' ||
         pitchMode === 'area' ||
         espacio === 'Media cancha' ||
+        espacio === 'Media Cancha (4 Carriles)' ||
         espacio === 'Área + zona de finalización';
 
       const allowedEquipmentTypes =
@@ -558,7 +588,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setResult(data);
       onResultGenerated?.(data);
       if (uploadedVideo && data.escenarios.length > 0) {
-        onLoadScenario(data.escenarios[0]);
+        onLoadScenario(applySpaceSelectionToScenario(data.escenarios[0], espacio));
         showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
       }
     } catch (err) {
@@ -754,8 +784,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
                   >
                     <option value="Cancha completa">Cancha completa</option>
+                    <option value="Fútbol 11 (4 Carriles)">Fútbol 11 (4 Carriles)</option>
                     <option value="Media cancha">Media cancha</option>
+                    <option value="Media Cancha (4 Carriles)">Media Cancha (4 Carriles)</option>
                     <option value="3/4 de cancha">3/4 de cancha</option>
+                    <option value="3 Zonas Tácticas (Tercios)">3 Zonas Tácticas (Tercios)</option>
+                    <option value="Fútbol 11 (4 Carriles + 3 Zonas)">Fútbol 11 (4 Carriles + 3 Zonas)</option>
                     <option value="Espacio reducido (30x25m)">Espacio reducido</option>
                     <option value="Área + zona de finalización">Área y frontal</option>
                   </select>
@@ -1084,7 +1118,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-white">{esc.nombre}</span>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase font-semibold">
-                      {esc.tipoCancha} • {esc.fotogramas.length} pasos
+                      {esc.tipoCancha}
+                      {esc.dividirEnTercios ? ' + 3 Zonas' : ''} • {esc.fotogramas.length} pasos
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400 leading-relaxed">
@@ -1093,7 +1128,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => onLoadScenario(esc)}
+                      onClick={() =>
+                        onLoadScenario(applySpaceSelectionToScenario(esc, espacio))
+                      }
                       className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
                     >
                       <PlayCircle className="w-4 h-4" />

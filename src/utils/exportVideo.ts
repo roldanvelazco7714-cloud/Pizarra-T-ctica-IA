@@ -13,16 +13,22 @@ import {
 import {
   VIEW_W,
   clampNormSize,
-  computeArrowGeometry,
   getDisplayPlayerName,
   normToViewX,
   normToViewY,
 } from './coordinates';
 import {
+  InterpolatedBall,
   PlaybackSpeed,
   buildPlaybackSegments,
   resolveInterpolatedSample,
 } from '../engine/animationEngine';
+import {
+  drawPitchOverlaysCanvas,
+  getBasePitchMode,
+  isHalfOrAreaMode,
+} from './pitchOverlays';
+import { drawTacticalArrowCanvas } from './drawingGeometry';
 import {
   clampEquipmentScale,
   clampFillOpacity,
@@ -178,10 +184,11 @@ function drawGoalNetPattern(
 function drawPitchBackground(
   ctx: CanvasRenderingContext2D,
   pitchMode: PitchMode,
-  isPitchFlipped = false
+  isPitchFlipped = false,
+  showThirdsZones = false
 ) {
-  const flipAsymmetric =
-    isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
+  const baseMode = getBasePitchMode(pitchMode);
+  const flipAsymmetric = Boolean(isPitchFlipped) && isHalfOrAreaMode(pitchMode);
   const stripeW = sv(50);
   for (let i = 0; i < 20; i++) {
     ctx.fillStyle = i % 2 === 0 ? '#0d663f' : '#0b5b38';
@@ -203,7 +210,7 @@ function drawPitchBackground(
   ctx.fillStyle = '#ffffff';
   ctx.lineWidth = sv(2.5);
 
-  if (pitchMode === 'f11') {
+  if (baseMode === 'f11') {
     ctx.lineWidth = sv(2.8);
     ctx.strokeRect(sv(35), sv(30), sv(930), sv(590));
     ctx.lineWidth = sv(2.5);
@@ -256,7 +263,7 @@ function drawPitchBackground(
     ctx.beginPath();
     ctx.arc(sv(965), sv(620), sv(16), Math.PI, Math.PI * 1.5);
     ctx.stroke();
-  } else if (pitchMode === 'f9') {
+  } else if (baseMode === 'f9') {
     ctx.lineWidth = sv(2.8);
     ctx.strokeRect(sv(55), sv(55), sv(890), sv(540));
     ctx.lineWidth = sv(2.5);
@@ -314,7 +321,7 @@ function drawPitchBackground(
     ctx.font = `700 ${sv(13)}px system-ui, -apple-system, sans-serif`;
     ctx.textAlign = 'center';
     ctx.fillText('FÚTBOL 9 — CAMPO ADAPTADO', sv(500), sv(43));
-  } else if (pitchMode === 'media') {
+  } else if (baseMode === 'media') {
     if (flipAsymmetric) {
       ctx.save();
       ctx.translate(CANVAS_W, 0);
@@ -353,7 +360,7 @@ function drawPitchBackground(
     if (flipAsymmetric) {
       ctx.restore();
     }
-  } else if (pitchMode === 'area') {
+  } else if (baseMode === 'area') {
     if (flipAsymmetric) {
       ctx.save();
       ctx.translate(CANVAS_W, 0);
@@ -430,6 +437,7 @@ function drawPitchBackground(
   }
 
   ctx.restore();
+  drawPitchOverlaysCanvas(ctx, pitchMode, isPitchFlipped, showThirdsZones, SCALE);
 }
 
 function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
@@ -708,43 +716,7 @@ function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[
 
 function drawArrowsDirect(ctx: CanvasRenderingContext2D, arrows: PitchArrow[]) {
   for (const arrow of arrows) {
-    const x1 = sx(arrow.x1);
-    const y1 = sy(arrow.y1);
-    const x2 = sx(arrow.x2);
-    const y2 = sy(arrow.y2);
-    const geom = computeArrowGeometry(x1, y1, x2, y2, SCALE);
-    if (!geom) continue;
-
-    ctx.save();
-    ctx.strokeStyle = arrow.color;
-    ctx.fillStyle = arrow.color;
-    ctx.lineWidth = sv(3.6);
-    ctx.lineDashOffset = 0;
-
-    if (geom.hasShaft) {
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      if (arrow.tipo === 'movimiento') {
-        ctx.setLineDash([sv(10), sv(7)]);
-      } else {
-        ctx.setLineDash([]);
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(geom.lineEndX, geom.lineEndY);
-      ctx.stroke();
-    }
-
-    ctx.setLineDash([]);
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(geom.tipX, geom.tipY);
-    ctx.lineTo(geom.wing1X, geom.wing1Y);
-    ctx.lineTo(geom.wing2X, geom.wing2Y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+    drawTacticalArrowCanvas(ctx, arrow, SCALE);
   }
 }
 
@@ -923,21 +895,47 @@ function drawPlayers(
   }
 }
 
-function drawBalls(ctx: CanvasRenderingContext2D, balls: Array<PitchBall & { alpha?: number }>) {
+function drawBalls(
+  ctx: CanvasRenderingContext2D,
+  balls: Array<Partial<InterpolatedBall> & PitchBall>
+) {
   for (const ball of balls) {
     const alpha = ball.alpha ?? 1;
     if (alpha <= 0.01) continue;
+
+    const elevation = ball.elevation ?? 0;
+    const arcOffsetY = ball.arcOffsetY ?? 0;
+    const ballScale = 1 + 0.36 * elevation;
+    const groundX = sx(ball.x);
+    const groundY = sy(ball.y);
+    const airY = sy(ball.y + arcOffsetY);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * Math.max(0.16, 0.38 - 0.22 * elevation);
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+    ctx.ellipse(
+      groundX,
+      groundY + sv(2.5),
+      sv(11.5 * Math.max(0.58, 1 - 0.42 * elevation)),
+      sv(11.5 * Math.max(0.48, 1 - 0.48 * elevation)),
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.restore();
 
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.setLineDash([]);
     ctx.lineDashOffset = 0;
-    ctx.translate(sx(ball.x), sy(ball.y));
-
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-    ctx.beginPath();
-    ctx.arc(0, sv(2.5), sv(11.5), 0, Math.PI * 2);
-    ctx.fill();
+    ctx.translate(groundX, airY);
+    if (ballScale !== 1) {
+      ctx.scale(ballScale, ballScale);
+    }
 
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#0f172a';
@@ -1044,7 +1042,7 @@ function zoneSignature(z: PitchZone): string {
 }
 
 function arrowSignature(a: PitchArrow): string {
-  return `${a.tipo}|${a.color}|${a.x1}|${a.y1}|${a.x2}|${a.y2}`;
+  return `${a.tipo}|${a.color}|${a.x1}|${a.y1}|${a.x2}|${a.y2}|${a.cx ?? ''}|${a.cy ?? ''}|${a.trajectory ?? ''}`;
 }
 
 /**
@@ -1112,7 +1110,12 @@ function renderInterpolatedBoard(
   resetCanvasState(ctx, '#020617');
   const sample = resolveInterpolatedSample(fromFrame, toFrame, tRaw, displayStep - 1);
 
-  drawPitchBackground(ctx, boardState.pitchMode, Boolean(boardState.isPitchFlipped));
+  drawPitchBackground(
+    ctx,
+    boardState.pitchMode,
+    Boolean(boardState.isPitchFlipped),
+    Boolean(boardState.showThirdsZones)
+  );
   drawTransitionZonesAndArrows(
     ctx,
     boardState.equipment,
@@ -1150,7 +1153,12 @@ export function renderBoardSnapshotToDataUrl(
     if (!ctx) return '';
 
     resetCanvasState(ctx, '#020617');
-    drawPitchBackground(ctx, safeState.pitchMode, Boolean(safeState.isPitchFlipped));
+    drawPitchBackground(
+      ctx,
+      safeState.pitchMode,
+      Boolean(safeState.isPitchFlipped),
+      Boolean(safeState.showThirdsZones)
+    );
     drawZonesDirect(ctx, frame.zonas);
     drawEquipment(ctx, safeState.equipment);
     drawArrowsDirect(ctx, frame.flechas);

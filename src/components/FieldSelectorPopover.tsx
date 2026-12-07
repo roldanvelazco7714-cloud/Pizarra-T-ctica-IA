@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, FlipHorizontal2, X } from 'lucide-react';
+import { Check, ChevronDown, Columns3, FlipHorizontal2, X } from 'lucide-react';
 import { PitchMode } from '../types/tactical';
+import { isHalfOrAreaMode } from '../utils/pitchOverlays';
 
 interface FieldOption {
   id: PitchMode;
@@ -29,6 +30,29 @@ const FIELD_OPTIONS: FieldOption[] = [
           <rect x="6" y="29" width="7" height="20" />
           <rect x="96" y="20" width="18" height="38" />
           <rect x="107" y="29" width="7" height="20" />
+        </g>
+      </svg>
+    ),
+  },
+  {
+    id: 'f11_carriles',
+    label: 'Fútbol 11 (4 Carriles)',
+    shortLabel: 'F11 · 4 Carr.',
+    description: 'Cancha completa dividida en 4 carriles longitudinales (Carril 1 al 4)',
+    renderThumb: () => (
+      <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
+        <rect width="120" height="78" fill="#0d663f" />
+        <g stroke="#ffffff" strokeWidth="1.3" fill="none" strokeOpacity="0.9">
+          <rect x="6" y="6" width="108" height="66" />
+          <line x1="60" y1="6" x2="60" y2="72" />
+          <circle cx="60" cy="39" r="10" />
+          <rect x="6" y="20" width="18" height="38" />
+          <rect x="96" y="20" width="18" height="38" />
+        </g>
+        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.55" strokeDasharray="3 2.5">
+          <line x1="6" y1="22.5" x2="114" y2="22.5" />
+          <line x1="6" y1="39" x2="114" y2="39" />
+          <line x1="6" y1="55.5" x2="114" y2="55.5" />
         </g>
       </svg>
     ),
@@ -66,6 +90,28 @@ const FIELD_OPTIONS: FieldOption[] = [
           <rect x="98" y="27" width="14" height="24" />
           <circle cx="90" cy="39" r="1.4" fill="#ffffff" />
           <path d="M 78 29 A 14 14 0 0 0 78 49" />
+        </g>
+      </svg>
+    ),
+  },
+  {
+    id: 'media_carriles',
+    label: 'Media Cancha (4 Carriles)',
+    shortLabel: 'Media · 4 Carr.',
+    description: 'Mitad de campo dividida en 4 carriles longitudinales de amplitud',
+    renderThumb: () => (
+      <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
+        <rect width="120" height="78" fill="#0d663f" />
+        <g stroke="#ffffff" strokeWidth="1.4" fill="none" strokeOpacity="0.9">
+          <rect x="8" y="6" width="104" height="66" />
+          <path d="M 8 25 A 14 14 0 0 1 8 53" />
+          <rect x="78" y="16" width="34" height="46" />
+          <rect x="98" y="27" width="14" height="24" />
+        </g>
+        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.55" strokeDasharray="3 2.5">
+          <line x1="8" y1="22.5" x2="112" y2="22.5" />
+          <line x1="8" y1="39" x2="112" y2="39" />
+          <line x1="8" y1="55.5" x2="112" y2="55.5" />
         </g>
       </svg>
     ),
@@ -118,17 +164,21 @@ const FIELD_OPTIONS: FieldOption[] = [
 interface FieldSelectorPopoverProps {
   value: PitchMode;
   isPitchFlipped: boolean;
+  showThirdsZones: boolean;
   onChange: (mode: PitchMode) => void;
   onTogglePitchFlip: () => void;
+  onToggleThirdsZones: () => void;
 }
 
 export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
   value,
   isPitchFlipped,
+  showThirdsZones,
   onChange,
   onTogglePitchFlip,
+  onToggleThirdsZones,
 }) => {
-  const canFlip = value === 'media' || value === 'area';
+  const canFlip = isHalfOrAreaMode(value);
   const [isOpen, setIsOpen] = useState(false);
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
@@ -316,7 +366,7 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
                     >
                       <div
                         className={`w-20 h-[52px] shrink-0 rounded-lg border border-emerald-700/60 overflow-hidden shadow transition-transform ${
-                          isPitchFlipped && (opt.id === 'media' || opt.id === 'area')
+                          isPitchFlipped && isHalfOrAreaMode(opt.id)
                             ? '-scale-x-100'
                             : ''
                         }`}
@@ -343,7 +393,28 @@ export const FieldSelectorPopover: React.FC<FieldSelectorPopoverProps> = ({
                 })}
               </div>
 
-              <div className="p-2.5 border-t border-slate-800 bg-slate-950/75 shrink-0">
+              <div className="p-2.5 border-t border-slate-800 bg-slate-950/75 shrink-0 space-y-2">
+                <button
+                  type="button"
+                  onClick={onToggleThirdsZones}
+                  aria-pressed={showThirdsZones}
+                  aria-label="Activar o desactivar división en 3 zonas tácticas iguales (tercios)"
+                  title="Divide la superficie jugable en 3 zonas iguales (Zona 1, Zona 2 y Zona 3)"
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 transition-all touch-manipulation ${
+                    showThirdsZones
+                      ? 'bg-amber-600/25 hover:bg-amber-600/35 border-amber-400 text-amber-100 shadow'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Columns3 className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>División en 3 Zonas (Tercios)</span>
+                  </span>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-950/75 border border-white/15">
+                    {showThirdsZones ? 'Activo: Z1 · Z2 · Z3' : 'Desactivado'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   disabled={!canFlip}

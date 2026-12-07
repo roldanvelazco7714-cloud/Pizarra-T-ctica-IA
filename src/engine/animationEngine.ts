@@ -1,5 +1,6 @@
 import {
   AnimationFrame,
+  BallTrajectoryType,
   BoardState,
   BoardWorkMode,
   PitchArrow,
@@ -36,6 +37,10 @@ export interface InterpolatedPlayer extends PitchPlayer {
 
 export interface InterpolatedBall extends PitchBall {
   alpha: number;
+  elevation: number; // 0..1 parabolic apex factor (0 for ground pass)
+  apexHeight: number; // 3D peak height in meters (0 for ground pass)
+  arcOffsetY: number; // 2D normalized upward lift (negative = higher on pitch)
+  travelDist: number;
 }
 
 export interface InterpolatedEquipment extends PitchEquipment {
@@ -158,12 +163,30 @@ export function interpolatePlayers(
  *   strictly along that pass vector (Directive 5: Smart Passing).
  * - Otherwise, stationary balls remain strictly anchored with zero drift.
  */
+function computeAerialArcKinematics(
+  t: number,
+  travelDist: number,
+  isAerial: boolean
+): { elevation: number; apexHeight: number; arcOffsetY: number } {
+  if (!isAerial || travelDist <= 1) {
+    return { elevation: 0, apexHeight: 0, arcOffsetY: 0 };
+  }
+  const clampedT = Math.max(0, Math.min(1, t));
+  const elevation = Number((4 * clampedT * (1 - clampedT)).toFixed(4));
+  const apexHeight = Number(Math.min(8.5, Math.max(2.6, travelDist * 0.14)).toFixed(2));
+  const arcOffsetY = Number(
+    (-elevation * Math.min(8.5, Math.max(2.5, travelDist * 0.13))).toFixed(2)
+  );
+  return { elevation, apexHeight, arcOffsetY };
+}
+
 export function interpolateBalls(
   fromList: ReadonlyArray<PitchBall>,
   toList: ReadonlyArray<PitchBall>,
   t: number,
   fromArrows?: ReadonlyArray<PitchArrow>,
-  smartPassingEnabled = true
+  smartPassingEnabled = true,
+  isFinalSegment = false
 ): InterpolatedBall[] {
   const fromMap = new Map(fromList.map((b) => [b.id, b]));
   const toMap = new Map(toList.map((b) => [b.id, b]));
@@ -171,6 +194,7 @@ export function interpolateBalls(
     smartPassingEnabled && fromArrows && fromArrows.length > 0
       ? resolveSmartPassTrajectories({ pelotas: [...fromList], flechas: [...fromArrows] })
       : null;
+  const arrowById = new Map((fromArrows || []).map((a) => [a.id, a]));
 
   const result: InterpolatedBall[] = [];
 
@@ -179,35 +203,83 @@ export function interpolateBalls(
     if (bTo) {
       const isAnchored = Boolean(bFrom.anchored || bTo.anchored);
       if (isAnchored) {
-        result.push({ ...bTo, x: bFrom.x, y: bFrom.y, alpha: 1 });
+        result.push({
+          ...bTo,
+          x: bFrom.x,
+          y: bFrom.y,
+          alpha: 1,
+          elevation: 0,
+          apexHeight: 0,
+          arcOffsetY: 0,
+          travelDist: 0,
+        });
         continue;
       }
 
+      const smartTraj = smartPassMap?.get(id);
+      const linkedArrow = smartTraj ? arrowById.get(smartTraj.arrowId) : undefined;
+      const isAerial =
+        bFrom.trajectory === 'aereo' ||
+        (isFinalSegment && bTo.trajectory === 'aereo') ||
+        linkedArrow?.trajectory === 'aereo';
+
       const manuallyMoved = bFrom.x !== bTo.x || bFrom.y !== bTo.y;
       if (manuallyMoved) {
+        const travelDist = Math.hypot(bTo.x - bFrom.x, bTo.y - bFrom.y);
+        const arc = computeAerialArcKinematics(t, travelDist, isAerial);
         result.push({
           ...bTo,
           x: lerp(bFrom.x, bTo.x, t),
           y: lerp(bFrom.y, bTo.y, t),
           alpha: 1,
+          travelDist,
+          ...arc,
+        });
+      } else if (smartTraj) {
+        const pos = evaluateSmartPassAt(smartTraj, t);
+        const arc = computeAerialArcKinematics(t, smartTraj.length, isAerial);
+        result.push({
+          ...bTo,
+          x: pos.x,
+          y: pos.y,
+          alpha: 1,
+          travelDist: smartTraj.length,
+          ...arc,
         });
       } else {
-        const smartTraj = smartPassMap?.get(id);
-        if (smartTraj) {
-          const pos = evaluateSmartPassAt(smartTraj, t);
-          result.push({ ...bTo, x: pos.x, y: pos.y, alpha: 1 });
-        } else {
-          result.push({ ...bTo, x: bFrom.x, y: bFrom.y, alpha: 1 });
-        }
+        result.push({
+          ...bTo,
+          x: bFrom.x,
+          y: bFrom.y,
+          alpha: 1,
+          elevation: 0,
+          apexHeight: 0,
+          arcOffsetY: 0,
+          travelDist: 0,
+        });
       }
     } else {
-      result.push({ ...bFrom, alpha: 1 - t });
+      result.push({
+        ...bFrom,
+        alpha: 1 - t,
+        elevation: 0,
+        apexHeight: 0,
+        arcOffsetY: 0,
+        travelDist: 0,
+      });
     }
   }
 
   for (const [id, bTo] of toMap.entries()) {
     if (!fromMap.has(id)) {
-      result.push({ ...bTo, alpha: t });
+      result.push({
+        ...bTo,
+        alpha: t,
+        elevation: 0,
+        apexHeight: 0,
+        arcOffsetY: 0,
+        travelDist: 0,
+      });
     }
   }
 
@@ -282,13 +354,21 @@ export function resolveInterpolatedSample(
       ? fromFrame.jugadores.map((p) => ({ ...p, alpha: 1 }))
       : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, tEased),
     balls: sameFrame
-      ? fromFrame.pelotas.map((b) => ({ ...b, alpha: 1 }))
+      ? fromFrame.pelotas.map((b) => ({
+          ...b,
+          alpha: 1,
+          elevation: 0,
+          apexHeight: 0,
+          arcOffsetY: 0,
+          travelDist: 0,
+        }))
       : interpolateBalls(
           fromFrame.pelotas,
           toFrame.pelotas,
           tEased,
           fromFrame.flechas,
-          smartPassingEnabled
+          smartPassingEnabled,
+          true
         ),
   };
 }
@@ -444,6 +524,22 @@ export function toggleBallAnchorInState(state: BoardState, ballId: string): Boar
     ...frame,
     pelotas: frame.pelotas.map((b) =>
       b.id === ballId ? { ...b, anchored: !b.anchored } : b
+    ),
+  }));
+}
+
+/**
+ * Sets trajectory physics ('raso' vs 'aereo') on a ball in the active frame.
+ */
+export function setBallTrajectoryInState(
+  state: BoardState,
+  ballId: string,
+  trajectory: BallTrajectoryType
+): BoardState {
+  return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    pelotas: frame.pelotas.map((b) =>
+      b.id === ballId ? { ...b, trajectory } : b
     ),
   }));
 }
@@ -613,9 +709,13 @@ export function cloneActiveFrameInState(
   const active = state.frames[state.activeFrameIndex];
   if (!active) return state;
 
-  const nextBalls = smartPassingEnabled
+  const nextBalls = (smartPassingEnabled
     ? applySmartPassDestinationsToBalls(active)
-    : active.pelotas.map((b) => ({ ...b }));
+    : active.pelotas.map((b) => ({ ...b }))
+  ).map((b) => ({
+    ...b,
+    trajectory: 'raso' as const,
+  }));
 
   const cloned: AnimationFrame = {
     id: `frame-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,

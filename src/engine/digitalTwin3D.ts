@@ -1,4 +1,5 @@
 import { BoardState, PitchMode, TeamId } from '../types/tactical';
+import { getBasePitchMode } from '../utils/pitchOverlays';
 import { FIFA_PITCH_LENGTH_M, FIFA_PITCH_WIDTH_M } from './telemetryAdapter';
 import { clampEquipmentScale, sanitizeBoardState } from './polygonValidation';
 import { resolveSmartPassTrajectories } from './smartPassing';
@@ -75,15 +76,16 @@ export function buildDigitalTwinScene3D(
   const clean = sanitizeBoardState(boardState);
   const frame = clean.frames[frameIndex] || clean.frames[0];
 
+  const baseMode = getBasePitchMode(clean.pitchMode);
   const lengthM =
-    clean.pitchMode === 'f9'
+    baseMode === 'f9'
       ? 75
-      : clean.pitchMode === 'media'
+      : baseMode === 'media'
         ? 52.5
-        : clean.pitchMode === 'area'
+        : baseMode === 'area'
           ? 36
           : FIFA_PITCH_LENGTH_M;
-  const widthM = clean.pitchMode === 'f9' ? 50 : clean.pitchMode === 'area' ? 56 : FIFA_PITCH_WIDTH_M;
+  const widthM = baseMode === 'f9' ? 50 : baseMode === 'area' ? 56 : FIFA_PITCH_WIDTH_M;
 
   const entities: DigitalTwinEntity3D[] = [];
 
@@ -136,9 +138,14 @@ export function buildDigitalTwinScene3D(
   // Generate parabolic 3D pass arcs from Smart Passing trajectories
   const passArcs: DigitalTwinPassArc3D[] = [];
   if (frame) {
+    const ballById = new Map(frame.pelotas.map((b) => [b.id, b]));
     const trajectories = resolveSmartPassTrajectories(frame);
     for (const traj of trajectories.values()) {
-      const apexHeightM = Number(Math.min(6.5, traj.length * 0.08).toFixed(2));
+      const ball = ballById.get(traj.ballId);
+      const isAerial = ball?.trajectory === 'aereo';
+      const apexHeightM = isAerial
+        ? Number(Math.min(8.5, Math.max(2.6, traj.length * 0.14)).toFixed(2))
+        : 0.11;
       const start = normToWorld3D(traj.startX, traj.startY, 0.11, lengthM, widthM);
       const mid = normToWorld3D(
         (traj.startX + traj.endX) / 2,

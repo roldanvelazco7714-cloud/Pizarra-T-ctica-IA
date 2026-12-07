@@ -20,6 +20,12 @@ import {
 } from '../types/tactical';
 import { clampEquipmentScale, clampFillOpacity } from '../engine/polygonValidation';
 import { resolveInterpolatedSample } from '../engine/animationEngine';
+import {
+  drawPitchOverlaysCanvas,
+  getBasePitchMode,
+  isHalfOrAreaMode,
+} from '../utils/pitchOverlays';
+import { drawTacticalArrowCanvas } from '../utils/drawingGeometry';
 
 export type CameraPreset3D = 'aerea' | 'tribuna' | 'cesped';
 
@@ -44,8 +50,11 @@ export interface Pitch3DViewHandle {
 interface Pitch3DViewProps {
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
+  showThirdsZones?: boolean;
   players: PitchPlayer[];
   balls: PitchBall[];
+  prevFrameBalls?: ReadonlyArray<PitchBall>;
+  isFinalFrame?: boolean;
   equipment: PitchEquipment[];
   arrows: PitchArrow[];
   zones: PitchZone[];
@@ -55,6 +64,19 @@ interface Pitch3DViewProps {
 
 const WORLD_W = 100; // X axis (-50 .. +50)
 const WORLD_D = 65; // Z axis (-32.5 .. +32.5)
+const BALL_RADIUS = 0.62;
+
+interface DynamicTarget {
+  mesh: THREE.Object3D;
+  kind: 'player' | 'ball';
+  tx: number;
+  tz: number;
+  startX: number;
+  startZ: number;
+  totalDist: number;
+  isAerial: boolean;
+  apexY: number;
+}
 
 function normToWorldX(nx: number): number {
   return (nx / 100 - 0.5) * WORLD_W;
@@ -83,7 +105,12 @@ function disposeObject3D(root: THREE.Object3D): void {
           normalMap?: THREE.Texture | null;
           roughnessMap?: THREE.Texture | null;
         };
-        textured.map?.dispose();
+        const isSharedMap = Boolean(
+          (textured.map?.userData as { sharedAsset?: boolean } | undefined)?.sharedAsset
+        );
+        if (!isSharedMap) {
+          textured.map?.dispose();
+        }
         textured.normalMap?.dispose();
         textured.roughnessMap?.dispose();
         m.dispose();
@@ -100,14 +127,112 @@ function clearGroupWithDispose(group: THREE.Group): void {
   }
 }
 
+/**
+ * Generates a procedural classic 32-panel soccer ball texture via icosahedral
+ * spherical Voronoi (12 pentagons + stitched hexagonal white panels), cached once
+ * per WebGL view so bundle weight and runtime FPS remain completely unaffected.
+ */
+function createSoccerBallTexture(): THREE.CanvasTexture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const imgData = ctx.createImageData(w, h);
+  const data = imgData.data;
+
+  const phi = (1 + Math.sqrt(5)) / 2;
+  const rawVerts: Array<[number, number, number]> = [
+    [0, 1, phi],
+    [0, -1, phi],
+    [0, 1, -phi],
+    [0, -1, -phi],
+    [1, phi, 0],
+    [-1, phi, 0],
+    [1, -phi, 0],
+    [-1, -phi, 0],
+    [phi, 0, 1],
+    [-phi, 0, 1],
+    [phi, 0, -1],
+    [-phi, 0, -1],
+  ];
+  const verts = rawVerts.map(([vx, vy, vz]) => {
+    const len = Math.hypot(vx, vy, vz);
+    return [vx / len, vy / len, vz / len] as const;
+  });
+
+  for (let py = 0; py < h; py++) {
+    const v = py / (h - 1);
+    const lat = (0.5 - v) * Math.PI;
+    const cosLat = Math.cos(lat);
+    const sinLat = Math.sin(lat);
+
+    for (let px = 0; px < w; px++) {
+      const u = px / (w - 1);
+      const lon = u * Math.PI * 2;
+      const dx = cosLat * Math.cos(lon);
+      const dy = sinLat;
+      const dz = cosLat * Math.sin(lon);
+
+      let d1 = -2;
+      let d2 = -2;
+      for (let k = 0; k < 12; k++) {
+        const dot = dx * verts[k][0] + dy * verts[k][1] + dz * verts[k][2];
+        if (dot > d1) {
+          d2 = d1;
+          d1 = dot;
+        } else if (dot > d2) {
+          d2 = dot;
+        }
+      }
+
+      const idx = (py * w + px) * 4;
+      const edgeGap = d1 - d2;
+
+      if (d1 > 0.905) {
+        // Classic black pentagon panel with subtle chamfer shading
+        const rim = d1 < 0.916 ? 42 : 18;
+        data[idx] = rim;
+        data[idx + 1] = rim + 4;
+        data[idx + 2] = rim + 12;
+        data[idx + 3] = 255;
+      } else if (edgeGap < 0.022) {
+        // Crisp dark-slate stitched seam between hexagon panels
+        data[idx] = 51;
+        data[idx + 1] = 65;
+        data[idx + 2] = 85;
+        data[idx + 3] = 255;
+      } else {
+        // Off-white leather hexagon panel with soft tonal micro-gradient
+        const shade = Math.max(0.9, Math.min(1, 1 - 0.12 * (1 - d1)));
+        data[idx] = Math.round(248 * shade);
+        data[idx + 1] = Math.round(250 * shade);
+        data[idx + 2] = Math.round(252 * shade);
+        data[idx + 3] = 255;
+      }
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.userData = { sharedAsset: true };
+  return tex;
+}
+
 function buildTurfCanvasTexture(
   pitchMode: PitchMode,
   zones: PitchZone[],
   arrows: PitchArrow[],
-  isPitchFlipped = false
+  isPitchFlipped = false,
+  showThirdsZones = false
 ): THREE.CanvasTexture {
-  const flipAsymmetric =
-    isPitchFlipped && (pitchMode === 'media' || pitchMode === 'area');
+  const baseMode = getBasePitchMode(pitchMode);
+  const flipAsymmetric = Boolean(isPitchFlipped) && isHalfOrAreaMode(pitchMode);
   const canvas = document.createElement('canvas');
   canvas.width = 1000;
   canvas.height = 650;
@@ -123,7 +248,7 @@ function buildTurfCanvasTexture(
   ctx.fillStyle = '#ffffff';
   ctx.lineWidth = 3;
 
-  if (pitchMode === 'f11') {
+  if (baseMode === 'f11') {
     ctx.strokeRect(35, 30, 930, 590);
     ctx.beginPath();
     ctx.moveTo(500, 30);
@@ -154,7 +279,7 @@ function buildTurfCanvasTexture(
     ctx.beginPath();
     ctx.arc(866, 325, 78, Math.PI - arcA, Math.PI + arcA);
     ctx.stroke();
-  } else if (pitchMode === 'f9') {
+  } else if (baseMode === 'f9') {
     ctx.strokeRect(55, 55, 890, 540);
     ctx.beginPath();
     ctx.moveTo(500, 55);
@@ -167,7 +292,7 @@ function buildTurfCanvasTexture(
     ctx.strokeRect(55, 255, 42, 140);
     ctx.strokeRect(830, 185, 115, 280);
     ctx.strokeRect(903, 255, 42, 140);
-  } else if (pitchMode === 'media') {
+  } else if (baseMode === 'media') {
     if (flipAsymmetric) {
       ctx.save();
       ctx.translate(1000, 0);
@@ -189,7 +314,7 @@ function buildTurfCanvasTexture(
     if (flipAsymmetric) {
       ctx.restore();
     }
-  } else if (pitchMode === 'area') {
+  } else if (baseMode === 'area') {
     if (flipAsymmetric) {
       ctx.save();
       ctx.translate(1000, 0);
@@ -227,6 +352,9 @@ function buildTurfCanvasTexture(
     ctx.strokeRect(35, 30, 930, 590);
     ctx.restore();
   }
+
+  // Project 4-lane & 3-thirds tactical overlays cleanly without mirroring text
+  drawPitchOverlaysCanvas(ctx, pitchMode, isPitchFlipped, showThirdsZones, 1);
 
   // Project zones onto turf texture
   for (const z of zones) {
@@ -274,32 +402,9 @@ function buildTurfCanvasTexture(
     ctx.restore();
   }
 
-  // Project tactical arrows onto turf texture
+  // Project tactical arrows & free-drawing strokes onto turf texture
   for (const a of arrows) {
-    const x1 = (a.x1 / 100) * 1000;
-    const y1 = (a.y1 / 100) * 650;
-    const x2 = (a.x2 / 100) * 1000;
-    const y2 = (a.y2 / 100) * 650;
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    ctx.save();
-    ctx.strokeStyle = a.color;
-    ctx.fillStyle = a.color;
-    ctx.lineWidth = 4;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    if (a.tipo === 'movimiento') ctx.setLineDash([12, 8]);
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(x2, y2);
-    ctx.lineTo(x2 - 15 * Math.cos(angle - 0.45), y2 - 15 * Math.sin(angle - 0.45));
-    ctx.lineTo(x2 - 15 * Math.cos(angle + 0.45), y2 - 15 * Math.sin(angle + 0.45));
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+    drawTacticalArrowCanvas(ctx, a, 1);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -413,8 +518,12 @@ function populateEntitiesGroup(
   equipment: ReadonlyArray<PitchEquipment>,
   teamAppearance: TeamAppearance,
   prevPositions: Map<string, { x: number; z: number }>,
-  dynamicTargets: Map<string, { mesh: THREE.Object3D; tx: number; tz: number }>,
-  snapImmediately: boolean
+  prevQuaternions: Map<string, THREE.Quaternion>,
+  dynamicTargets: Map<string, DynamicTarget>,
+  snapImmediately: boolean,
+  ballTexture: THREE.Texture | null,
+  prevFrameBalls?: ReadonlyArray<PitchBall>,
+  isFinalFrame = false
 ): void {
   clearGroupWithDispose(group);
   dynamicTargets.clear();
@@ -471,23 +580,67 @@ function populateEntitiesGroup(
     const tx = normToWorldX(p.x);
     const tz = normToWorldZ(p.y);
     const prev = snapImmediately ? undefined : prevPositions.get(`p:${p.id}`);
-    figure.position.set(prev ? prev.x : tx, 0, prev ? prev.z : tz);
+    const sx = prev ? prev.x : tx;
+    const sz = prev ? prev.z : tz;
+    figure.position.set(sx, 0, sz);
     group.add(figure);
-    dynamicTargets.set(`p:${p.id}`, { mesh: figure, tx, tz });
+    dynamicTargets.set(`p:${p.id}`, {
+      mesh: figure,
+      kind: 'player',
+      tx,
+      tz,
+      startX: sx,
+      startZ: sz,
+      totalDist: Math.hypot(tx - sx, tz - sz),
+      isAerial: false,
+      apexY: 0,
+    });
   }
 
-  // 2. Balls
+  // 2. Balls (Classic Procedural 32-Panel Texture + Aerial Arc + Spin)
   for (const b of balls) {
-    const ballGeo = new THREE.SphereGeometry(0.62, 18, 18);
-    const ballMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
+    const ballGeo = new THREE.SphereGeometry(BALL_RADIUS, 24, 24);
+    const ballMat = ballTexture
+      ? new THREE.MeshStandardMaterial({
+          map: ballTexture,
+          roughness: 0.36,
+          metalness: 0.04,
+        })
+      : new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.35 });
     const ballMesh = new THREE.Mesh(ballGeo, ballMat);
     ballMesh.castShadow = true;
     const tx = normToWorldX(b.x);
     const tz = normToWorldZ(b.y);
     const prev = snapImmediately ? undefined : prevPositions.get(`b:${b.id}`);
-    ballMesh.position.set(prev ? prev.x : tx, 0.62, prev ? prev.z : tz);
+    const sx = prev ? prev.x : tx;
+    const sz = prev ? prev.z : tz;
+    const prevQuat = snapImmediately ? undefined : prevQuaternions.get(`b:${b.id}`);
+    if (prevQuat) {
+      ballMesh.quaternion.copy(prevQuat);
+    }
+
+    const prevBall = prevFrameBalls?.find((pb) => pb.id === b.id);
+    const totalDist = Math.hypot(tx - sx, tz - sz);
+    const normDist = prevBall ? Math.hypot(b.x - prevBall.x, b.y - prevBall.y) : totalDist;
+    const isAerial =
+      !snapImmediately &&
+      totalDist > 0.8 &&
+      (prevBall?.trajectory === 'aereo' || (isFinalFrame && b.trajectory === 'aereo'));
+    const apexY = isAerial ? Math.min(8.5, Math.max(2.6, normDist * 0.14)) : 0;
+
+    ballMesh.position.set(sx, BALL_RADIUS, sz);
     group.add(ballMesh);
-    dynamicTargets.set(`b:${b.id}`, { mesh: ballMesh, tx, tz });
+    dynamicTargets.set(`b:${b.id}`, {
+      mesh: ballMesh,
+      kind: 'ball',
+      tx,
+      tz,
+      startX: sx,
+      startZ: sz,
+      totalDist,
+      isAerial,
+      apexY,
+    });
   }
 
   // 3. Training Equipment
@@ -576,8 +729,11 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     {
       pitchMode,
       isPitchFlipped = false,
+      showThirdsZones = false,
       players,
       balls,
+      prevFrameBalls,
+      isFinalFrame = false,
       equipment,
       arrows,
       zones,
@@ -596,17 +752,19 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     const turfMeshRef = useRef<THREE.Mesh | null>(null);
     const goalsGroupRef = useRef<THREE.Group | null>(null);
     const entitiesGroupRef = useRef<THREE.Group | null>(null);
-    const dynamicTargetsRef = useRef<
-      Map<string, { mesh: THREE.Object3D; tx: number; tz: number }>
-    >(new Map());
+    const ballTextureRef = useRef<THREE.CanvasTexture | null>(null);
+    const dynamicTargetsRef = useRef<Map<string, DynamicTarget>>(new Map());
     const lastTurfOverlayKeyRef = useRef<string>('');
     const isExporting3DRef = useRef<boolean>(false);
 
     const latestPropsRef = useRef({
       pitchMode,
       isPitchFlipped,
+      showThirdsZones,
       players,
       balls,
+      prevFrameBalls,
+      isFinalFrame,
       equipment,
       arrows,
       zones,
@@ -617,8 +775,11 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
     latestPropsRef.current = {
       pitchMode,
       isPitchFlipped,
+      showThirdsZones,
       players,
       balls,
+      prevFrameBalls,
+      isFinalFrame,
       equipment,
       arrows,
       zones,
@@ -631,19 +792,22 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       mode: PitchMode,
       nextZones: PitchZone[],
       nextArrows: PitchArrow[],
-      flipped = false
+      flipped = false,
+      thirds = false
     ) => {
       const turfMesh = turfMeshRef.current;
       if (!turfMesh) return;
-      const overlayKey = `${mode}|${flipped ? '1' : '0'}|${nextZones.map((z) => z.id).join(',')}|${nextArrows
-        .map((a) => `${a.id}:${a.x1},${a.y1},${a.x2},${a.y2}`)
+      const overlayKey = `${mode}|${flipped ? '1' : '0'}|${thirds ? '1' : '0'}|${nextZones
+        .map((z) => z.id)
+        .join(',')}|${nextArrows
+        .map((a) => `${a.id}:${a.tipo}:${a.x1},${a.y1},${a.x2},${a.y2},${a.cx ?? ''},${a.cy ?? ''}`)
         .join(',')}`;
       if (overlayKey === lastTurfOverlayKeyRef.current) return;
       lastTurfOverlayKeyRef.current = overlayKey;
 
       const mat = turfMesh.material as THREE.MeshStandardMaterial;
       if (mat.map) mat.map.dispose();
-      mat.map = buildTurfCanvasTexture(mode, nextZones, nextArrows, flipped);
+      mat.map = buildTurfCanvasTexture(mode, nextZones, nextArrows, flipped, thirds);
       mat.needsUpdate = true;
     };
 
@@ -668,6 +832,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
           const {
             pitchMode: mode,
             isPitchFlipped: flipped,
+            showThirdsZones: thirds,
             equipment: eqList,
             teamAppearance: appearance,
           } = latestPropsRef.current;
@@ -685,7 +850,8 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
             mode,
             activeOverlayFrame.zonas,
             activeOverlayFrame.flechas,
-            flipped
+            flipped,
+            thirds
           );
 
           // Fast path: move existing meshes in place if all IDs match, otherwise rebuild cleanly
@@ -696,6 +862,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
             targets.size === sample.players.length + sample.balls.length;
 
           if (allMatch) {
+            const rollAxis = new THREE.Vector3();
             for (const p of sample.players) {
               const entry = targets.get(`p:${p.id}`);
               if (entry) {
@@ -712,7 +879,15 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
               if (entry) {
                 const wx = normToWorldX(b.x);
                 const wz = normToWorldZ(b.y);
+                const dx = wx - entry.mesh.position.x;
+                const dz = wz - entry.mesh.position.z;
+                const stepDist = Math.hypot(dx, dz);
+                if (stepDist > 0.0005) {
+                  rollAxis.set(dz, 0, -dx).normalize();
+                  entry.mesh.rotateOnWorldAxis(rollAxis, stepDist / BALL_RADIUS);
+                }
                 entry.mesh.position.x = wx;
+                entry.mesh.position.y = BALL_RADIUS + b.elevation * b.apexHeight;
                 entry.mesh.position.z = wz;
                 entry.tx = wx;
                 entry.tz = wz;
@@ -726,9 +901,17 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
               eqList,
               appearance,
               new Map(),
+              new Map(),
               targets,
-              true
+              true,
+              ballTextureRef.current
             );
+            for (const b of sample.balls) {
+              const entry = targets.get(`b:${b.id}`);
+              if (entry) {
+                entry.mesh.position.y = BALL_RADIUS + b.elevation * b.apexHeight;
+              }
+            }
           }
 
           renderer.render(scene, camera);
@@ -743,7 +926,13 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
 
           const live = latestPropsRef.current;
           lastTurfOverlayKeyRef.current = '';
-          updateTurfOverlay(live.pitchMode, live.zones, live.arrows, live.isPitchFlipped);
+          updateTurfOverlay(
+            live.pitchMode,
+            live.zones,
+            live.arrows,
+            live.isPitchFlipped,
+            live.showThirdsZones
+          );
           populateEntitiesGroup(
             entitiesGroup,
             live.players,
@@ -751,8 +940,12 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
             live.equipment,
             live.teamAppearance,
             new Map(),
+            new Map(),
             dynamicTargetsRef.current,
-            true
+            true,
+            ballTextureRef.current,
+            live.prevFrameBalls,
+            live.isFinalFrame
           );
           renderer.render(scene, camera);
         },
@@ -839,6 +1032,10 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       scene.add(entitiesGroup);
       entitiesGroupRef.current = entitiesGroup;
 
+      if (!ballTextureRef.current) {
+        ballTextureRef.current = createSoccerBallTexture();
+      }
+
       const ro = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (!entry) return;
@@ -850,6 +1047,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       });
       ro.observe(container);
 
+      const rollAxisScratch = new THREE.Vector3();
       let rafId = 0;
       const animate = () => {
         rafId = requestAnimationFrame(animate);
@@ -859,8 +1057,30 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         }
         const lerpAlpha = latestPropsRef.current.isPlaying ? 0.14 : 0.32;
         for (const entry of dynamicTargetsRef.current.values()) {
-          entry.mesh.position.x += (entry.tx - entry.mesh.position.x) * lerpAlpha;
-          entry.mesh.position.z += (entry.tz - entry.mesh.position.z) * lerpAlpha;
+          const oldX = entry.mesh.position.x;
+          const oldZ = entry.mesh.position.z;
+          const nx = oldX + (entry.tx - oldX) * lerpAlpha;
+          const nz = oldZ + (entry.tz - oldZ) * lerpAlpha;
+          entry.mesh.position.x = nx;
+          entry.mesh.position.z = nz;
+
+          if (entry.kind === 'ball') {
+            const dx = nx - oldX;
+            const dz = nz - oldZ;
+            const stepDist = Math.hypot(dx, dz);
+            if (stepDist > 0.0005) {
+              rollAxisScratch.set(dz, 0, -dx).normalize();
+              entry.mesh.rotateOnWorldAxis(rollAxisScratch, stepDist / BALL_RADIUS);
+            }
+            if (entry.isAerial && entry.totalDist > 0.8) {
+              const rem = Math.hypot(entry.tx - nx, entry.tz - nz);
+              const progress = Math.max(0, Math.min(1, 1 - rem / entry.totalDist));
+              entry.mesh.position.y =
+                BALL_RADIUS + 4 * progress * (1 - progress) * entry.apexY;
+            } else {
+              entry.mesh.position.y = BALL_RADIUS;
+            }
+          }
         }
         controls.update();
         renderer.render(scene, camera);
@@ -874,6 +1094,8 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         clearGroupWithDispose(goalsGroup);
         clearGroupWithDispose(entitiesGroup);
         disposeObject3D(scene);
+        ballTextureRef.current?.dispose();
+        ballTextureRef.current = null;
         dynamicTargetsRef.current.clear();
         renderer.dispose();
         rendererRef.current = null;
@@ -901,38 +1123,39 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       ctrl.update();
     }, [preset]);
 
-    // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows / isPitchFlipped change
+    // Update Turf Texture & 3D Regulation Goals when pitchMode / zones / arrows / isPitchFlipped / showThirdsZones change
     useEffect(() => {
       if (isExporting3DRef.current) return;
       const goalsGroup = goalsGroupRef.current;
       if (!goalsGroup) return;
 
       lastTurfOverlayKeyRef.current = '';
-      updateTurfOverlay(pitchMode, zones, arrows, isPitchFlipped);
+      updateTurfOverlay(pitchMode, zones, arrows, isPitchFlipped, showThirdsZones);
       clearGroupWithDispose(goalsGroup);
 
-      if (pitchMode === 'f11') {
+      const baseMode = getBasePitchMode(pitchMode);
+      if (baseMode === 'f11') {
         const gLeft = buildRegulationGoal3D(7.6, 2.7, 2.2, false);
         gLeft.position.set(normToWorldX(3.5), 0, 0);
         const gRight = buildRegulationGoal3D(7.6, 2.7, 2.2, true);
         gRight.position.set(normToWorldX(96.5), 0, 0);
         goalsGroup.add(gLeft, gRight);
-      } else if (pitchMode === 'f9') {
+      } else if (baseMode === 'f9') {
         const gLeft = buildRegulationGoal3D(7.0, 2.4, 2.0, false);
         gLeft.position.set(normToWorldX(5.5), 0, 0);
         const gRight = buildRegulationGoal3D(7.0, 2.4, 2.0, true);
         gRight.position.set(normToWorldX(94.5), 0, 0);
         goalsGroup.add(gLeft, gRight);
-      } else if (pitchMode === 'media') {
+      } else if (baseMode === 'media') {
         const gGoal = buildRegulationGoal3D(10.0, 3.0, 2.6, !isPitchFlipped);
         gGoal.position.set(normToWorldX(isPitchFlipped ? 4.5 : 95.5), 0, 0);
         goalsGroup.add(gGoal);
-      } else if (pitchMode === 'area') {
+      } else if (baseMode === 'area') {
         const gGoal = buildRegulationGoal3D(15.0, 4.0, 3.6, !isPitchFlipped);
         gGoal.position.set(normToWorldX(isPitchFlipped ? 6.5 : 93.5), 0, 0);
         goalsGroup.add(gGoal);
       }
-    }, [pitchMode, zones, arrows, isPitchFlipped]);
+    }, [pitchMode, zones, arrows, isPitchFlipped, showThirdsZones]);
 
     // Sync Players, Technical Staff, Balls, and Equipment in real time
     useEffect(() => {
@@ -941,8 +1164,12 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       if (!group) return;
 
       const prevPositions = new Map<string, { x: number; z: number }>();
+      const prevQuaternions = new Map<string, THREE.Quaternion>();
       for (const [key, val] of dynamicTargetsRef.current.entries()) {
         prevPositions.set(key, { x: val.mesh.position.x, z: val.mesh.position.z });
+        if (val.kind === 'ball') {
+          prevQuaternions.set(key, val.mesh.quaternion.clone());
+        }
       }
 
       populateEntitiesGroup(
@@ -952,10 +1179,14 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         equipment,
         teamAppearance,
         prevPositions,
+        prevQuaternions,
         dynamicTargetsRef.current,
-        false
+        false,
+        ballTextureRef.current,
+        prevFrameBalls,
+        isFinalFrame
       );
-    }, [players, balls, equipment, teamAppearance]);
+    }, [players, balls, equipment, teamAppearance, prevFrameBalls, isFinalFrame]);
 
     return (
       <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">

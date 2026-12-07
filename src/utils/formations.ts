@@ -23,8 +23,9 @@ export function parseFormationString(
   const lines = cleaned;
   const totalLines = lines.length;
   // Determine horizontal span based on pitch mode
-  const minX = modalidad === 'media' ? 12 : 7;
-  const maxX = modalidad === 'media' ? 85 : 46;
+  const isHalfPitch = modalidad === 'media' || modalidad === 'media_carriles';
+  const minX = isHalfPitch ? 12 : 7;
+  const maxX = isHalfPitch ? 85 : 46;
   const spanX = maxX - minX;
 
   const positions: Array<{ dorsal: number; posicion: string; x: number; y: number }> = [];
@@ -86,8 +87,9 @@ export function applySystemToTeam(
     const matched = teamRoster[index];
     // Mirror X for Team B (attacking right-to-left) unless it's half-pitch where Team B defends right side
     const rawX = team === 'A' ? slot.x : Number((100 - slot.x).toFixed(1));
+    const isHalfPitch = pitchMode === 'media' || pitchMode === 'media_carriles';
     const adjustedX =
-      pitchMode === 'media' && team === 'B'
+      isHalfPitch && team === 'B'
         ? Number(Math.max(54, Math.min(93, 100 - slot.x * 0.65)).toFixed(1))
         : rawX;
 

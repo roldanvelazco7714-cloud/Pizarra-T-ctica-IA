@@ -25,8 +25,10 @@ const PPTX_MIME_TYPE =
 
 const PITCH_MODE_LABELS: Record<PitchMode, string> = {
   f11: 'Fútbol 11',
+  f11_carriles: 'Fútbol 11 (4 Carriles)',
   f9: 'Fútbol 9',
   media: 'Media Cancha',
+  media_carriles: 'Media Cancha (4 Carriles)',
   area: 'Área Grande',
   liso: 'Campo Liso',
 };

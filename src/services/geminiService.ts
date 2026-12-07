@@ -197,7 +197,15 @@ async function withExponentialRetry<T>(
   throw lastError;
 }
 
-const VALID_PITCH_MODES = new Set<PitchMode>(['f11', 'f9', 'media', 'area', 'liso']);
+const VALID_PITCH_MODES = new Set<PitchMode>([
+  'f11',
+  'f11_carriles',
+  'f9',
+  'media',
+  'media_carriles',
+  'area',
+  'liso',
+]);
 const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'pelota',
   'cono',
@@ -279,6 +287,7 @@ function sanitizeExerciseResponse(
       nombre: sanitizeText(esc.nombre, 100) || `Escenario ${sIdx + 1}`,
       descripcion: sanitizeMultilineText(esc.descripcion, 800),
       tipoCancha: VALID_PITCH_MODES.has(esc.tipoCancha) ? esc.tipoCancha : 'f11',
+      ...(esc.dividirEnTercios ? { dividirEnTercios: true } : {}),
       ...(allowedEquipmentTypes !== undefined
         ? { allowedEquipmentTypes: [...allowedEquipmentTypes] }
         : {}),

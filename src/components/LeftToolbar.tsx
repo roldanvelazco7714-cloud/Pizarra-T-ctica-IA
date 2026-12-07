@@ -3,6 +3,10 @@ import {
   MousePointer2,
   ArrowUpRight,
   MoveUpRight,
+  Minus,
+  MoreHorizontal,
+  Spline,
+  Activity,
   SquareDashed,
   Circle,
   Type,
@@ -117,6 +121,10 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
     { id: 'mover', label: 'Mover / Seleccionar', shortLabel: 'Mover', icon: <MousePointer2 className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'pase', label: 'Flecha de Pase', shortLabel: 'Pase', icon: <ArrowUpRight className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'movimiento', label: 'Flecha Movimiento / Desmarque', shortLabel: 'Desmarq.', icon: <MoveUpRight className="w-4 h-4 md:w-5 md:h-5 stroke-[2.2]" /> },
+    { id: 'curva_flecha', label: 'Curva con Flecha', shortLabel: 'Curva', icon: <Spline className="w-4 h-4 md:w-5 md:h-5" /> },
+    { id: 'zigzag', label: 'Zig-Zag (Conducción)', shortLabel: 'Zig-Zag', icon: <Activity className="w-4 h-4 md:w-5 md:h-5" /> },
+    { id: 'linea_continua', label: 'Línea Continua', shortLabel: 'Línea', icon: <Minus className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" /> },
+    { id: 'linea_discontinua', label: 'Línea Discontinua', shortLabel: 'Punteada', icon: <MoreHorizontal className="w-4 h-4 md:w-5 md:h-5 stroke-[2.5]" /> },
     { id: 'zona', label: 'Zona / Polígono', shortLabel: 'Zona', icon: <SquareDashed className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'rectangulo', label: 'Rectángulo Configurable', shortLabel: 'Rect.', icon: <Square className="w-4 h-4 md:w-5 md:h-5" /> },
     { id: 'elipse', label: 'Elipse / Círculo Configurable', shortLabel: 'Elipse', icon: <Circle className="w-4 h-4 md:w-5 md:h-5" /> },
@@ -170,7 +178,7 @@ const LeftToolbarInner: React.FC<LeftToolbarProps> = ({
                 onClick={() => onSelectTool(t.id)}
                 aria-label={t.label}
                 title={t.label}
-                className={`min-w-[42px] min-h-[38px] md:min-h-[40px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all border touch-manipulation ${
+                className={`min-w-[44px] min-h-[44px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-1 transition-all border touch-manipulation ${
                   active
                     ? 'bg-emerald-700 text-white border-emerald-400 shadow-lg shadow-emerald-950/60'
                     : 'bg-slate-800/80 text-slate-200 border-slate-700/80 hover:bg-slate-800 hover:text-white'
