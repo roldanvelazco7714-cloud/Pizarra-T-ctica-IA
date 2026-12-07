@@ -1,13 +1,8 @@
 'use strict';
 
-const admin = require('firebase-admin');
-const { getAuth } = require('firebase-admin/auth');
-const { FieldValue, getFirestore } = require('firebase-admin/firestore');
-
-const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
-const API_VERSION = 'v1beta';
-const FREE_IA_LIMIT = 6;
-const USERS_COLLECTION = 'users';
+const GEMINI_MODEL_ID = 'gemini-2.5-flash-lite';
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const FIREBASE_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
 
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
 Tu tarea es diseñar o digitalizar ejercicios tácticos profesionales listos para cargarse en una pizarra táctica interactiva 2D.
@@ -25,188 +20,145 @@ REGLAS DE COORDENADAS NORMALIZADAS (MUY IMPORTANTE):
 - Incluye siempre al menos 2 escenarios (por ejemplo "Ejercicio Base" y "Variante / Progresión") y al menos 2 o 3 fotogramas por escenario mostrando la secuencia táctica (pases con flechas tipo "pase" en #ffffff o #38bdf8, y desmarques/coberturas con flechas tipo "movimiento" en #facc15).
 - Todo el texto debe estar en español técnico futbolístico claro y práctico.`;
 
-let cachedSchema = null;
-
-function getExerciseResponseSchema(Type) {
-  if (cachedSchema) return cachedSchema;
-  cachedSchema = {
-    type: Type.OBJECT,
-    properties: {
-      titulo: { type: Type.STRING },
-      metodologia: {
-        type: Type.OBJECT,
-        properties: {
-          objetivoPrincipal: { type: Type.STRING },
-          organizacion: { type: Type.STRING },
-          materiales: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          reglasDeProvocacion: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          consignasClaves: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          duracionSugerida: { type: Type.STRING },
+const EXERCISE_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    titulo: { type: 'STRING' },
+    metodologia: {
+      type: 'OBJECT',
+      properties: {
+        objetivoPrincipal: { type: 'STRING' },
+        organizacion: { type: 'STRING' },
+        materiales: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
         },
-        required: [
-          'objetivoPrincipal',
-          'organizacion',
-          'materiales',
-          'reglasDeProvocacion',
-          'consignasClaves',
-          'duracionSugerida',
-        ],
+        reglasDeProvocacion: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+        consignasClaves: {
+          type: 'ARRAY',
+          items: { type: 'STRING' },
+        },
+        duracionSugerida: { type: 'STRING' },
       },
-      escenarios: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            nombre: { type: Type.STRING },
-            descripcion: { type: Type.STRING },
-            tipoCancha: {
-              type: Type.STRING,
-              enum: ['f11', 'f9', 'media', 'area', 'liso'],
-            },
-            materialesEnCancha: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  tipo: {
-                    type: Type.STRING,
-                    enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
-                  },
-                  x: { type: Type.NUMBER },
-                  y: { type: Type.NUMBER },
-                  color: { type: Type.STRING },
+      required: [
+        'objetivoPrincipal',
+        'organizacion',
+        'materiales',
+        'reglasDeProvocacion',
+        'consignasClaves',
+        'duracionSugerida',
+      ],
+    },
+    escenarios: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          nombre: { type: 'STRING' },
+          descripcion: { type: 'STRING' },
+          tipoCancha: {
+            type: 'STRING',
+            enum: ['f11', 'f9', 'media', 'area', 'liso'],
+          },
+          materialesEnCancha: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                tipo: {
+                  type: 'STRING',
+                  enum: ['cono', 'plato', 'pelota', 'arco', 'valla', 'escalera', 'estaca'],
                 },
-                required: ['tipo', 'x', 'y', 'color'],
+                x: { type: 'NUMBER' },
+                y: { type: 'NUMBER' },
+                color: { type: 'STRING' },
               },
-            },
-            fotogramas: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  paso: { type: Type.INTEGER },
-                  jugadores: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        id: { type: Type.STRING },
-                        dorsal: { type: Type.INTEGER },
-                        nombre: { type: Type.STRING },
-                        equipo: { type: Type.STRING, enum: ['A', 'B'] },
-                        x: { type: Type.NUMBER },
-                        y: { type: Type.NUMBER },
-                      },
-                      required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
-                    },
-                  },
-                  pelotas: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        x: { type: Type.NUMBER },
-                        y: { type: Type.NUMBER },
-                      },
-                      required: ['x', 'y'],
-                    },
-                  },
-                  flechas: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        tipo: { type: Type.STRING, enum: ['pase', 'movimiento'] },
-                        x1: { type: Type.NUMBER },
-                        y1: { type: Type.NUMBER },
-                        x2: { type: Type.NUMBER },
-                        y2: { type: Type.NUMBER },
-                        color: { type: Type.STRING },
-                      },
-                      required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
-                    },
-                  },
-                  textos: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        text: { type: Type.STRING },
-                        x: { type: Type.NUMBER },
-                        y: { type: Type.NUMBER },
-                        color: { type: Type.STRING },
-                        fontSize: { type: Type.INTEGER },
-                      },
-                      required: ['text', 'x', 'y'],
-                    },
-                  },
-                },
-                required: ['paso', 'jugadores', 'pelotas', 'flechas'],
-              },
+              required: ['tipo', 'x', 'y', 'color'],
             },
           },
-          required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
+          fotogramas: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                paso: { type: 'INTEGER' },
+                jugadores: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      id: { type: 'STRING' },
+                      dorsal: { type: 'INTEGER' },
+                      nombre: { type: 'STRING' },
+                      equipo: { type: 'STRING', enum: ['A', 'B'] },
+                      x: { type: 'NUMBER' },
+                      y: { type: 'NUMBER' },
+                    },
+                    required: ['id', 'dorsal', 'nombre', 'equipo', 'x', 'y'],
+                  },
+                },
+                pelotas: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      x: { type: 'NUMBER' },
+                      y: { type: 'NUMBER' },
+                    },
+                    required: ['x', 'y'],
+                  },
+                },
+                flechas: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      tipo: { type: 'STRING', enum: ['pase', 'movimiento'] },
+                      x1: { type: 'NUMBER' },
+                      y1: { type: 'NUMBER' },
+                      x2: { type: 'NUMBER' },
+                      y2: { type: 'NUMBER' },
+                      color: { type: 'STRING' },
+                    },
+                    required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
+                  },
+                },
+                textos: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: {
+                      text: { type: 'STRING' },
+                      x: { type: 'NUMBER' },
+                      y: { type: 'NUMBER' },
+                      color: { type: 'STRING' },
+                      fontSize: { type: 'INTEGER' },
+                    },
+                    required: ['text', 'x', 'y'],
+                  },
+                },
+              },
+              required: ['paso', 'jugadores', 'pelotas', 'flechas'],
+            },
+          },
         },
+        required: ['nombre', 'descripcion', 'tipoCancha', 'materialesEnCancha', 'fotogramas'],
       },
     },
-    required: ['titulo', 'metodologia', 'escenarios'],
-  };
-  return cachedSchema;
-}
-
-function getAdminServices() {
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || '';
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL?.trim() || '';
-  const rawPrivateKey = process.env.FIREBASE_PRIVATE_KEY?.trim() || '';
-  const privateKey = rawPrivateKey
-    .replace(/^["']|["']$/g, '')
-    .replace(/\\n/g, '\n');
-
-  if (!projectId || !clientEmail || !privateKey) {
-    throw new Error(
-      'Configuración incompleta de Firebase Admin en el servidor (FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY).'
-    );
-  }
-
-  const existingApps = admin.getApps();
-  const app =
-    existingApps.length > 0
-      ? existingApps[0]
-      : admin.initializeApp({
-          credential: admin.cert({ projectId, clientEmail, privateKey }),
-        });
-
-  return {
-    auth: getAuth(app),
-    db: getFirestore(app),
-  };
-}
-
-function readIaCountFromDoc(data) {
-  if (!data) return { plan: 'free', iaCount: 0 };
-  const plan = data.plan === 'pro' ? 'pro' : 'free';
-  const usage =
-    data.usage && typeof data.usage === 'object' ? data.usage : null;
-  const rawIa = usage?.iaCount;
-  const iaCount =
-    typeof rawIa === 'number' && Number.isFinite(rawIa)
-      ? Math.max(0, Math.floor(rawIa))
-      : 0;
-  return { plan, iaCount };
-}
+  },
+  required: ['titulo', 'metodologia', 'escenarios'],
+};
 
 function parseRequestBody(raw) {
   if (typeof raw === 'string') {
-    return JSON.parse(raw);
+    return raw.trim() ? JSON.parse(raw) : {};
+  }
+  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(raw)) {
+    const text = raw.toString('utf8');
+    return text.trim() ? JSON.parse(text) : {};
   }
   if (raw && typeof raw === 'object') {
     return raw;
@@ -214,127 +166,38 @@ function parseRequestBody(raw) {
   return {};
 }
 
-module.exports = async function handler(req, res) {
-  if (req.method !== 'POST') {
-    res.setHeader('Allow', 'POST');
-    res.status(405).json({ error: 'Método no permitido.' });
-    return;
-  }
+function cleanBase64(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/^data:[^;]+;base64,/i, '').trim();
+}
 
-  const geminiApiKey = process.env.GEMINI_API_KEY?.trim() || '';
-  if (!geminiApiKey) {
-    res.status(500).json({
-      error: 'GEMINI_API_KEY no está configurada en el servidor.',
-      code: 'SERVER_MISCONFIGURED',
-    });
-    return;
-  }
+function extractGeminiText(geminiData) {
+  const parts = geminiData?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
 
-  const authHeader = req.headers.authorization;
-  const token =
-    typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
-      ? authHeader.slice('Bearer '.length).trim()
-      : '';
+  const nonThought = parts
+    .filter((p) => p && typeof p.text === 'string' && !p.thought)
+    .map((p) => p.text)
+    .join('')
+    .trim();
 
-  if (!token) {
-    res.status(401).json({
-      error: 'Debes iniciar sesión para utilizar el Asistente IA.',
-      code: 'UNAUTHORIZED',
-    });
-    return;
-  }
+  if (nonThought) return nonThought;
 
-  let uid = '';
-  let userEmail = '';
-  let userName = '';
-  let db;
+  return parts
+    .filter((p) => p && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('')
+    .trim();
+}
 
-  try {
-    const adminServices = getAdminServices();
-    db = adminServices.db;
-    const decoded = await adminServices.auth.verifyIdToken(token);
-    uid = decoded.uid;
-    userEmail = typeof decoded.email === 'string' ? decoded.email : '';
-    userName = typeof decoded.name === 'string' ? decoded.name : '';
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('Configuración incompleta de Firebase Admin')) {
-      res.status(500).json({ error: msg, code: 'SERVER_MISCONFIGURED' });
-      return;
-    }
-    res.status(401).json({
-      error: 'Sesión inválida o expirada. Vuelve a iniciar sesión.',
-      code: 'UNAUTHORIZED',
-    });
-    return;
-  }
+function stripJsonFences(text) {
+  if (typeof text !== 'string') return '';
+  const trimmed = text.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
 
-  const userRef = db.collection(USERS_COLLECTION).doc(uid);
-
-  // Verify user quota BEFORE calling Gemini
-  try {
-    const preCheck = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(userRef);
-      if (!snap.exists) {
-        tx.set(userRef, {
-          uid,
-          email: userEmail,
-          displayName: userName,
-          photoURL: '',
-          plan: 'free',
-          usage: {
-            iaCount: 0,
-            savedCount: 0,
-            mp4Count: 0,
-            pdfCount: 0,
-            pngCount: 0,
-            pptCount: 0,
-            playerSheetDownloadCount: 0,
-          },
-          createdAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-        return { allowed: true, plan: 'free', iaCount: 0 };
-      }
-
-      const { plan, iaCount } = readIaCountFromDoc(snap.data());
-      if (plan !== 'pro' && iaCount >= FREE_IA_LIMIT) {
-        return { allowed: false, plan, iaCount };
-      }
-      return { allowed: true, plan, iaCount };
-    });
-
-    if (!preCheck.allowed) {
-      res.status(403).json({
-        error: `Has alcanzado el límite de ${FREE_IA_LIMIT} ejercicios con IA del Plan Gratis.`,
-        code: 'QUOTA_EXCEEDED',
-        feature: 'ia',
-      });
-      return;
-    }
-  } catch (err) {
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? `No se pudo verificar el cupo de usuario: ${err.message}`
-          : 'Error al verificar el cupo de usuario.',
-      code: 'QUOTA_CHECK_FAILED',
-    });
-    return;
-  }
-
-  let input;
-  try {
-    input = parseRequestBody(req.body);
-  } catch {
-    res.status(400).json({ error: 'Cuerpo JSON inválido en la solicitud.' });
-    return;
-  }
-
-  const hasVideoFrames =
-    Array.isArray(input.uploadedVideoFrames) && input.uploadedVideoFrames.length > 0;
-  const hasVideo = Boolean(input.uploadedVideo?.base64) || hasVideoFrames;
-
+function buildTextPrompt(input, hasVideo) {
   const structuredContext = [
     input.modalidad ? `- Modalidad: ${input.modalidad}` : '',
     input.cantidadJugadores ? `- Cantidad de jugadores: ${input.cantidadJugadores}` : '',
@@ -356,7 +219,12 @@ module.exports = async function handler(req, res) {
     .filter(Boolean)
     .join('\n');
 
-  const textPrompt = `${
+  const promptBody =
+    typeof input.prompt === 'string' && input.prompt.trim()
+      ? input.prompt.trim()
+      : 'Diseña una tarea táctica coherente, práctica y progresiva según los parámetros indicados.';
+
+  return `${
     input.boardCapture
       ? 'Misión: Analiza la imagen capturada de la pizarra táctica actual del entrenador. Digitaliza con precisión las posiciones de los jugadores, materiales y flechas observadas en el Escenario 1 ("Digitalización y Orden"), y propón un Escenario 2 ("Variante Metodológica") con mejoras y progresión táctica.\n\n'
       : ''
@@ -372,71 +240,195 @@ module.exports = async function handler(req, res) {
 ${structuredContext || '- Diseño libre según solicitud.'}
 
 Solicitud del Entrenador:
-${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctica y progresiva según los parámetros indicados.'}`;
+${promptBody}`;
+}
 
-  const parts = [{ text: textPrompt }];
+function buildMultimodalParts(input, hasVideo, hasVideoFrames) {
+  const parts = [{ text: buildTextPrompt(input, hasVideo) }];
 
-  if (input.boardCapture?.base64) {
+  const boardBase64 = cleanBase64(input.boardCapture?.base64);
+  if (boardBase64) {
     parts.push({
       inlineData: {
-        data: input.boardCapture.base64,
+        data: boardBase64,
         mimeType: input.boardCapture.mimeType || 'image/jpeg',
       },
     });
   }
 
-  if (input.uploadedImage?.base64) {
+  const imageBase64 = cleanBase64(input.uploadedImage?.base64);
+  if (imageBase64) {
     parts.push({
       inlineData: {
-        data: input.uploadedImage.base64,
+        data: imageBase64,
         mimeType: input.uploadedImage.mimeType || 'image/jpeg',
       },
     });
   }
 
-  if (input.uploadedVideo?.base64) {
+  const videoBase64 = cleanBase64(input.uploadedVideo?.base64);
+  if (videoBase64) {
     parts.push({
       inlineData: {
-        data: input.uploadedVideo.base64,
+        data: videoBase64,
         mimeType: input.uploadedVideo.mimeType || 'video/mp4',
       },
     });
-  } else if (hasVideoFrames && input.uploadedVideoFrames) {
+  } else if (hasVideoFrames) {
     for (const frame of input.uploadedVideoFrames.slice(0, 8)) {
-      if (!frame.base64) continue;
+      const frameBase64 = cleanBase64(frame?.base64);
+      if (!frameBase64) continue;
       parts.push({
         text: `Fotograma clave del video en ${Number(frame.timestampSec || 0).toFixed(1)}s:`,
       });
       parts.push({
         inlineData: {
-          data: frame.base64,
+          data: frameBase64,
           mimeType: frame.mimeType || 'image/jpeg',
         },
       });
     }
   }
 
+  return parts;
+}
+
+module.exports = async function handler(req, res) {
   try {
-    const { GoogleGenAI, Type } = await import('@google/genai');
+    if (!req || req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      res.status(405).json({ error: 'Método no permitido.' });
+      return;
+    }
 
-    const ai = new GoogleGenAI({
-      apiKey: geminiApiKey,
-      apiVersion: API_VERSION,
-      httpOptions: { apiVersion: API_VERSION },
-    });
+    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!geminiKey) {
+      res.status(500).json({
+        error: 'Falta configurar GEMINI_API_KEY en Vercel',
+        code: 'SERVER_MISCONFIGURED',
+      });
+      return;
+    }
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL_ID,
-      contents: [{ role: 'user', parts }],
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: getExerciseResponseSchema(Type),
-        temperature: 0.55,
-      },
-    });
+    const authHeader = req.headers?.authorization || req.headers?.Authorization;
+    const idToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
 
-    const rawText = response.text;
+    const firebaseApiKey = (
+      process.env.VITE_FIREBASE_API_KEY ||
+      process.env.FIREBASE_API_KEY ||
+      ''
+    ).trim();
+
+    if (idToken && firebaseApiKey) {
+      const verifyRes = await fetch(
+        `${FIREBASE_LOOKUP_URL}?key=${encodeURIComponent(firebaseApiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      const verifyData = await verifyRes.json().catch(() => null);
+
+      if (
+        !verifyRes.ok ||
+        !verifyData ||
+        verifyData.error ||
+        !Array.isArray(verifyData.users) ||
+        verifyData.users.length === 0
+      ) {
+        res.status(401).json({
+          error: 'Sesión inválida o expirada. Vuelve a iniciar sesión.',
+          code: 'UNAUTHORIZED',
+        });
+        return;
+      }
+    }
+
+    let input;
+    try {
+      input = parseRequestBody(req.body);
+    } catch {
+      res.status(400).json({ error: 'Cuerpo JSON inválido en la solicitud.' });
+      return;
+    }
+
+    const hasVideoFrames =
+      Array.isArray(input.uploadedVideoFrames) && input.uploadedVideoFrames.length > 0;
+    const hasVideo = Boolean(cleanBase64(input.uploadedVideo?.base64)) || hasVideoFrames;
+    const parts = buildMultimodalParts(input, hasVideo, hasVideoFrames);
+
+    let geminiRes;
+    let geminiData;
+    try {
+      const endpoint = `${GEMINI_API_BASE}/${GEMINI_MODEL_ID}:generateContent?key=${encodeURIComponent(
+        geminiKey
+      )}`;
+
+      geminiRes = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: SYSTEM_INSTRUCTION }],
+          },
+          contents: [{ role: 'user', parts }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseSchema: EXERCISE_RESPONSE_SCHEMA,
+            temperature: 0.55,
+          },
+        }),
+      });
+
+      geminiData = await geminiRes.json().catch(() => null);
+    } finally {
+      parts.length = 0;
+    }
+
+    if (!geminiRes.ok) {
+      const upstreamMsg =
+        (geminiData &&
+          geminiData.error &&
+          typeof geminiData.error.message === 'string' &&
+          geminiData.error.message) ||
+        `Error HTTP ${geminiRes.status} al consultar ${GEMINI_MODEL_ID}.`;
+
+      if (
+        geminiRes.status === 429 ||
+        /429|resource_exhausted|rate limit/i.test(upstreamMsg)
+      ) {
+        res.status(429).json({
+          error:
+            'Cuota temporal o límite de peticiones de Gemini alcanzado (429). Espera unos momentos antes de reintentar.',
+          code: 'UPSTREAM_RATE_LIMIT',
+        });
+        return;
+      }
+
+      if (
+        geminiRes.status === 503 ||
+        /503|unavailable|overloaded|high demand/i.test(upstreamMsg)
+      ) {
+        res.status(503).json({
+          error:
+            'El servicio de Gemini está saturado temporalmente (503). Intenta de nuevo en unos momentos.',
+          code: 'UPSTREAM_UNAVAILABLE',
+        });
+        return;
+      }
+
+      res.status(502).json({
+        error: upstreamMsg,
+        code: 'UPSTREAM_ERROR',
+      });
+      return;
+    }
+
+    const rawText = extractGeminiText(geminiData);
     if (!rawText) {
       res.status(502).json({
         error: 'Gemini no devolvió contenido JSON.',
@@ -447,7 +439,7 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
 
     let parsed;
     try {
-      parsed = JSON.parse(rawText);
+      parsed = JSON.parse(stripJsonFences(rawText));
     } catch {
       res.status(502).json({
         error: 'La respuesta de Gemini no tuvo formato JSON válido. Intenta nuevamente.',
@@ -456,7 +448,7 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
       return;
     }
 
-    if (!parsed || typeof parsed !== 'object') {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       res.status(502).json({
         error: 'La respuesta de Gemini tuvo una estructura inesperada.',
         code: 'INVALID_AI_JSON',
@@ -464,83 +456,12 @@ ${(input.prompt || '').trim() || 'Diseña una tarea táctica coherente, práctic
       return;
     }
 
-    // Atomically increment usage only after a valid Gemini JSON response
-    const commitResult = await db.runTransaction(async (tx) => {
-      const snap = await tx.get(userRef);
-      const { plan, iaCount } = readIaCountFromDoc(
-        snap.exists ? snap.data() : undefined
-      );
-
-      if (plan !== 'pro' && iaCount >= FREE_IA_LIMIT) {
-        return { allowed: false, plan, remainingIa: 0 };
-      }
-
-      tx.set(
-        userRef,
-        {
-          usage: {
-            iaCount: iaCount + 1,
-          },
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-
-      const nextCount = iaCount + 1;
-      return {
-        allowed: true,
-        plan,
-        remainingIa: plan === 'pro' ? null : Math.max(0, FREE_IA_LIMIT - nextCount),
-      };
-    });
-
-    if (!commitResult.allowed) {
-      res.status(403).json({
-        error: `Has alcanzado el límite de ${FREE_IA_LIMIT} ejercicios con IA del Plan Gratis.`,
-        code: 'QUOTA_EXCEEDED',
-        feature: 'ia',
-      });
-      return;
-    }
-
-    res.status(200).json({
-      exercise: parsed,
-      remainingIa: commitResult.remainingIa,
-    });
+    res.status(200).json({ exercise: parsed });
   } catch (err) {
-    const maybe = err && typeof err === 'object' ? err : null;
-    const status =
-      typeof maybe?.status === 'number'
-        ? maybe.status
-        : typeof maybe?.code === 'number'
-          ? maybe.code
-          : 500;
-    const msg =
-      (maybe && typeof maybe.message === 'string' && maybe.message) ||
-      `Error inesperado al consultar ${GEMINI_MODEL_ID}.`;
-
-    if (status === 429 || /429|resource_exhausted|rate limit/i.test(msg)) {
-      res.status(429).json({
-        error:
-          'Cuota temporal o límite de peticiones de Gemini alcanzado (429). Espera unos momentos antes de reintentar.',
-        code: 'UPSTREAM_RATE_LIMIT',
+    if (res && !res.headersSent) {
+      res.status(500).json({
+        error: (err && err.message) || 'Error interno',
       });
-      return;
     }
-    if (status === 503 || /503|unavailable|overloaded|high demand/i.test(msg)) {
-      res.status(503).json({
-        error:
-          'El servicio de Gemini está saturado temporalmente (503). Intenta de nuevo en unos momentos.',
-        code: 'UPSTREAM_UNAVAILABLE',
-      });
-      return;
-    }
-
-    res.status(502).json({
-      error: msg,
-      code: 'UPSTREAM_ERROR',
-    });
-  } finally {
-    parts.length = 0;
   }
 };
