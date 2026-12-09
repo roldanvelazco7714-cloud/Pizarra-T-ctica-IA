@@ -15,6 +15,7 @@ import {
   TeamId,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from '../utils/coordinates';
+import { FULL_PITCH_TEAM_X_BOUNDS, isFullPitchMode } from '../utils/formations';
 import {
   clampEquipmentScale,
   sanitizeBoardState,
@@ -835,11 +836,26 @@ export function applyTeamFormationInState(
   team: TeamId,
   placedPlayers: PitchPlayer[]
 ): BoardState {
+  const enforceHalfBounds = isFullPitchMode(state.pitchMode);
+  const halfBounds = FULL_PITCH_TEAM_X_BOUNDS[team];
+  const guardedPlayers = enforceHalfBounds
+    ? placedPlayers.map((p) => {
+        if (p.equipo !== team || p.rolEntidad === 'staff') {
+          return p;
+        }
+        const lockedX = Math.max(halfBounds.minX, Math.min(halfBounds.maxX, p.x));
+        return {
+          ...p,
+          x: Number(lockedX.toFixed(1)),
+        };
+      })
+    : placedPlayers;
+
   return updateFrameAt(state, state.activeFrameIndex, (frame) => ({
     ...frame,
     jugadores: [
       ...frame.jugadores.filter((p) => p.equipo !== team || p.rolEntidad === 'staff'),
-      ...placedPlayers,
+      ...guardedPlayers,
     ],
   }));
 }

@@ -170,6 +170,31 @@ function isHalfPitchMode(mode: PitchMode): boolean {
   return mode === 'media' || mode === 'media_carriles';
 }
 
+export function isFullPitchMode(mode: PitchMode): boolean {
+  return mode === 'f11' || mode === 'f11_carriles' || mode === 'f9';
+}
+
+export const FULL_PITCH_TEAM_X_BOUNDS = {
+  A: { minX: 5.0, maxX: 48.0 },
+  B: { minX: 52.0, maxX: 95.0 },
+} as const;
+
+export function lockFullPitchSlotToTeamHalf(
+  slot: FormationSlot,
+  team: TeamId,
+  pitchMode: PitchMode
+): FormationSlot {
+  if (!isFullPitchMode(pitchMode)) {
+    return slot;
+  }
+  const bounds = FULL_PITCH_TEAM_X_BOUNDS[team];
+  const clampedX = Math.max(bounds.minX, Math.min(bounds.maxX, slot.x));
+  return {
+    ...slot,
+    x: Number(clampedX.toFixed(1)),
+  };
+}
+
 /**
  * Returns the exact normalized (0..100) penalty box bounds for Media Cancha
  * matching PitchSVG (`1000x650` viewBox).
@@ -205,10 +230,11 @@ export function getMediaPenaltyBoxBounds(isPitchFlipped = false): {
 }
 
 /**
- * Single authoritative orientation check so formations are mirrored at most once:
+ * Single authoritative orientation check separating half-pitch vs full-pitch modes:
  * - In Media Cancha & Área Grande, `isPitchFlipped=false` places the active goal on the RIGHT,
  *   so canonical left-to-right formations mirror horizontally (`x -> 100 - x, y -> 100 - y`).
- * - In full pitches (F11, F9, Liso), Team A defends left and Team B defends right (flipped swaps them).
+ * - In full pitches (`f11`, `f11_carriles`, `f9`), Team A ALWAYS defends left (`5%..48%`)
+ *   and Team B ALWAYS defends right (`52%..95%`).
  */
 export function shouldMirrorFormation(
   pitchMode: PitchMode,
@@ -217,6 +243,9 @@ export function shouldMirrorFormation(
 ): boolean {
   if (isHalfPitchMode(pitchMode) || pitchMode === 'area') {
     return !isPitchFlipped;
+  }
+  if (isFullPitchMode(pitchMode)) {
+    return team === 'B';
   }
   return (team === 'B') !== Boolean(isPitchFlipped);
 }
@@ -901,12 +930,15 @@ export function parseFormationString(
     }
   });
 
+  const team: TeamId = options.team ?? 'A';
   const mirror = shouldMirrorFormation(
     modalidad,
-    options.team ?? 'A',
+    team,
     Boolean(options.isPitchFlipped)
   );
-  return canonicalSlots.map((slot) => applyMirrorToSlot(slot, mirror));
+  return canonicalSlots
+    .map((slot) => applyMirrorToSlot(slot, mirror))
+    .map((slot) => lockFullPitchSlotToTeamHalf(slot, team, modalidad));
 }
 
 function projectCanonicalSlotsToPitchMode(
@@ -914,6 +946,37 @@ function projectCanonicalSlotsToPitchMode(
   pitchMode: PitchMode
 ): FormationSlot[] {
   const envelope = getCanonicalPitchEnvelope(pitchMode);
+  if (isFullPitchMode(pitchMode)) {
+    const bounds = FULL_PITCH_TEAM_X_BOUNDS.A; // Canonical half [5.0..48.0] before team mirroring
+    const outfield = slots.filter((s) => s.dorsal !== 1 && s.posicion !== 'ARQ');
+    const minOutX = outfield.reduce((min, s) => Math.min(min, s.x), Infinity);
+    const maxOutX = outfield.reduce((max, s) => Math.max(max, s.x), -Infinity);
+    const needsProjection =
+      outfield.length > 0 &&
+      (minOutX < bounds.minX || maxOutX > bounds.maxX);
+
+    return slots.map((slot) => {
+      const isGk = slot.dorsal === 1 || slot.posicion === 'ARQ';
+      if (!needsProjection) {
+        const clampedX = Math.max(bounds.minX, Math.min(bounds.maxX, slot.x));
+        return { ...slot, x: Number(clampedX.toFixed(1)) };
+      }
+      if (isGk) {
+        return { ...slot, x: envelope.gkX };
+      }
+      const span = maxOutX - minOutX;
+      const t = span > 0.5 ? (slot.x - minOutX) / span : 0;
+      const projectedX =
+        envelope.defBaseX + t * (envelope.fwdMaxX - envelope.defBaseX);
+      return {
+        ...slot,
+        x: Number(
+          Math.max(bounds.minX, Math.min(bounds.maxX, projectedX)).toFixed(1)
+        ),
+      };
+    });
+  }
+
   if (!isHalfPitchMode(pitchMode) && pitchMode !== 'area') {
     return slots.map((s) => ({ ...s }));
   }
@@ -953,8 +1016,8 @@ function projectCanonicalSlotsToPitchMode(
 
 /**
  * Applies a TacticalSystem to a team ('A' or 'B'), projecting coordinates cleanly
- * onto the active pitch surface (including Media Cancha out-of-box & Invertir campo)
- * and matching squad players primarily by exact dorsal number.
+ * onto the active pitch surface (including Media Cancha out-of-box, strict Full Pitch halves,
+ * and Invertir campo) and matching squad players primarily by exact dorsal number.
  */
 export function applySystemToTeam(
   system: TacticalSystem,
@@ -986,6 +1049,10 @@ export function applySystemToTeam(
       applyMirrorToSlot(s, mirror)
     );
   }
+
+  resolvedSlots = resolvedSlots.map((slot) =>
+    lockFullPitchSlotToTeamHalf(slot, team, pitchMode)
+  );
 
   const teamRoster = squad
     .filter((p) => p.equipo === team && p.rolEntidad !== 'staff')

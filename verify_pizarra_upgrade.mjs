@@ -8,12 +8,15 @@ import {
   INITIAL_BOARD_STATE,
 } from './src/data/defaultData.ts';
 import {
+  FULL_PITCH_TEAM_X_BOUNDS,
   applySystemToTeam,
   getMediaPenaltyBoxBounds,
+  isFullPitchMode,
   parseFormationString,
   shouldMirrorFormation,
 } from './src/utils/formations.ts';
 import {
+  applyTeamFormationInState,
   createPristineBoardState,
   flipBoardState180,
   removeTeamFromBoardState,
@@ -686,6 +689,148 @@ const equipPopoverSource = fs.readFileSync(
   'utf8'
 );
 assert.ok(equipPopoverSource.includes('Materiales') && equipPopoverSource.includes('lg:py-1'));
+
+console.log(
+  '8. Validando separación estricta por mitades en Cancha Completa F11/F9 (A <= 48%, B >= 52%)...'
+);
+
+assert.equal(isFullPitchMode('f11'), true);
+assert.equal(isFullPitchMode('f11_carriles'), true);
+assert.equal(isFullPitchMode('f9'), true);
+assert.equal(isFullPitchMode('media'), false);
+assert.equal(isFullPitchMode('media_carriles'), false);
+assert.deepEqual(FULL_PITCH_TEAM_X_BOUNDS, {
+  A: { minX: 5, maxX: 48 },
+  B: { minX: 52, maxX: 95 },
+});
+
+const fullPitchModesToCheck = ['f11', 'f11_carriles', 'f9'];
+const freeCreatorFullSchemes = [
+  ...customFreeSchemes,
+  '4-4-2',
+  '1-5-4-1',
+];
+
+for (const fullMode of fullPitchModesToCheck) {
+  for (const flippedFlag of [false, true]) {
+    for (const sys of BASE_TACTICAL_SYSTEMS) {
+      const placedA = applySystemToTeam(sys, 'A', DEFAULT_SQUAD, fullMode, flippedFlag, 'ARG');
+      const placedB = applySystemToTeam(sys, 'B', DEFAULT_SQUAD, fullMode, flippedFlag, 'ARG');
+
+      let dualFullState = createPristineBoardState(
+        INITIAL_BOARD_STATE.teamAppearance,
+        fullMode,
+        'animation'
+      );
+      dualFullState.isPitchFlipped = flippedFlag;
+      dualFullState = applyTeamFormationInState(dualFullState, 'A', placedA);
+      dualFullState = applyTeamFormationInState(dualFullState, 'B', placedB);
+
+      const finalA = dualFullState.frames[0].jugadores.filter((p) => p.equipo === 'A');
+      const finalB = dualFullState.frames[0].jugadores.filter((p) => p.equipo === 'B');
+      assert.equal(finalA.length, sys.posiciones.length);
+      assert.equal(finalB.length, sys.posiciones.length);
+
+      for (const p of finalA) {
+        assert.ok(
+          p.x >= 5.0 && p.x <= 48.0,
+          `Invasión Equipo A en ${fullMode} (${sys.esquema}, flipped=${flippedFlag}): dorsal ${p.dorsal} x=${p.x}`
+        );
+      }
+      for (const p of finalB) {
+        assert.ok(
+          p.x >= 52.0 && p.x <= 95.0,
+          `Invasión Equipo B en ${fullMode} (${sys.esquema}, flipped=${flippedFlag}): dorsal ${p.dorsal} x=${p.x}`
+        );
+      }
+
+      const gkA = finalA.find((p) => p.dorsal === 1);
+      const gkB = finalB.find((p) => p.dorsal === 1);
+      assert.ok(gkA && gkB, `Falta arquero en ${fullMode} (${sys.esquema})`);
+      assert.ok(
+        finalA.filter((p) => p.dorsal !== 1).every((p) => p.x > gkA.x),
+        `Arquero A no defiende arco izquierdo en ${fullMode} (${sys.esquema})`
+      );
+      assert.ok(
+        finalB.filter((p) => p.dorsal !== 1).every((p) => p.x < gkB.x),
+        `Arquero B no defiende arco derecho en ${fullMode} (${sys.esquema})`
+      );
+
+      const maxAX = Math.max(...finalA.map((p) => p.x));
+      const minBX = Math.min(...finalB.map((p) => p.x));
+      assert.ok(maxAX <= 48.0 && minBX >= 52.0 && maxAX < minBX);
+    }
+
+    for (const scheme of freeCreatorFullSchemes) {
+      const slotsA = parseFormationString(scheme, fullMode, {
+        team: 'A',
+        isPitchFlipped: flippedFlag,
+        numberingStyle: 'ARG',
+      });
+      const slotsB = parseFormationString(scheme, fullMode, {
+        team: 'B',
+        isPitchFlipped: flippedFlag,
+        numberingStyle: 'ARG',
+      });
+      assert.ok(slotsA.length > 0 && slotsA.length === slotsB.length);
+      for (const s of slotsA) {
+        assert.ok(
+          s.x >= 5.0 && s.x <= 48.0,
+          `Creador Libre A fuera de [5..48] en ${fullMode} (${scheme}, flipped=${flippedFlag}): x=${s.x}`
+        );
+      }
+      for (const s of slotsB) {
+        assert.ok(
+          s.x >= 52.0 && s.x <= 95.0,
+          `Creador Libre B fuera de [52..95] en ${fullMode} (${scheme}, flipped=${flippedFlag}): x=${s.x}`
+        );
+      }
+    }
+  }
+
+  // Sistema personalizado guardado desde Media Cancha aplicado a Cancha Completa
+  const savedFromHalfSystem = {
+    id: 'custom-half-origin',
+    nombre: 'Sistema guardado desde Media',
+    esquema: '1-4-3-3',
+    modalidad: 'custom',
+    esPersonalizado: true,
+    numberingStyle: 'ARG',
+    posiciones: [
+      { dorsal: 1, posicion: 'ARQ', x: 8.0, y: 50 },
+      { dorsal: 4, posicion: 'LD', x: 54.6, y: 85 },
+      { dorsal: 2, posicion: 'DFC', x: 50.8, y: 62 },
+      { dorsal: 6, posicion: 'DFC', x: 50.8, y: 38 },
+      { dorsal: 3, posicion: 'LI', x: 54.6, y: 15 },
+      { dorsal: 5, posicion: 'MCD', x: 65.9, y: 50 },
+      { dorsal: 8, posicion: 'MC', x: 71.9, y: 69 },
+      { dorsal: 10, posicion: 'MCO', x: 72.1, y: 31 },
+      { dorsal: 7, posicion: 'ED', x: 84.6, y: 84 },
+      { dorsal: 9, posicion: 'DC', x: 88.6, y: 50 },
+      { dorsal: 11, posicion: 'EI', x: 84.6, y: 16 },
+    ],
+  };
+
+  const projA = applySystemToTeam(savedFromHalfSystem, 'A', DEFAULT_SQUAD, fullMode, false, 'ARG');
+  const projB = applySystemToTeam(savedFromHalfSystem, 'B', DEFAULT_SQUAD, fullMode, false, 'ARG');
+  assert.ok(projA.every((p) => p.x >= 5.0 && p.x <= 48.0), `Custom media->${fullMode} A invadió mitad`);
+  assert.ok(projB.every((p) => p.x >= 52.0 && p.x <= 95.0), `Custom media->${fullMode} B invadió mitad`);
+  assert.ok(new Set(projA.map((p) => p.x)).size >= 4, `Custom media->${fullMode} A se apiló sin proyectar`);
+  assert.ok(new Set(projB.map((p) => p.x)).size >= 4, `Custom media->${fullMode} B se apiló sin proyectar`);
+
+  // Candado directo en applyTeamFormationInState incluso ante coordenadas invasivas
+  let guardedBoard = createPristineBoardState(INITIAL_BOARD_STATE.teamAppearance, fullMode, 'animation');
+  guardedBoard = applyTeamFormationInState(guardedBoard, 'A', [
+    { id: 'inv-a', dorsal: 9, nombre: 'Jugador 9', equipo: 'A', x: 75, y: 50 },
+  ]);
+  guardedBoard = applyTeamFormationInState(guardedBoard, 'B', [
+    { id: 'inv-b', dorsal: 9, nombre: 'Rival 9', equipo: 'B', x: 20, y: 50 },
+  ]);
+  const guardedA = guardedBoard.frames[0].jugadores.find((p) => p.id === 'inv-a');
+  const guardedB = guardedBoard.frames[0].jugadores.find((p) => p.id === 'inv-b');
+  assert.equal(guardedA.x, 48);
+  assert.equal(guardedB.x, 52);
+}
 
 function collectTsFiles(dir) {
   const files = [];
