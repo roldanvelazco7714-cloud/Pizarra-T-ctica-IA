@@ -213,6 +213,55 @@ assert.deepEqual(p14141.slice(5, 6).map((s) => s.dorsal), [5]);
 assert.deepEqual(sortRightToLeft(p14141.slice(6, 10), false).map((s) => s.dorsal), [7, 8, 10, 11]);
 assert.deepEqual(p14141.slice(10, 11).map((s) => s.dorsal), [9]);
 
+// 1-4-4-2 Doble pivote (5 contención + 8 mixto), bandas 7/11, enganche 10 y referencia 9
+for (const mode442 of ['f11', 'f11_carriles']) {
+  const p1442 = parseFormationString('1-4-4-2', mode442, { systemModalidad: 'f11', numberingStyle: 'ARG' });
+  assert.deepEqual(sortRightToLeft(p1442.slice(1, 5), false).map((s) => s.dorsal), [4, 2, 6, 3]);
+  assert.deepEqual(sortRightToLeft(p1442.slice(5, 9), false).map((s) => s.dorsal), [7, 5, 8, 11]);
+  assert.deepEqual(sortRightToLeft(p1442.slice(9, 11), false).map((s) => s.dorsal), [10, 9]);
+  const s5_442 = p1442.find((s) => s.dorsal === 5);
+  const s8_442 = p1442.find((s) => s.dorsal === 8);
+  const s10_442 = p1442.find((s) => s.dorsal === 10);
+  const s9_442 = p1442.find((s) => s.dorsal === 9);
+  assert.ok(s5_442.x < s8_442.x, `En 1-4-4-2 el 5 debe respaldar detrás del 8 (${mode442})`);
+  assert.ok(s10_442.x < s9_442.x, `En 1-4-4-2 el 10 debe jugar por detrás del 9 (${mode442})`);
+}
+
+// 1-4-2-2-2 Doble cinco [5, 8], bandas [7, 11], ataque [10, 9]
+const p14222 = parseFormationString('1-4-2-2-2', 'f11', { systemModalidad: 'f11', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(p14222.slice(1, 5), false).map((s) => s.dorsal), [4, 2, 6, 3]);
+assert.deepEqual(sortRightToLeft(p14222.slice(5, 7), false).map((s) => s.dorsal), [5, 8]);
+assert.deepEqual(sortRightToLeft(p14222.slice(7, 9), false).map((s) => s.dorsal), [7, 11]);
+assert.deepEqual(sortRightToLeft(p14222.slice(9, 11), false).map((s) => s.dorsal), [10, 9]);
+
+// 1-3-4-2-1 Defensa [4, 2, 6], doble cinco [5, 8] + carriles [7, 3], mediapuntas [10, 11], punta [9]
+const p13421 = parseFormationString('1-3-4-2-1', 'f11', { systemModalidad: 'f11', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(p13421.slice(1, 4), false).map((s) => s.dorsal), [4, 2, 6]);
+assert.deepEqual(sortRightToLeft(p13421.slice(4, 8), false).map((s) => s.dorsal), [7, 5, 8, 3]);
+assert.deepEqual(sortRightToLeft(p13421.slice(8, 10), false).map((s) => s.dorsal), [10, 11]);
+assert.deepEqual(p13421.slice(10, 11).map((s) => s.dorsal), [9]);
+
+// Fútbol 9 metodológico (defensa intacta + roles doble pivote / trivote)
+const pF9_1323 = parseFormationString('1-3-2-3', 'f9', { systemModalidad: 'f9', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(pF9_1323.slice(1, 4), false).map((s) => s.dorsal), [4, 2, 3]);
+assert.deepEqual(sortRightToLeft(pF9_1323.slice(4, 6), false).map((s) => s.dorsal), [5, 8]);
+assert.deepEqual(sortRightToLeft(pF9_1323.slice(6, 9), false).map((s) => s.dorsal), [7, 9, 11]);
+
+const pF9_1332 = parseFormationString('1-3-3-2', 'f9', { systemModalidad: 'f9', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(pF9_1332.slice(1, 4), false).map((s) => s.dorsal), [4, 2, 3]);
+assert.deepEqual(sortRightToLeft(pF9_1332.slice(4, 7), false).map((s) => s.dorsal), [8, 5, 10]);
+assert.deepEqual(sortRightToLeft(pF9_1332.slice(7, 9), false).map((s) => s.dorsal), [7, 9]);
+
+const pF9_1341 = parseFormationString('1-3-4-1', 'f9', { systemModalidad: 'f9', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(pF9_1341.slice(1, 4), false).map((s) => s.dorsal), [4, 2, 3]);
+assert.deepEqual(sortRightToLeft(pF9_1341.slice(4, 8), false).map((s) => s.dorsal), [7, 5, 10, 11]);
+assert.deepEqual(pF9_1341.slice(8, 9).map((s) => s.dorsal), [9]);
+
+const pF9_1242 = parseFormationString('1-2-4-2', 'f9', { systemModalidad: 'f9', numberingStyle: 'ARG' });
+assert.deepEqual(sortRightToLeft(pF9_1242.slice(1, 3), false).map((s) => s.dorsal), [2, 6]);
+assert.deepEqual(sortRightToLeft(pF9_1242.slice(3, 7), false).map((s) => s.dorsal), [7, 5, 8, 11]);
+assert.deepEqual(sortRightToLeft(pF9_1242.slice(7, 9), false).map((s) => s.dorsal), [10, 9]);
+
 // Squad dorsal preservation for both Team A and Team B
 const sys1433 = BASE_TACTICAL_SYSTEMS.find((s) => s.esquema === '1-4-3-3');
 assert.ok(sys1433);

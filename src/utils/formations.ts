@@ -348,9 +348,9 @@ function resolveArgMidfieldLine(
     if (midIdx === 0 && count === 4 && isThreeBackF11) {
       return buildLineFromPreferred(
         [
-          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 7, posicion: 'CD' },
           { dorsal: 5, posicion: 'MCD' },
-          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 8, posicion: 'MC' },
           { dorsal: 3, posicion: 'CI' },
         ],
         used,
@@ -459,11 +459,25 @@ function resolveArgMidfieldLine(
       );
     }
     if (count === 4) {
+      if (fwdCount === 1) {
+        return buildLineFromPreferred(
+          [
+            { dorsal: 7, posicion: 'MD' },
+            { dorsal: 5, posicion: 'MCD' },
+            { dorsal: 10, posicion: 'MCO' },
+            { dorsal: 11, posicion: 'MI' },
+          ],
+          used,
+          fallbackPool,
+          'MC'
+        );
+      }
+      // Doble cinco (5 contención + 8 mixto/recorrido) y volantes de banda (7 derecha, 11 izquierda)
       return buildLineFromPreferred(
         [
-          { dorsal: 8, posicion: 'MD' },
+          { dorsal: 7, posicion: 'MD' },
           { dorsal: 5, posicion: 'MCD' },
-          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 8, posicion: 'MC' },
           { dorsal: 11, posicion: 'MI' },
         ],
         used,
@@ -486,10 +500,11 @@ function resolveArgMidfieldLine(
       );
     }
     if (count === 2) {
+      // Doble pivote argentino (5 contención + 8 mixto/recorrido)
       return buildLineFromPreferred(
         [
           { dorsal: 5, posicion: 'MCD' },
-          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 8, posicion: 'MC' },
         ],
         used,
         fallbackPool,
@@ -622,10 +637,22 @@ function assignRolesAndDorsals(
 
   // 2. Forwards (assign before midfield so 9, 7, 11 stay reserved for attackers)
   if (hasFwd) {
+    const isDoublePivotTwoFwd =
+      numberingStyle === 'ARG' &&
+      fwdCount === 2 &&
+      ((midCounts.length === 1 && midCounts[0] === 4) ||
+        (midCounts.length === 2 && midCounts[0] === 2 && midCounts[1] === 2));
+
     let fwdCandidates: RoleSlot[];
     if (fwdCount === 1) fwdCandidates = palette.fwd1;
-    else if (fwdCount === 2) fwdCandidates = palette.fwd2;
-    else if (fwdCount === 3) fwdCandidates = palette.fwd3;
+    else if (fwdCount === 2) {
+      fwdCandidates = isDoublePivotTwoFwd
+        ? [
+            { dorsal: 10, posicion: 'MP' },
+            { dorsal: 9, posicion: 'DC' },
+          ]
+        : palette.fwd2;
+    } else if (fwdCount === 3) fwdCandidates = palette.fwd3;
     else if (fwdCount === 4) fwdCandidates = palette.fwd4;
     else {
       fwdCandidates = [
