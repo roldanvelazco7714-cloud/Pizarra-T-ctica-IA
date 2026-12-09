@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   BASE_TACTICAL_SYSTEMS,
@@ -21,6 +22,27 @@ import {
 import { sanitizeBoardState } from './src/engine/polygonValidation.ts';
 import { getPitchOverlayGeometry } from './src/utils/pitchOverlays.ts';
 import { getTriangleVertices } from './src/utils/drawingGeometry.ts';
+import {
+  TACTICAL_FIVE_LANES,
+  compileAiScenarioToBoardState,
+  getTacticalLaneForY,
+  sanitizeAiPlayerName,
+} from './src/engine/aiScenarioMapper.ts';
+import {
+  GEMINI_FAST_MODEL_ID,
+  GEMINI_VISION_MODEL_ID,
+  buildAiGeneratePayload,
+  resolveClientAiModel,
+} from './src/services/geminiService.ts';
+import {
+  LONG_VIDEO_DURATION_THRESHOLD_SEC,
+  LONG_VIDEO_EQUIDISTANT_FRAMES,
+  buildEquidistantTimestamps,
+  selectDynamicKeyframeIndices,
+} from './src/utils/videoKeyframeExtractor.ts';
+
+const require = createRequire(import.meta.url);
+const apiGenerateHandler = require('./api/ai/generate.js');
 
 function sortRightToLeft(players, mirrored) {
   return players
@@ -309,6 +331,179 @@ assert.deepEqual(
 
 const tri = getTriangleVertices(10, 20, 30, 40);
 assert.equal(tri.length, 3);
+
+console.log(
+  '6. Validando Asistente IA (gemini-3.5-flash, 0 puestos en jugadores, 5 carriles, 12 fotogramas >15s y Libreta DT)...'
+);
+
+// 6a. Prohibición absoluta de nombres de puestos tácticos
+assert.equal(sanitizeAiPlayerName('Mediocentro', 'A', 5), 'Jugador 5');
+assert.equal(sanitizeAiPlayerName('Extremo Der', 'B', 7), 'Rival 7');
+assert.equal(apiGenerateHandler.sanitizeAiPlayerLabel('A', 10), 'Jugador 10');
+assert.equal(apiGenerateHandler.sanitizeAiPlayerLabel('B', 9), 'Rival 9');
+
+const aiForbiddenScenarioInput = {
+  titulo: 'Calco de Drill en 5 Carriles',
+  metodologia: {
+    objetivoPrincipal: 'Progresión en 5 carriles',
+    organizacion: '6v6',
+    materiales: ['Conos', 'Pelotas'],
+    reglasDeProvocacion: ['Máximo 2 toques'],
+    consignasClaves: ['Apoyo y ruptura'],
+    duracionSugerida: '15 min',
+  },
+  escenarios: [
+    {
+      nombre: 'Secuencia Base',
+      descripcion: 'Calco fiel',
+      tipoCancha: 'media_carriles',
+      materialesEnCancha: [
+        { tipo: 'cono', x: 35, y: 30, color: '#f97316' },
+        { tipo: 'arco', x: 50, y: 50, color: '#ffffff' },
+      ],
+      fotogramas: [
+        {
+          paso: 1,
+          timestampSec: 0,
+          duracionMs: 900,
+          jugadores: [
+            { id: 'A5', dorsal: 5, nombre: 'Mediocentro', equipo: 'A', x: 38, y: 50 },
+            { id: 'A4', dorsal: 4, nombre: 'Lateral Der', equipo: 'A', x: 40, y: 86 },
+            { id: 'A10', dorsal: 10, nombre: 'Enganche', equipo: 'A', x: 58, y: 30 },
+            { id: 'B7', dorsal: 7, nombre: 'Extremo', equipo: 'B', x: 66, y: 12 },
+            { id: 'B9', dorsal: 9, nombre: 'Delantero', equipo: 'B', x: 75, y: 50 },
+            { id: 'B2', dorsal: 2, nombre: 'DFC', equipo: 'B', x: 84, y: 68 },
+          ],
+          pelotas: [{ x: 38, y: 50 }],
+          flechas: [{ tipo: 'pase', x1: 38, y1: 50, x2: 58, y2: 30, color: '#ffffff' }],
+        },
+      ],
+    },
+  ],
+};
+
+const serverEnforced = apiGenerateHandler.enforceServerConstraints(
+  JSON.parse(JSON.stringify(aiForbiddenScenarioInput)),
+  { pitchModeActual: 'media_carriles', goalSide: 'right', espacio: 'Media Cancha (5 Carriles)' },
+  ['cono', 'plato', 'pelota']
+);
+const enforcedPlayers = serverEnforced.escenarios[0].fotogramas[0].jugadores;
+const rolePattern = /mediocentro|extremo|lateral|enganche|delantero|central|pivote|dfc|arq/i;
+for (const jp of enforcedPlayers) {
+  const expected = jp.equipo === 'B' ? `Rival ${jp.dorsal}` : `Jugador ${jp.dorsal}`;
+  assert.equal(jp.nombre, expected, `Servidor dejó etiqueta no genérica: ${jp.nombre}`);
+  assert.equal(rolePattern.test(jp.nombre), false);
+}
+assert.equal(
+  serverEnforced.escenarios[0].materialesEnCancha.some((m) => m.tipo === 'arco'),
+  false,
+  'Servidor no filtró arco no autorizado'
+);
+
+const compiledBoard = compileAiScenarioToBoardState(aiForbiddenScenarioInput.escenarios[0], {
+  activePitchMode: 'media_carriles',
+  isPitchFlipped: false,
+  showPlayerNames: false,
+  allowedEquipmentTypes: ['cono', 'plato', 'pelota'],
+});
+assert.equal(compiledBoard.showPlayerNames, false);
+for (const bp of compiledBoard.frames[0].jugadores) {
+  const expected = bp.equipo === 'B' ? `Rival ${bp.dorsal}` : `Jugador ${bp.dorsal}`;
+  assert.equal(bp.nombre, expected, `aiScenarioMapper dejó nombre de puesto: ${bp.nombre}`);
+  assert.equal(rolePattern.test(bp.nombre), false);
+}
+
+// 6b. Mapa exacto de los 5 carriles en eje Y
+assert.deepEqual(
+  TACTICAL_FIVE_LANES.map((l) => [l.id, l.yMin, l.yMax]),
+  [
+    ['exterior_izq', 4, 18],
+    ['interior_izq', 21, 38],
+    ['central', 41, 59],
+    ['interior_der', 62, 79],
+    ['exterior_der', 82, 96],
+  ]
+);
+assert.equal(getTacticalLaneForY(10).id, 'exterior_izq');
+assert.equal(getTacticalLaneForY(30).id, 'interior_izq');
+assert.equal(getTacticalLaneForY(50).id, 'central');
+assert.equal(getTacticalLaneForY(70).id, 'interior_der');
+assert.equal(getTacticalLaneForY(90).id, 'exterior_der');
+
+// 6c. Libreta del DT (coachMethodologyRules en payload cliente, prompt servidor y UI)
+const testDtRules = '- Ocupar los 5 carriles\n- Perfilamiento orientado y apoyo-ruptura';
+const clientPayload = buildAiGeneratePayload({
+  prompt: 'Diseña una salida de balón',
+  coachMethodologyRules: testDtRules,
+  modalidad: 'Fútbol 11',
+});
+assert.equal(clientPayload.coachMethodologyRules, testDtRules);
+const serverPrompt = apiGenerateHandler.buildTextPrompt(
+  { prompt: 'Diseña una salida de balón', coachMethodologyRules: testDtRules },
+  false,
+  ['cono', 'pelota']
+);
+assert.ok(serverPrompt.includes('REGLAS METODOLÓGICAS PERMANENTES DEL DT'));
+assert.ok(serverPrompt.includes('Perfilamiento orientado y apoyo-ruptura'));
+
+const aiPanelSource = fs.readFileSync(
+  path.resolve('src/components/AiAssistantPanel.tsx'),
+  'utf8'
+);
+assert.ok(aiPanelSource.includes('pizarra_dt_methodology_rules'));
+assert.ok(aiPanelSource.includes('🧠 Reglas del DT'));
+assert.ok(aiPanelSource.includes('Guardar criterio táctico'));
+
+// 6d. Enrutamiento multimodal a gemini-3.5-flash (thinkingBudget: 2048, temp 0.2) vs gemini-3.5-flash-lite
+assert.equal(GEMINI_VISION_MODEL_ID, 'gemini-3.5-flash');
+assert.equal(GEMINI_FAST_MODEL_ID, 'gemini-3.5-flash-lite');
+
+const clientSimple = resolveClientAiModel({ prompt: 'Diseña un rondo 4v2' });
+assert.equal(clientSimple.modelId, 'gemini-3.5-flash-lite');
+assert.equal(clientSimple.mode, 'fast');
+assert.equal(clientSimple.badgeLabel, 'gemini-3.5-flash-lite • Rápido');
+
+const clientVideo = resolveClientAiModel({ hasVideo: true, prompt: 'Analiza este video' });
+assert.equal(clientVideo.modelId, 'gemini-3.5-flash');
+assert.equal(clientVideo.mode, 'vision');
+assert.equal(clientVideo.badgeLabel, 'gemini-3.5-flash • Visión Táctica');
+
+const clientDetailed = resolveClientAiModel({
+  prompt: 'Calca este ejercicio en 16 fotogramas con pase al tercer hombre entre conos',
+});
+assert.equal(clientDetailed.modelId, 'gemini-3.5-flash');
+
+const serverFast = apiGenerateHandler.resolveGeminiRouting({ prompt: 'Rondo 4v2 rápido' }, false);
+assert.equal(serverFast.model, 'gemini-3.5-flash-lite');
+assert.equal(serverFast.thinkingConfig, null);
+
+const serverVision = apiGenerateHandler.resolveGeminiRouting({ prompt: 'Video drill' }, true);
+assert.equal(serverVision.model, 'gemini-3.5-flash');
+assert.equal(serverVision.fallbackModel, 'gemini-3.5-flash-lite');
+assert.equal(serverVision.temperature, 0.2);
+assert.deepEqual(serverVision.thinkingConfig, { thinkingBudget: 2048 });
+
+const serverDetailedText = apiGenerateHandler.resolveGeminiRouting(
+  { prompt: 'Genera 15 fotogramas con desmarque de apoyo y pase entre tortuguitas' },
+  false
+);
+assert.equal(serverDetailedText.model, 'gemini-3.5-flash');
+assert.deepEqual(serverDetailedText.thinkingConfig, { thinkingBudget: 2048 });
+
+// 6e. Videos > 15s muestrean 12 fotogramas equidistantes
+assert.equal(LONG_VIDEO_DURATION_THRESHOLD_SEC, 15);
+assert.equal(LONG_VIDEO_EQUIDISTANT_FRAMES, 12);
+const eqTimestamps = buildEquidistantTimestamps(28, 12);
+assert.equal(eqTimestamps.length, 12);
+for (let i = 1; i < eqTimestamps.length; i++) {
+  assert.ok(eqTimestamps[i] > eqTimestamps[i - 1], 'Timestamps equidistantes deben crecer');
+}
+const mockProbeTs = Array.from({ length: 30 }, (_, i) => i);
+const mockProbeScores = new Array(30).fill(1.5);
+const eqIndices = selectDynamicKeyframeIndices(mockProbeTs, mockProbeScores, 29);
+assert.equal(eqIndices.length, 12);
+assert.equal(eqIndices[0], 0);
+assert.equal(eqIndices[11], 29);
 
 function collectTsFiles(dir) {
   const files = [];

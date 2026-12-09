@@ -64,6 +64,61 @@ export const QUICK_MATERIAL_LABELS: readonly string[] = Object.keys(
   MATERIAL_LABEL_TO_TYPE
 );
 
+export type TacticalLaneId =
+  | 'exterior_izq'
+  | 'interior_izq'
+  | 'central'
+  | 'interior_der'
+  | 'exterior_der';
+
+export interface TacticalLaneBand {
+  id: TacticalLaneId;
+  label: string;
+  yMin: number;
+  yMax: number;
+}
+
+export const TACTICAL_FIVE_LANES: readonly TacticalLaneBand[] = [
+  { id: 'exterior_izq', label: 'Carril Exterior Izquierdo (Superior)', yMin: 4, yMax: 18 },
+  { id: 'interior_izq', label: 'Carril Interior Izquierdo (Half-space)', yMin: 21, yMax: 38 },
+  { id: 'central', label: 'Carril Central', yMin: 41, yMax: 59 },
+  { id: 'interior_der', label: 'Carril Interior Derecho (Half-space)', yMin: 62, yMax: 79 },
+  { id: 'exterior_der', label: 'Carril Exterior Derecho (Inferior)', yMin: 82, yMax: 96 },
+] as const;
+
+/**
+ * Resolves a normalized Y coordinate (0..100) to one of the 5 longitudinal tactical corridors.
+ */
+export function getTacticalLaneForY(y: number): TacticalLaneBand {
+  const ny = Number.isFinite(y) ? Math.max(0, Math.min(100, y)) : 50;
+  for (const lane of TACTICAL_FIVE_LANES) {
+    if (ny >= lane.yMin && ny <= lane.yMax) {
+      return lane;
+    }
+  }
+  if (ny < 19.5) return TACTICAL_FIVE_LANES[0];
+  if (ny < 39.5) return TACTICAL_FIVE_LANES[1];
+  if (ny < 60.5) return TACTICAL_FIVE_LANES[2];
+  if (ny < 80.5) return TACTICAL_FIVE_LANES[3];
+  return TACTICAL_FIVE_LANES[4];
+}
+
+/**
+ * Enforces clean generic player labels ("Jugador <dorsal>" / "Rival <dorsal>")
+ * and prohibits tactical role titles on AI-generated players.
+ */
+export function sanitizeAiPlayerName(
+  _rawName: unknown,
+  equipo: TeamId,
+  dorsal: number
+): string {
+  const safeDorsal =
+    typeof dorsal === 'number' && Number.isFinite(dorsal)
+      ? Math.max(1, Math.min(99, Math.round(dorsal)))
+      : 1;
+  return equipo === 'B' ? `Rival ${safeDorsal}` : `Jugador ${safeDorsal}`;
+}
+
 const DEFAULT_TEAM_APPEARANCE: TeamAppearance = {
   nombreA: 'Equipo A',
   colorA: '#ef4444',
@@ -668,7 +723,7 @@ export function compileAiScenarioToBoardState(
       return {
         id: canonicalId,
         dorsal,
-        nombre: sanitizeText(j?.nombre, 24) || `J${dorsal}`,
+        nombre: sanitizeAiPlayerName(j?.nombre, equipo, dorsal),
         equipo,
         x: pos.x,
         y: pos.y,

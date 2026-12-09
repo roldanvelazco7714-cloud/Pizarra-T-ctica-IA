@@ -12,9 +12,39 @@ export interface KeyframeSelectionLimits {
   maxFrames?: number;
 }
 
+export const LONG_VIDEO_DURATION_THRESHOLD_SEC = 15;
+export const LONG_VIDEO_EQUIDISTANT_FRAMES = 12;
+
 const MAX_TOTAL_BASE64_BYTES = 2.6 * 1024 * 1024;
 const PROBE_W = 96;
 const PROBE_H = 54;
+
+/**
+ * Generates equidistant frame timestamps (e.g., 12 frames) spanning [2% .. 96%]
+ * of a long drill video while staying inside safe seek bounds.
+ */
+export function buildEquidistantTimestamps(
+  durationSec: number,
+  frameCount: number = LONG_VIDEO_EQUIDISTANT_FRAMES
+): number[] {
+  const safeDuration =
+    Number.isFinite(durationSec) && durationSec > 0.1 ? durationSec : 1;
+  const count = Math.max(2, Math.min(20, Math.round(frameCount)));
+  const start = safeDuration * 0.02;
+  const end = Math.min(
+    Math.max(start, safeDuration - 0.05),
+    safeDuration * 0.96
+  );
+  const span = Math.max(0, end - start);
+  const timestamps: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const ratio = count === 1 ? 0 : i / (count - 1);
+    timestamps.push(Number((start + ratio * span).toFixed(2)));
+  }
+
+  return timestamps;
+}
 
 /**
  * Computes a hybrid global + top-5 spatial-tile Mean Absolute Difference (0..255)
@@ -93,7 +123,20 @@ export function selectDynamicKeyframeIndices(
 
   const defaultMin = safeDuration >= 1 ? 3 : 2;
   const minFrames = Math.min(n, Math.max(2, limits.minFrames ?? defaultMin));
-  const maxFrames = Math.min(n, Math.max(minFrames, limits.maxFrames ?? 12));
+  const maxFrames = Math.min(n, Math.max(minFrames, limits.maxFrames ?? LONG_VIDEO_EQUIDISTANT_FRAMES));
+
+  if (
+    safeDuration > LONG_VIDEO_DURATION_THRESHOLD_SEC &&
+    n >= LONG_VIDEO_EQUIDISTANT_FRAMES &&
+    maxFrames >= LONG_VIDEO_EQUIDISTANT_FRAMES
+  ) {
+    const equidistant = new Set<number>();
+    const target = LONG_VIDEO_EQUIDISTANT_FRAMES;
+    for (let i = 0; i < target; i++) {
+      equidistant.add(Math.round((i * (n - 1)) / (target - 1)));
+    }
+    return Array.from(equidistant).sort((a, b) => a - b);
+  }
 
   const selected = new Set<number>([0, n - 1]);
   const minGapSec = Math.max(0.45, safeDuration / 14);
@@ -301,66 +344,81 @@ export async function extractDynamicVideoKeyframes(
     const videoW = Math.max(1, video.videoWidth || 640);
     const videoH = Math.max(1, video.videoHeight || 360);
 
-    // Phase 1: Lightweight probe pass at 96x54
-    probeCanvas.width = PROBE_W;
-    probeCanvas.height = PROBE_H;
-    const probeCtx = probeCanvas.getContext('2d', {
-      alpha: false,
-      willReadFrequently: true,
-    });
-    if (!probeCtx) {
-      throw new Error('No se pudo inicializar el analizador de movimiento del video.');
-    }
+    let keyframeTimestampsSec: number[];
 
-    const probeCount =
-      durationSec < 0.8
-        ? 4
-        : Math.max(8, Math.min(28, Math.round(durationSec * 2.2)));
-
-    const probeTimestamps: number[] = [];
-    const motionScores: number[] = [];
-    let prevLuma: Uint8Array | null = null;
-
-    for (let i = 0; i < probeCount; i++) {
-      const ratio = probeCount === 1 ? 0 : i / (probeCount - 1);
-      const t = Math.min(
-        Math.max(0, durationSec - 0.05),
-        durationSec * (0.02 + ratio * 0.94)
+    if (durationSec > LONG_VIDEO_DURATION_THRESHOLD_SEC) {
+      // Videos > 15s: sample 12 equidistant frames across the full drill timeline
+      keyframeTimestampsSec = buildEquidistantTimestamps(
+        durationSec,
+        LONG_VIDEO_EQUIDISTANT_FRAMES
       );
-      video.currentTime = t;
-      await waitForEvent('seeked', 5000);
+    } else {
+      // Phase 1: Lightweight probe pass at 96x54 for <= 15s clips
+      probeCanvas.width = PROBE_W;
+      probeCanvas.height = PROBE_H;
+      const probeCtx = probeCanvas.getContext('2d', {
+        alpha: false,
+        willReadFrequently: true,
+      });
+      if (!probeCtx) {
+        throw new Error('No se pudo inicializar el analizador de movimiento del video.');
+      }
 
-      probeCtx.fillStyle = '#020617';
-      probeCtx.fillRect(0, 0, PROBE_W, PROBE_H);
-      probeCtx.drawImage(video, 0, 0, PROBE_W, PROBE_H);
-      const imgData = probeCtx.getImageData(0, 0, PROBE_W, PROBE_H);
-      const currLuma = rgbaToLuma(imgData.data);
+      const probeCount =
+        durationSec < 0.8
+          ? 4
+          : Math.max(8, Math.min(28, Math.round(durationSec * 2.2)));
 
-      probeTimestamps.push(Number(t.toFixed(2)));
-      if (prevLuma) {
-        motionScores.push(
-          computeTileMotionScore(prevLuma, currLuma, PROBE_W, PROBE_H)
+      const probeTimestamps: number[] = [];
+      const motionScores: number[] = [];
+      let prevLuma: Uint8Array | null = null;
+
+      for (let i = 0; i < probeCount; i++) {
+        const ratio = probeCount === 1 ? 0 : i / (probeCount - 1);
+        const t = Math.min(
+          Math.max(0, durationSec - 0.05),
+          durationSec * (0.02 + ratio * 0.94)
         );
-      } else {
-        motionScores.push(0);
-      }
-      prevLuma = currLuma;
+        video.currentTime = t;
+        await waitForEvent('seeked', 5000);
 
-      if (i % 4 === 3) {
-        await yieldToMainThread();
+        probeCtx.fillStyle = '#020617';
+        probeCtx.fillRect(0, 0, PROBE_W, PROBE_H);
+        probeCtx.drawImage(video, 0, 0, PROBE_W, PROBE_H);
+        const imgData = probeCtx.getImageData(0, 0, PROBE_W, PROBE_H);
+        const currLuma = rgbaToLuma(imgData.data);
+
+        probeTimestamps.push(Number(t.toFixed(2)));
+        if (prevLuma) {
+          motionScores.push(
+            computeTileMotionScore(prevLuma, currLuma, PROBE_W, PROBE_H)
+          );
+        } else {
+          motionScores.push(0);
+        }
+        prevLuma = currLuma;
+
+        if (i % 4 === 3) {
+          await yieldToMainThread();
+        }
       }
+
+      // Phase 2: Dynamic keyframe selection
+      const selectedIndices = selectDynamicKeyframeIndices(
+        probeTimestamps,
+        motionScores,
+        durationSec
+      );
+      keyframeTimestampsSec = selectedIndices.map((idx) => probeTimestamps[idx]);
     }
 
-    // Phase 2: Dynamic keyframe selection
-    const selectedIndices = selectDynamicKeyframeIndices(
-      probeTimestamps,
-      motionScores,
-      durationSec
-    );
-    const keyframeTimestampsSec = selectedIndices.map((idx) => probeTimestamps[idx]);
-
-    // Phase 3: Crisp capture only at selected keyframe timestamps
-    const maxDim = keyframeTimestampsSec.length > 8 ? 640 : 768;
+    // Phase 3: Crisp capture only at selected keyframe timestamps (Vercel payload safe)
+    const maxDim =
+      keyframeTimestampsSec.length >= 10
+        ? 576
+        : keyframeTimestampsSec.length > 8
+          ? 640
+          : 768;
     const scale = Math.min(1, maxDim / Math.max(videoW, videoH));
     const targetW = Math.max(1, Math.round(videoW * scale));
     const targetH = Math.max(1, Math.round(videoH * scale));
@@ -397,12 +455,16 @@ export async function extractDynamicVideoKeyframes(
       return captured;
     };
 
-    let frames = await captureAtQuality(0.72);
-    if (estimateBase64Bytes(frames) > MAX_TOTAL_BASE64_BYTES) {
-      frames = await captureAtQuality(0.6);
-    }
-    if (estimateBase64Bytes(frames) > MAX_TOTAL_BASE64_BYTES) {
-      frames = await captureAtQuality(0.5);
+    const qualityCascade =
+      keyframeTimestampsSec.length >= 10
+        ? [0.68, 0.56, 0.45, 0.36]
+        : [0.72, 0.6, 0.5];
+    let frames = await captureAtQuality(qualityCascade[0]);
+    for (let q = 1; q < qualityCascade.length; q++) {
+      if (estimateBase64Bytes(frames) <= MAX_TOTAL_BASE64_BYTES) {
+        break;
+      }
+      frames = await captureAtQuality(qualityCascade[q]);
     }
 
     if (frames.length === 0) {

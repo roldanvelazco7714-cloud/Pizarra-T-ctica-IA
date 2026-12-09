@@ -1,6 +1,8 @@
 'use strict';
 
-const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
+const GEMINI_VISION_MODEL_ID = 'gemini-3.5-flash';
+const GEMINI_FAST_MODEL_ID = 'gemini-3.5-flash-lite';
+const VISION_THINKING_BUDGET = 2048;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const FIREBASE_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
 
@@ -23,19 +25,81 @@ const NON_BALL_EQUIPMENT_TYPES = [
   'estaca',
 ];
 
+function isDetailedTacticalPrompt(promptText) {
+  const normalized = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!normalized) return false;
+  if (
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase)/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  return (
+    normalized.length >= 160 &&
+    /(\bpase\b|\bmovimiento\b|\bdesplazamiento\b|\btransici[oó]n\b|\bcarril\b|\bperfilamiento\b|\bfotograma\b)/i.test(
+      normalized
+    )
+  );
+}
+
+function resolveGeminiRouting(input, hasVisualInput) {
+  const hasVisual = Boolean(hasVisualInput);
+  const isDetailed = isDetailedTacticalPrompt(input?.prompt);
+  if (hasVisual || isDetailed) {
+    return {
+      model: GEMINI_VISION_MODEL_ID,
+      fallbackModel: GEMINI_FAST_MODEL_ID,
+      temperature: 0.2,
+      thinkingConfig: { thinkingBudget: VISION_THINKING_BUDGET },
+      mode: 'vision',
+    };
+  }
+  return {
+    model: GEMINI_FAST_MODEL_ID,
+    fallbackModel: null,
+    temperature: 0.5,
+    thinkingConfig: null,
+    mode: 'fast',
+  };
+}
+
+function sanitizeAiPlayerLabel(equipo, dorsal) {
+  const numericDorsal =
+    typeof dorsal === 'number' && Number.isFinite(dorsal)
+      ? Math.max(1, Math.min(99, Math.round(dorsal)))
+      : 1;
+  return equipo === 'B' ? `Rival ${numericDorsal}` : `Jugador ${numericDorsal}`;
+}
+
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
 Tu tarea es diseñar o digitalizar ejercicios tácticos profesionales listos para cargarse en una pizarra táctica interactiva 2D.
 
-REGLAS DE MAPEO ESPACIAL ESTRICTO (0..100):
+MAPA EXACTO DE COORDENADAS NORMALIZADAS (0..100) EN PIZARRA TÁCTICA IA:
 - El campo es HORIZONTAL. Todas las coordenadas (x, y) representan el espacio jugable real normalizado estrictamente de 0 a 100.
-- x=0 es la línea de fondo izquierda, x=100 es la línea de fondo derecha; y=0 es la banda superior, y=100 es la banda inferior.
+- Eje X (Longitudinal - 3 Zonas): Zona 1 (Salida/Propio): x=0..33 | Zona 2 (Creación/Medio): x=33..67 | Zona 3 (Finalización/Rival): x=67..100. En "Media Cancha (5 Carriles)", la acción se desarrolla entre x: 5..95 según la orientación del arco activo.
+- Eje Y (Transversal - 5 Carriles):
+  * Carril Exterior Izquierdo (Superior): y: 4..18
+  * Carril Interior Izquierdo (Half-space): y: 21..38
+  * Carril Central: y: 41..59
+  * Carril Interior Derecho (Half-space): y: 62..79
+  * Carril Exterior Derecho (Inferior): y: 82..96
 - Mapea proporcionalmente todos los elementos detectados (jugadores, conos, platos, picas/estacas, vallas, escaleras, zonas/cuadros delimitados y balones) al rectángulo exacto del campo activo evitando amontonamientos.
 - Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la interpolación entre pasos sea continua.
+
+PROTOCOLO OBLIGATORIO DE CALCO FIEL EN 2 FASES (VIDEO, BOCETO O DESCRIPCIÓN DETALLADA):
+- FASE 1 (Inventario Espacial Obligatorio en "videoInventory"): Antes de construir "escenarios" y "fotogramas", registra en "videoInventory": (a) cantidad exacta de jugadores detectados en Equipo A ("teamACount") y Equipo B ("teamBCount"), (b) ubicación exacta (x, y) de cada cono, plato, tortuguita y pelota observada en el fotograma 1 ("initialAssets"), y (c) secuencia cronológica completa de acciones ("sequentialActions").
+- FASE 2 (Continuidad Física y Fidelidad Total): PROHIBIDO teletransportar jugadores o balón. En cada paso sucesivo ("Paso 1".."Paso N"), los desplazamientos deben ser progresivos (máximo 8..15 unidades por fotograma), sincronizando el viaje del balón ("pelotas[].x, y") hacia el receptor y el desmarque de apoyo hacia los conos o tortuguitas.
+- RESPETO ESTRICTO DE FOTOGRAMAS: Si el entrenador pide N fotogramas (ej. 15 o 20) o el video muestra múltiples secuencias de pases y desmarques, genera entre 12 y 20 fotogramas reales (NUNCA comprimas un drill largo en 3 o 4 pasos genéricos).
+
+PROHIBICIÓN ABSOLUTA DE NOMBRES DE PUESTOS EN JUGADORES:
+- NUNCA escribas nombres de posiciones tácticas ("Mediocentro", "Lateral Der", "Lateral Izq", "Enganche", "Extremo", "Delantero", "Central", "Pivote", "Volante", "Arquero", "Portero", "Carrilero", "Interior", "DFC", "MCD", "MCO", etc.) en "jugadores[].nombre".
+- Cada jugador DEBE conservar exclusivamente su dorsal numérico (1..11) y etiqueta genérica limpia: "Jugador 1".."Jugador 11" para equipo "A", y "Rival 1".."Rival 11" para equipo "B".
 
 CERO DUPLICACIÓN DE ACTIVOS FIJOS (MUY IMPORTANTE):
 - Las modalidades "f11", "f11_carriles", "f9", "media", "media_carriles" y "area" YA TIENEN ARCOS REGLAMENTARIOS FIJOS dibujados en sus líneas de fondo.
 - NUNCA instancies un activo móvil "arco" encima o cerca de un arco reglamentario fijo ya existente: mapea los remates, salidas y posicionamiento del arquero directamente sobre el arco reglamentario existente.
-- Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" sin arcos fijos.
+- Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" sin arcos fijos. Si "Arcos móviles" NO está en el inventario, está terminantemente prohibido agregar arcos extra.
 
 CARRILES Y ZONAS EN TERCIOS:
 - Si el entrenador solicita o el boceto/video muestra 5 carriles tácticos longitudinales (2 externos + 3 internos alineados al área grande), usa "tipoCancha": "f11_carriles" (campo completo) o "media_carriles" (media cancha).
@@ -47,7 +111,7 @@ RESPETO ESTRICTO DEL INVENTARIO:
 
 PROCESAMIENTO UNIVERSAL (VIDEO Y BOCETOS / IMÁGENES):
 - Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8 o "movimiento" en #facc15), áreas o cuadros delimitados (ej. cuadro/triángulo amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "triangle" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
-- Videos o secuencias de fotogramas: analiza el progreso cronológico completo y calcula dinámicamente la cantidad óptima de fotogramas clave ("fotogramas") necesarios para capturar cada cambio de posesión, pase, desmarque, cobertura o transición real (sin usar un número fijo arbitrario). Incluye "timestampSec" creciente y "duracionMs" (400..3200 ms) acorde al ritmo real de cada transición para lograr una animación fluida sin saltos bruscos.
+- Videos o secuencias de fotogramas: analiza el progreso cronológico completo y genera la secuencia fiel de fotogramas clave ("fotogramas") necesarios para reproducir cada cambio de posesión, pase, desmarque, cobertura o transición real. Incluye "timestampSec" creciente y "duracionMs" (400..3200 ms) acorde al ritmo real de cada transición para lograr una animación fluida sin saltos bruscos.
 - Devuelve al menos 2 escenarios cuando se diseñe o digitalice un ejercicio ("Ejercicio Base" / "Digitalización" y "Variante / Progresión") con texto técnico en español neutro.`;
 
 const ZONE_ITEM_SCHEMA = {
@@ -75,7 +139,7 @@ const ZONE_ITEM_SCHEMA = {
   required: ['forma', 'x', 'y', 'width', 'height'],
 };
 
-function buildExerciseResponseSchema(allowedNonBallEquipment) {
+function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInventory = false) {
   const equipmentEnum =
     Array.isArray(allowedNonBallEquipment) && allowedNonBallEquipment.length > 0
       ? allowedNonBallEquipment
@@ -85,6 +149,31 @@ function buildExerciseResponseSchema(allowedNonBallEquipment) {
     type: 'OBJECT',
     properties: {
       titulo: { type: 'STRING' },
+      videoInventory: {
+        type: 'OBJECT',
+        properties: {
+          teamACount: { type: 'INTEGER' },
+          teamBCount: { type: 'INTEGER' },
+          initialAssets: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                kind: { type: 'STRING' },
+                x: { type: 'NUMBER' },
+                y: { type: 'NUMBER' },
+                note: { type: 'STRING' },
+              },
+              required: ['kind', 'x', 'y'],
+            },
+          },
+          sequentialActions: {
+            type: 'ARRAY',
+            items: { type: 'STRING' },
+          },
+        },
+        required: ['teamACount', 'teamBCount', 'initialAssets', 'sequentialActions'],
+      },
       metodologia: {
         type: 'OBJECT',
         properties: {
@@ -164,7 +253,11 @@ function buildExerciseResponseSchema(allowedNonBallEquipment) {
                       properties: {
                         id: { type: 'STRING' },
                         dorsal: { type: 'INTEGER' },
-                        nombre: { type: 'STRING' },
+                        nombre: {
+                          type: 'STRING',
+                          description:
+                            'Etiqueta genérica obligatoria: "Jugador <dorsal>" para equipo A o "Rival <dorsal>" para equipo B. Prohibido usar nombres de puestos.',
+                        },
                         equipo: { type: 'STRING', enum: ['A', 'B'] },
                         x: { type: 'NUMBER' },
                         y: { type: 'NUMBER' },
@@ -225,7 +318,9 @@ function buildExerciseResponseSchema(allowedNonBallEquipment) {
         },
       },
     },
-    required: ['titulo', 'metodologia', 'escenarios'],
+    required: includeRequiredInventory
+      ? ['titulo', 'videoInventory', 'metodologia', 'escenarios']
+      : ['titulo', 'metodologia', 'escenarios'],
   };
 }
 
@@ -419,8 +514,26 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
     const ballsAllowed = allowedSet === null || allowedSet.has('pelota');
     const filteredFrames = rawFrames.map((fg) => {
       if (!fg || typeof fg !== 'object') return fg;
+      const sanitizedPlayers = Array.isArray(fg.jugadores)
+        ? fg.jugadores.map((player, pIdx) => {
+            if (!player || typeof player !== 'object') return player;
+            const equipo = player.equipo === 'B' ? 'B' : 'A';
+            const rawDorsal = Number(player.dorsal);
+            const dorsal =
+              Number.isFinite(rawDorsal) && rawDorsal > 0
+                ? Math.max(1, Math.min(99, Math.round(rawDorsal)))
+                : Math.min(99, pIdx + 1);
+            return {
+              ...player,
+              equipo,
+              dorsal,
+              nombre: sanitizeAiPlayerLabel(equipo, dorsal),
+            };
+          })
+        : [];
       return {
         ...fg,
+        jugadores: sanitizedPlayers,
         pelotas: ballsAllowed && Array.isArray(fg.pelotas) ? fg.pelotas : [],
       };
     });
@@ -489,6 +602,11 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
     .filter(Boolean)
     .join('\n');
 
+  const coachRules =
+    typeof input.coachMethodologyRules === 'string'
+      ? input.coachMethodologyRules.trim().slice(0, 1500)
+      : '';
+
   const promptBody =
     typeof input.prompt === 'string' && input.prompt.trim()
       ? input.prompt.trim()
@@ -504,7 +622,11 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
       : ''
   }${
     hasVideo
-      ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas clave detectados dinámicamente. Identifica equipos, trayectorias del balón y desplazamientos. Calcula dinámicamente el número óptimo de fotogramas clave ("fotogramas") necesarios para reproducir exactamente la fluidez, velocidad y progresión temporal del video, asignando "timestampSec" y "duracionMs" en cada paso.\n\n'
+      ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas clave. Completa primero "videoInventory" (cantidad exacta de jugadores por equipo, ubicación de conos/platos/pelotas en el fotograma 1 y acciones secuenciales). Luego reproduce entre 12 y 20 fotogramas reales con desplazamientos progresivos sin teletransportaciones, sincronizando "timestampSec" y "duracionMs".\n\n'
+      : ''
+  }${
+    coachRules
+      ? `REGLAS METODOLÓGICAS PERMANENTES DEL DT (APLICAR SIEMPRE):\n${coachRules}\n\n`
       : ''
   }Parámetros del Entrenador:
 ${structuredContext || '- Diseño libre según solicitud.'}
@@ -573,7 +695,45 @@ function buildMultimodalParts(input, hasVideo, hasVideoFrames, allowedEquipmentT
   return parts;
 }
 
-module.exports = async function handler(req, res) {
+async function callGeminiEndpoint({
+  apiKey,
+  model,
+  parts,
+  responseSchema,
+  temperature,
+  thinkingConfig,
+}) {
+  const endpoint = `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(
+    apiKey
+  )}`;
+
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema,
+    temperature,
+  };
+
+  if (thinkingConfig && typeof thinkingConfig === 'object') {
+    generationConfig.thinkingConfig = thinkingConfig;
+  }
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: SYSTEM_INSTRUCTION }],
+      },
+      contents: [{ role: 'user', parts }],
+      generationConfig,
+    }),
+  });
+
+  const data = await response.json().catch(() => null);
+  return { response, data };
+}
+
+async function handler(req, res) {
   try {
     if (!req || req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -650,38 +810,53 @@ module.exports = async function handler(req, res) {
       Boolean(cleanBase64(input.uploadedImage?.base64)) ||
       Boolean(cleanBase64(input.boardCapture?.base64));
 
+    const routing = resolveGeminiRouting(input, hasVisualInput);
     const parts = buildMultimodalParts(
       input,
       hasVideo,
       hasVideoFrames,
       allowedEquipmentTypes
     );
-    const responseSchema = buildExerciseResponseSchema(allowedNonBallEquipment);
+    const primarySchema = buildExerciseResponseSchema(
+      allowedNonBallEquipment,
+      routing.mode === 'vision'
+    );
 
+    let modelUsed = routing.model;
+    let usedFallback = false;
     let geminiRes;
     let geminiData;
     try {
-      const endpoint = `${GEMINI_API_BASE}/${GEMINI_MODEL_ID}:generateContent?key=${encodeURIComponent(
-        geminiKey
-      )}`;
-
-      geminiRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: SYSTEM_INSTRUCTION }],
-          },
-          contents: [{ role: 'user', parts }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema,
-            temperature: hasVisualInput ? 0.3 : 0.55,
-          },
-        }),
+      const primaryAttempt = await callGeminiEndpoint({
+        apiKey: geminiKey,
+        model: routing.model,
+        parts,
+        responseSchema: primarySchema,
+        temperature: routing.temperature,
+        thinkingConfig: routing.thinkingConfig,
       });
+      geminiRes = primaryAttempt.response;
+      geminiData = primaryAttempt.data;
 
-      geminiData = await geminiRes.json().catch(() => null);
+      if (!geminiRes.ok && routing.fallbackModel) {
+        const fallbackSchema = buildExerciseResponseSchema(allowedNonBallEquipment, false);
+        const fallbackAttempt = await callGeminiEndpoint({
+          apiKey: geminiKey,
+          model: routing.fallbackModel,
+          parts,
+          responseSchema: fallbackSchema,
+          temperature: hasVisualInput ? 0.25 : 0.5,
+          thinkingConfig: null,
+        });
+        if (fallbackAttempt.response.ok || fallbackAttempt.data) {
+          geminiRes = fallbackAttempt.response;
+          geminiData = fallbackAttempt.data;
+        }
+        if (geminiRes.ok) {
+          modelUsed = routing.fallbackModel;
+          usedFallback = true;
+        }
+      }
     } finally {
       parts.length = 0;
     }
@@ -692,7 +867,7 @@ module.exports = async function handler(req, res) {
           geminiData.error &&
           typeof geminiData.error.message === 'string' &&
           geminiData.error.message) ||
-        `Error HTTP ${geminiRes.status} al consultar ${GEMINI_MODEL_ID}.`;
+        `Error HTTP ${geminiRes.status} al consultar ${modelUsed}.`;
 
       if (
         geminiRes.status === 429 ||
@@ -754,7 +929,16 @@ module.exports = async function handler(req, res) {
     }
 
     const enforced = enforceServerConstraints(parsed, input, allowedEquipmentTypes);
-    res.status(200).json({ exercise: enforced });
+    const responsePayload = {
+      ...enforced,
+      modelUsed,
+      usedFallback,
+    };
+    res.status(200).json({
+      exercise: responsePayload,
+      modelUsed,
+      usedFallback,
+    });
   } catch (err) {
     if (res && !res.headersSent) {
       res.status(500).json({
@@ -762,4 +946,16 @@ module.exports = async function handler(req, res) {
       });
     }
   }
-};
+}
+
+handler.GEMINI_VISION_MODEL_ID = GEMINI_VISION_MODEL_ID;
+handler.GEMINI_FAST_MODEL_ID = GEMINI_FAST_MODEL_ID;
+handler.VISION_THINKING_BUDGET = VISION_THINKING_BUDGET;
+handler.isDetailedTacticalPrompt = isDetailedTacticalPrompt;
+handler.resolveGeminiRouting = resolveGeminiRouting;
+handler.sanitizeAiPlayerLabel = sanitizeAiPlayerLabel;
+handler.enforceServerConstraints = enforceServerConstraints;
+handler.buildTextPrompt = buildTextPrompt;
+handler.buildExerciseResponseSchema = buildExerciseResponseSchema;
+
+module.exports = handler;

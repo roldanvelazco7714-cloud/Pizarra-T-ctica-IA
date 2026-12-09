@@ -22,6 +22,8 @@ import {
   MicOff,
   Wand2,
   Crown,
+  Save,
+  RotateCcw,
 } from 'lucide-react';
 import {
   GeminiExerciseResponse,
@@ -30,11 +32,12 @@ import {
   TeamAppearance,
 } from '../types/tactical';
 import {
-  GEMINI_MODEL_ID,
+  GEMINI_VISION_MODEL_ID,
   QuotaExceededError,
   UploadedVideoFrame,
   VideoTimelineMeta,
   generateTacticalExercise,
+  resolveClientAiModel,
 } from '../services/geminiService';
 import {
   QUICK_MATERIAL_LABELS,
@@ -85,6 +88,26 @@ interface AiAssistantPanelProps {
 }
 
 const VIDEO_INLINE_MAX_BYTES = 2.2 * 1024 * 1024;
+
+export const DT_METHODOLOGY_RULES_STORAGE_KEY = 'pizarra_dt_methodology_rules';
+export const DEFAULT_DT_METHODOLOGY_RULES = [
+  '- Respetar ocupación racional de los 5 carriles (sin acumular dos jugadores en la misma altura y carril).',
+  '- Priorizar perfilamientos corporales orientados hacia adelante y pases con intención de superar líneas.',
+  '- Sincronizar apoyo-ruptura (tercer hombre) en cada progresión hacia los conos o espacios libres.',
+  '- Mantener dorsales claros y etiquetas genéricas (Jugador 1..11 / Rival 1..11), sin escribir puestos sobre las fichas.',
+].join('\n');
+
+function readStoredDtRules(): string {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return DEFAULT_DT_METHODOLOGY_RULES;
+    }
+    const stored = window.localStorage.getItem(DT_METHODOLOGY_RULES_STORAGE_KEY);
+    return stored !== null ? stored : DEFAULT_DT_METHODOLOGY_RULES;
+  } catch {
+    return DEFAULT_DT_METHODOLOGY_RULES;
+  }
+}
 
 function applySpaceSelectionToScenario(
   scenario: GeminiScenario,
@@ -158,6 +181,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   } | null>(null);
 
   const [loading, setLoading] = useState(false);
+  const [isBoardAnalysisRun, setIsBoardAnalysisRun] = useState(false);
   const [cooldownSec, setCooldownSec] = useState<number>(() => {
     const status = checkAiRateLimit();
     return status.allowed ? 0 : Math.ceil(status.retryAfterMs / 1000);
@@ -168,6 +192,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [savedToast, setSavedToast] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [parsedVoice, setParsedVoice] = useState<ParsedVoiceTactics | null>(null);
+  const [showDtRules, setShowDtRules] = useState(false);
+  const [dtRules, setDtRules] = useState<string>(() => readStoredDtRules());
+  const [savedDtRules, setSavedDtRules] = useState<string>(() => readStoredDtRules());
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -200,6 +227,36 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setSavedToast(null);
       toastTimerRef.current = null;
     }, 2600);
+  };
+
+  const handleSaveDtRules = () => {
+    const clean = sanitizeMultilineText(dtRules, 1500);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(DT_METHODOLOGY_RULES_STORAGE_KEY, clean);
+      }
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+    setDtRules(clean);
+    setSavedDtRules(clean);
+    showTimedToast('Criterio táctico del DT guardado');
+  };
+
+  const handleResetDtRules = () => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(
+          DT_METHODOLOGY_RULES_STORAGE_KEY,
+          DEFAULT_DT_METHODOLOGY_RULES
+        );
+      }
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+    setDtRules(DEFAULT_DT_METHODOLOGY_RULES);
+    setSavedDtRules(DEFAULT_DT_METHODOLOGY_RULES);
+    showTimedToast('Ejemplo de criterio táctico restaurado');
   };
 
   useEffect(() => {
@@ -423,9 +480,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
         setUploadedImg(null);
 
-        const { extractDynamicVideoKeyframes } = await import(
-          '../utils/videoKeyframeExtractor'
-        );
+        const {
+          extractDynamicVideoKeyframes,
+          LONG_VIDEO_DURATION_THRESHOLD_SEC,
+        } = await import('../utils/videoKeyframeExtractor');
 
         if (file.size > VIDEO_INLINE_MAX_BYTES) {
           const analysis = await extractDynamicVideoKeyframes(file);
@@ -441,32 +499,53 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             },
           });
           showTimedToast(
-            `Video analizado (${analysis.durationSec.toFixed(1)}s → ${analysis.frames.length} fotogramas dinámicos)`
+            `Video analizado (${analysis.durationSec.toFixed(1)}s → ${analysis.frames.length} fotogramas)`
           );
         } else {
-          const base64 = await readFileAsBase64(file);
-          const previewUrl = URL.createObjectURL(file);
-          let timelineMeta: VideoTimelineMeta | null = null;
+          let analysis: Awaited<ReturnType<typeof extractDynamicVideoKeyframes>> | null = null;
           try {
-            const analysis = await extractDynamicVideoKeyframes(file);
-            timelineMeta = {
-              durationSec: analysis.durationSec,
-              keyframeTimestampsSec: analysis.keyframeTimestampsSec,
-            };
-            if (analysis.previewUrl.startsWith('blob:')) {
-              URL.revokeObjectURL(analysis.previewUrl);
-            }
+            analysis = await extractDynamicVideoKeyframes(file);
           } catch {
             // Fallback cleanly to inline video when client-side probe cannot seek clip
+            analysis = null;
           }
-          setUploadedVideo({
-            base64,
-            mimeType,
-            previewUrl,
-            fileName: file.name,
-            sizeMb,
-            timelineMeta,
-          });
+
+          if (analysis && analysis.durationSec > LONG_VIDEO_DURATION_THRESHOLD_SEC) {
+            setUploadedVideo({
+              frames: analysis.frames,
+              mimeType: 'image/jpeg',
+              previewUrl: analysis.previewUrl,
+              fileName: file.name,
+              sizeMb,
+              timelineMeta: {
+                durationSec: analysis.durationSec,
+                keyframeTimestampsSec: analysis.keyframeTimestampsSec,
+              },
+            });
+            showTimedToast(
+              `Video largo (>15s): ${analysis.frames.length} fotogramas equidistantes`
+            );
+          } else {
+            if (analysis?.previewUrl.startsWith('blob:')) {
+              URL.revokeObjectURL(analysis.previewUrl);
+            }
+            const base64 = await readFileAsBase64(file);
+            const previewUrl = URL.createObjectURL(file);
+            const timelineMeta: VideoTimelineMeta | null = analysis
+              ? {
+                  durationSec: analysis.durationSec,
+                  keyframeTimestampsSec: analysis.keyframeTimestampsSec,
+                }
+              : null;
+            setUploadedVideo({
+              base64,
+              mimeType,
+              previewUrl,
+              fileName: file.name,
+              sizeMb,
+              timelineMeta,
+            });
+          }
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Error al procesar el video.');
@@ -509,6 +588,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     requestAbortRef.current = controller;
 
     setLoading(true);
+    setIsBoardAnalysisRun(analyzeBoard);
     let boardCapture: { base64: string; mimeType: string } | null = null;
     try {
       const idToken = await getIdToken();
@@ -528,6 +608,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const cleanPrompt = sanitizeMultilineText(prompt, 2000);
       const cleanObjetivo = sanitizeText(objetivoTactico, 160);
       const cleanCantidad = sanitizeText(cantidadJugadores, 80);
+      const cleanDtRules = sanitizeMultilineText(dtRules, 1500);
 
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
       const shouldSendGoalSide =
@@ -557,6 +638,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           objetivoTactico: cleanObjetivo,
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
+          coachMethodologyRules: cleanDtRules,
           allowedEquipmentTypes,
           pitchModeActual: pitchMode,
           ...(shouldSendGoalSide ? { goalSide } : {}),
@@ -595,10 +677,16 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         openUpgradeModal(err.feature);
         return;
       }
+      const activeRouting = resolveClientAiModel({
+        hasImage: Boolean(uploadedImg),
+        hasVideo: Boolean(uploadedVideo),
+        hasBoardCapture: analyzeBoard,
+        prompt,
+      });
       setError(
         err instanceof Error
           ? err.message
-          : `Ocurrió un error al consultar ${GEMINI_MODEL_ID}.`
+          : `Ocurrió un error al consultar ${activeRouting.modelId}.`
       );
     } finally {
       boardCapture = null;
@@ -607,6 +695,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         requestAbortRef.current = null;
       }
       setLoading(false);
+      setIsBoardAnalysisRun(false);
     }
   };
 
@@ -621,6 +710,21 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const isPro = account?.plan === 'pro';
   const iaUsed = account?.usage.iaCount ?? 0;
 
+  const activeModelRouting = resolveClientAiModel({
+    hasImage: Boolean(uploadedImg),
+    hasVideo: Boolean(uploadedVideo),
+    hasBoardCapture: Boolean(loading && isBoardAnalysisRun),
+    prompt,
+  });
+  const isVisionBadge =
+    activeModelRouting.mode === 'vision' ||
+    (result?.modelUsed === GEMINI_VISION_MODEL_ID && isBoardAnalysisRun);
+  const modelBadgeText = isVisionBadge
+    ? `${GEMINI_VISION_MODEL_ID} • Visión Táctica`
+    : activeModelRouting.badgeLabel;
+  const hasUnsavedDtRules = dtRules !== savedDtRules;
+  const hasSavedActiveDtRules = sanitizeMultilineText(savedDtRules, 1500).length > 0;
+
   return (
     <aside className="fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full shadow-2xl">
       {/* Header */}
@@ -633,8 +737,17 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             <h2 className="text-sm font-bold text-white leading-tight">
               Asistente Metodológico
             </h2>
-            <p className="text-[11px] text-emerald-400 font-medium truncate max-w-[210px]">
-              {GEMINI_MODEL_ID} • Multimodal
+            <p
+              className={`text-[11px] font-medium truncate max-w-[230px] ${
+                isVisionBadge ? 'text-sky-400' : 'text-emerald-400'
+              }`}
+              title={
+                result?.usedFallback
+                  ? `Última respuesta con fallback automático (${result.modelUsed})`
+                  : modelBadgeText
+              }
+            >
+              {modelBadgeText}
             </p>
           </div>
         </div>
@@ -721,6 +834,74 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   {r}
                 </span>
               ))}
+            </div>
+          )}
+        </div>
+
+        {/* Libreta Metodológica del DT ("Entrenar a mi IA") */}
+        <div className="bg-slate-950/65 border border-slate-800 rounded-xl overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowDtRules((v) => !v)}
+            className="w-full min-h-[38px] px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-200 hover:bg-slate-800/40 touch-manipulation"
+          >
+            <span className="flex items-center gap-2">
+              <span>🧠 Reglas del DT</span>
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                  hasUnsavedDtRules
+                    ? 'bg-amber-950/70 border-amber-600/60 text-amber-300'
+                    : hasSavedActiveDtRules
+                      ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {hasUnsavedDtRules
+                  ? 'Sin guardar'
+                  : hasSavedActiveDtRules
+                    ? 'Activo'
+                    : 'Vacío'}
+              </span>
+            </span>
+            {showDtRules ? (
+              <ChevronUp className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+
+          {showDtRules && (
+            <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 space-y-2">
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Principios tácticos permanentes que la IA aplicará automáticamente en cada consulta.
+              </p>
+              <textarea
+                value={dtRules}
+                onChange={(e) => setDtRules(e.target.value)}
+                rows={4}
+                maxLength={1500}
+                placeholder="Ej: Ocupar los 5 carriles, perfilarse hacia adelante, apoyo-ruptura constante..."
+                className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-lg p-2 text-[11px] text-slate-100 placeholder:text-slate-500 resize-y"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveDtRules}
+                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Guardar criterio táctico</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetDtRules}
+                  title="Restaurar ejemplo metodológico por defecto"
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1 touch-manipulation"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Ejemplo</span>
+                </button>
+              </div>
             </div>
           )}
         </div>

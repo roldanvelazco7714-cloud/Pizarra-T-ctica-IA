@@ -2,11 +2,14 @@ import { QuotaFeatureKey } from '../types/subscription';
 import {
   EquipmentType,
   GeminiExerciseResponse,
+  GeminiVideoInventory,
+  GeminiVideoInventoryAsset,
   GeminiZone,
   PitchMode,
   TeamId,
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
+import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
 import { sanitizeZones } from '../engine/polygonValidation';
 import {
   sanitizeMultilineText,
@@ -15,12 +18,65 @@ import {
   sanitizeTextList,
 } from '../utils/sanitize';
 
-export const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite';
+export const GEMINI_VISION_MODEL_ID = 'gemini-3.5-flash';
+export const GEMINI_FAST_MODEL_ID = 'gemini-3.5-flash-lite';
+export const GEMINI_MODEL_ID = GEMINI_FAST_MODEL_ID;
 const AI_PROXY_ENDPOINT = '/api/ai/generate';
 const REQUEST_TIMEOUT_MS = 55000;
 const MAX_GENERATE_ATTEMPTS = 3;
 const BASE_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 8000;
+
+export function isDetailedTacticalPrompt(promptText?: string): boolean {
+  const normalized = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!normalized) return false;
+  if (
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase)/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  return (
+    normalized.length >= 160 &&
+    /(\bpase\b|\bmovimiento\b|\bdesplazamiento\b|\btransici[oó]n\b|\bcarril\b|\bperfilamiento\b|\bfotograma\b)/i.test(
+      normalized
+    )
+  );
+}
+
+export interface ClientAiModelResolution {
+  modelId: typeof GEMINI_VISION_MODEL_ID | typeof GEMINI_FAST_MODEL_ID;
+  mode: 'vision' | 'fast';
+  badgeLabel: string;
+}
+
+export function resolveClientAiModel(input: {
+  hasImage?: boolean;
+  hasVideo?: boolean;
+  hasBoardCapture?: boolean;
+  prompt?: string;
+}): ClientAiModelResolution {
+  const useVision =
+    Boolean(input.hasImage) ||
+    Boolean(input.hasVideo) ||
+    Boolean(input.hasBoardCapture) ||
+    isDetailedTacticalPrompt(input.prompt);
+
+  if (useVision) {
+    return {
+      modelId: GEMINI_VISION_MODEL_ID,
+      mode: 'vision',
+      badgeLabel: `${GEMINI_VISION_MODEL_ID} • Visión Táctica`,
+    };
+  }
+
+  return {
+    modelId: GEMINI_FAST_MODEL_ID,
+    mode: 'fast',
+    badgeLabel: `${GEMINI_FAST_MODEL_ID} • Rápido`,
+  };
+}
 
 export class QuotaExceededError extends Error {
   readonly feature: QuotaFeatureKey;
@@ -63,6 +119,7 @@ export interface CoachAiPromptInput {
   objetivoTactico?: string;
   lineasTrabajo?: string;
   materialesDisponibles?: string;
+  coachMethodologyRules?: string;
   allowedEquipmentTypes?: EquipmentType[];
   pitchModeActual?: PitchMode;
   goalSide?: 'right' | 'left';
@@ -262,6 +319,56 @@ function sanitizeGeminiZones(rawZones: unknown): GeminiZone[] {
   }));
 }
 
+function sanitizeVideoInventory(raw: unknown): GeminiVideoInventory | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as {
+    teamACount?: unknown;
+    teamBCount?: unknown;
+    initialAssets?: unknown;
+    sequentialActions?: unknown;
+  };
+  const teamACount =
+    typeof obj.teamACount === 'number' && Number.isFinite(obj.teamACount)
+      ? Math.max(0, Math.min(22, Math.round(obj.teamACount)))
+      : 0;
+  const teamBCount =
+    typeof obj.teamBCount === 'number' && Number.isFinite(obj.teamBCount)
+      ? Math.max(0, Math.min(22, Math.round(obj.teamBCount)))
+      : 0;
+
+  const initialAssets: GeminiVideoInventoryAsset[] = Array.isArray(obj.initialAssets)
+    ? obj.initialAssets
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object')
+        )
+        .slice(0, 60)
+        .map((item) => {
+          const note = sanitizeText(typeof item.note === 'string' ? item.note : undefined, 80);
+          return {
+            kind:
+              sanitizeText(typeof item.kind === 'string' ? item.kind : undefined, 32) ||
+              'asset',
+            x: clampNormX(Number(item.x)),
+            y: clampNormY(Number(item.y)),
+            ...(note ? { note } : {}),
+          };
+        })
+    : [];
+
+  const sequentialActions = Array.isArray(obj.sequentialActions)
+    ? sanitizeTextList(obj.sequentialActions, 180, 30)
+    : [];
+
+  return {
+    teamACount,
+    teamBCount,
+    initialAssets,
+    sequentialActions,
+  };
+}
+
 function sanitizeExerciseResponse(
   raw: GeminiExerciseResponse,
   allowedEquipmentTypes?: EquipmentType[]
@@ -270,9 +377,14 @@ function sanitizeExerciseResponse(
   const allowedSet =
     allowedEquipmentTypes !== undefined ? new Set<EquipmentType>(allowedEquipmentTypes) : null;
   const ballsAllowed = allowedSet === null || allowedSet.has('pelota');
+  const videoInventory = sanitizeVideoInventory(raw.videoInventory);
+  const modelUsed = sanitizeText(raw.modelUsed, 64);
 
   return {
     titulo: sanitizeText(raw.titulo, 120) || 'Ejercicio Táctico',
+    ...(videoInventory ? { videoInventory } : {}),
+    ...(modelUsed ? { modelUsed } : {}),
+    ...(typeof raw.usedFallback === 'boolean' ? { usedFallback: raw.usedFallback } : {}),
     metodologia: {
       objetivoPrincipal:
         sanitizeMultilineText(met.objetivoPrincipal, 600) || 'Trabajo técnico-táctico en campo.',
@@ -330,7 +442,7 @@ function sanitizeExerciseResponse(
           return {
             id: sanitizeText(j.id, 40) || `${team}${dorsal}-${jIdx}`,
             dorsal,
-            nombre: sanitizeText(j.nombre, 24) || `J${dorsal}`,
+            nombre: sanitizeAiPlayerName(j.nombre, team, dorsal),
             equipo: team,
             x: clampNormX(j.x),
             y: clampNormY(j.y),
@@ -371,17 +483,11 @@ function sanitizeExerciseResponse(
   };
 }
 
-export async function generateTacticalExercise(
-  idToken: string,
-  input: CoachAiPromptInput,
-  externalSignal?: AbortSignal
-): Promise<GeminiExerciseResponse> {
-  const cleanToken = idToken.trim();
-  if (!cleanToken) {
-    throw new Error('Debes iniciar sesión para consultar al Asistente IA.');
-  }
-
-  const payload = {
+export function buildAiGeneratePayload(
+  input: CoachAiPromptInput
+): Record<string, unknown> {
+  const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 1500);
+  return {
     prompt: input.prompt,
     modalidad: input.modalidad,
     cantidadJugadores: input.cantidadJugadores,
@@ -389,6 +495,7 @@ export async function generateTacticalExercise(
     objetivoTactico: input.objetivoTactico,
     lineasTrabajo: input.lineasTrabajo,
     materialesDisponibles: input.materialesDisponibles,
+    ...(cleanRules ? { coachMethodologyRules: cleanRules } : {}),
     ...(input.allowedEquipmentTypes !== undefined
       ? { allowedEquipmentTypes: input.allowedEquipmentTypes }
       : {}),
@@ -400,6 +507,19 @@ export async function generateTacticalExercise(
     videoTimelineMeta: input.videoTimelineMeta ?? null,
     boardCapture: input.boardCapture ?? null,
   };
+}
+
+export async function generateTacticalExercise(
+  idToken: string,
+  input: CoachAiPromptInput,
+  externalSignal?: AbortSignal
+): Promise<GeminiExerciseResponse> {
+  const cleanToken = idToken.trim();
+  if (!cleanToken) {
+    throw new Error('Debes iniciar sesión para consultar al Asistente IA.');
+  }
+
+  const payload = buildAiGeneratePayload(input);
 
   try {
     const exercise = await withExponentialRetry(
@@ -418,6 +538,8 @@ export async function generateTacticalExercise(
 
         let bodyJson: {
           exercise?: GeminiExerciseResponse;
+          modelUsed?: string;
+          usedFallback?: boolean;
           error?: string;
           code?: string;
           feature?: string;
@@ -426,6 +548,8 @@ export async function generateTacticalExercise(
         try {
           bodyJson = (await response.json()) as {
             exercise?: GeminiExerciseResponse;
+            modelUsed?: string;
+            usedFallback?: boolean;
             error?: string;
             code?: string;
             feature?: string;
@@ -459,7 +583,16 @@ export async function generateTacticalExercise(
           throw new HttpRequestError(502, 'El servidor no devolvió un ejercicio válido.');
         }
 
-        return bodyJson.exercise;
+        return {
+          ...bodyJson.exercise,
+          ...(bodyJson.modelUsed && !bodyJson.exercise.modelUsed
+            ? { modelUsed: bodyJson.modelUsed }
+            : {}),
+          ...(typeof bodyJson.usedFallback === 'boolean' &&
+          bodyJson.exercise.usedFallback === undefined
+            ? { usedFallback: bodyJson.usedFallback }
+            : {}),
+        };
       },
       input.onRetry
     );
@@ -472,6 +605,12 @@ export async function generateTacticalExercise(
     if (err instanceof Error) {
       throw err;
     }
-    throw new Error(`Error inesperado al consultar ${GEMINI_MODEL_ID}.`);
+    const routing = resolveClientAiModel({
+      hasImage: Boolean(input.uploadedImage),
+      hasVideo: Boolean(input.uploadedVideo || input.uploadedVideoFrames?.length),
+      hasBoardCapture: Boolean(input.boardCapture),
+      prompt: input.prompt,
+    });
+    throw new Error(`Error inesperado al consultar ${routing.modelId}.`);
   }
 }

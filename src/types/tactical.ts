@@ -286,10 +286,27 @@ export interface GeminiScenario {
   }>;
 }
 
+export interface GeminiVideoInventoryAsset {
+  kind: string;
+  x: number;
+  y: number;
+  note?: string;
+}
+
+export interface GeminiVideoInventory {
+  teamACount: number;
+  teamBCount: number;
+  initialAssets: GeminiVideoInventoryAsset[];
+  sequentialActions: string[];
+}
+
 export interface GeminiExerciseResponse {
   titulo: string;
+  videoInventory?: GeminiVideoInventory;
   metodologia: GeminiMethodology;
   escenarios: GeminiScenario[];
+  modelUsed?: string;
+  usedFallback?: boolean;
 }
 
 export interface SavedExercise {
