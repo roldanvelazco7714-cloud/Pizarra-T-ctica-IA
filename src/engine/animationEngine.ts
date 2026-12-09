@@ -921,6 +921,92 @@ export function rotateEquipmentInState(
 }
 
 /**
+ * Toggles `isPitchFlipped` and rotates all active board entities 180 degrees
+ * (`newX = 100 - x`, `newY = 100 - y`) across all frames so players (Teams A & B),
+ * balls, equipment, arrows, zones, and text annotations stay synchronized with the flipped pitch.
+ */
+export function flipBoardState180(state: BoardState): BoardState {
+  const flipX = (x: number) => clampNormX(100 - x);
+  const flipY = (y: number) => clampNormY(100 - y);
+
+  const rotateZone180 = (z: PitchZone): PitchZone => {
+    if (Array.isArray(z.points) && z.points.length > 0) {
+      const rotatedPoints = z.points.map((pt) => ({
+        x: flipX(pt.x),
+        y: flipY(pt.y),
+      }));
+      const xs = rotatedPoints.map((pt) => pt.x);
+      const ys = rotatedPoints.map((pt) => pt.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      return {
+        ...z,
+        x: Number(minX.toFixed(2)),
+        y: Number(minY.toFixed(2)),
+        width: Number(Math.max(1, maxX - minX).toFixed(2)),
+        height: Number(Math.max(1, maxY - minY).toFixed(2)),
+        points: rotatedPoints,
+      };
+    }
+
+    const nextX = Math.max(0, Math.min(100 - z.width, 100 - (z.x + z.width)));
+    const nextY = Math.max(0, Math.min(100 - z.height, 100 - (z.y + z.height)));
+    return {
+      ...z,
+      x: Number(nextX.toFixed(2)),
+      y: Number(nextY.toFixed(2)),
+    };
+  };
+
+  return {
+    ...state,
+    isPitchFlipped: !Boolean(state.isPitchFlipped),
+    equipment: state.equipment.map((eq) => ({
+      ...eq,
+      x: flipX(eq.x),
+      y: flipY(eq.y),
+      ...(typeof eq.rotation === 'number' && Number.isFinite(eq.rotation)
+        ? { rotation: (((eq.rotation + 180) % 360) + 360) % 360 }
+        : {}),
+    })),
+    frames: state.frames.map((frame) => ({
+      ...frame,
+      jugadores: frame.jugadores.map((p) => ({
+        ...p,
+        x: flipX(p.x),
+        y: flipY(p.y),
+      })),
+      pelotas: frame.pelotas.map((b) => ({
+        ...b,
+        x: flipX(b.x),
+        y: flipY(b.y),
+      })),
+      flechas: frame.flechas.map((a) => ({
+        ...a,
+        x1: flipX(a.x1),
+        y1: flipY(a.y1),
+        x2: flipX(a.x2),
+        y2: flipY(a.y2),
+        ...(typeof a.cx === 'number' && Number.isFinite(a.cx)
+          ? { cx: flipX(a.cx) }
+          : {}),
+        ...(typeof a.cy === 'number' && Number.isFinite(a.cy)
+          ? { cy: flipY(a.cy) }
+          : {}),
+      })),
+      zonas: sanitizeZones(frame.zonas).map(rotateZone180),
+      textos: sanitizeTextAnnotations(frame.textos).map((t) => ({
+        ...t,
+        x: flipX(t.x),
+        y: flipY(t.y),
+      })),
+    })),
+  };
+}
+
+/**
  * Deterministic Total Reset (Directive 8):
  * Synchronously produces a brand-new, pristine, zero-leak BoardState clearing all players,
  * rivals, equipment, zones, vectors, and keyframes cleanly.

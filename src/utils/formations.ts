@@ -179,10 +179,29 @@ export function getMediaPenaltyBoxBounds(isPitchFlipped = false): {
   boxMinX: number;
   boxMaxX: number;
   frontLineX: number;
+  arcApexX: number;
+  outfieldMinX: number;
+  outfieldMaxX: number;
 } {
   return isPitchFlipped
-    ? { goalLineX: 4.5, boxMinX: 4.5, boxMaxX: 32.0, frontLineX: 32.0 }
-    : { goalLineX: 95.5, boxMinX: 68.0, boxMaxX: 95.5, frontLineX: 68.0 };
+    ? {
+        goalLineX: 4.5,
+        boxMinX: 4.5,
+        boxMaxX: 32.0,
+        frontLineX: 32.0,
+        arcApexX: 35.0,
+        outfieldMinX: 50.0,
+        outfieldMaxX: 90.0,
+      }
+    : {
+        goalLineX: 95.5,
+        boxMinX: 68.0,
+        boxMaxX: 95.5,
+        frontLineX: 68.0,
+        arcApexX: 65.0,
+        outfieldMinX: 10.0,
+        outfieldMaxX: 50.0,
+      };
 }
 
 /**
@@ -745,15 +764,17 @@ function getCanonicalPitchEnvelope(modalidad: PitchMode): {
   staggerScale: number;
 } {
   if (isHalfPitchMode(modalidad)) {
-    // Canonical half-pitch has active goal at LEFT (x=4.5, penalty box front=32.0, midfield=96.0).
-    // Defense starts strictly ahead of the 32.0 box line; forwards reach ~83% leaving midfield air.
+    // Canonical half-pitch has active goal at LEFT (gkX=8.0 -> mirrored 92.0 when goal is RIGHT).
+    // All outfield players stay strictly ahead of the penalty box and arc:
+    // canonical [50.0..90.0] -> normal orientation (goal RIGHT) [10.0..50.0],
+    // flipped orientation (goal LEFT) [50.0..90.0].
     return {
       gkX: 8.0,
-      defBaseX: 36.5,
-      fwdMaxX: 80.5,
-      minOutfieldX: 35.5,
-      maxOutfieldX: 85.0,
-      staggerScale: 1.15,
+      defBaseX: 50.8,
+      fwdMaxX: 87.0,
+      minOutfieldX: 50.0,
+      maxOutfieldX: 90.0,
+      staggerScale: 1.0,
     };
   }
   if (modalidad === 'area') {

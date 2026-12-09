@@ -53,6 +53,7 @@ import {
   cloneActiveFrameInState,
   createPristineBoardState,
   deleteTextAnnotationInState,
+  flipBoardState180,
   moveBallInState,
   moveEquipmentInState,
   movePlayerInState,
@@ -808,10 +809,7 @@ export function TacticalWorkspace() {
   const handleCloseAiPanel = useCallback(() => setIsAiOpen(false), []);
   const handleTogglePitchFlip = useCallback(() => {
     stopPlayback();
-    setBoardState((prev) => ({
-      ...prev,
-      isPitchFlipped: !prev.isPitchFlipped,
-    }));
+    setBoardState((prev) => flipBoardState180(prev));
   }, [stopPlayback]);
 
   const handleToggleThirdsZones = useCallback(() => {

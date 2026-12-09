@@ -209,7 +209,7 @@ export const EquipmentSelectorPopover: React.FC<EquipmentSelectorPopoverProps> =
         aria-expanded={isOpen}
         aria-label="Abrir galería de materiales de entrenamiento"
         title="Materiales de entrenamiento (toca para abrir galería 2D/3D)"
-        className={`relative min-w-[44px] min-h-[48px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 px-1 border transition-all touch-manipulation ${
+        className={`relative min-w-[44px] min-h-[48px] lg:min-h-[36px] lg:py-1 w-full rounded-xl lg:rounded-lg flex flex-col items-center justify-center gap-0.5 px-1 border transition-all touch-manipulation ${
           isOpen || hasActivePlacement
             ? 'bg-amber-600/25 border-amber-400 text-amber-200 shadow-lg shadow-amber-950/50'
             : 'bg-slate-800/85 hover:bg-slate-800 border-slate-700 hover:border-slate-500 text-slate-200'
@@ -218,7 +218,7 @@ export const EquipmentSelectorPopover: React.FC<EquipmentSelectorPopoverProps> =
         {hasActivePlacement && (
           <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-slate-900" />
         )}
-        <Boxes className="w-5 h-5 text-amber-400" />
+        <Boxes className="w-5 h-5 lg:w-4 lg:h-4 text-amber-400" />
         <span className="text-[9px] font-bold leading-none">Materiales</span>
       </button>
 

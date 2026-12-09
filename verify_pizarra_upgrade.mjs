@@ -15,6 +15,7 @@ import {
 } from './src/utils/formations.ts';
 import {
   createPristineBoardState,
+  flipBoardState180,
   removeTeamFromBoardState,
   restoreTeamToBoardState,
   toggleShowPlayerNamesInState,
@@ -68,31 +69,37 @@ for (const mode of halfModes) {
 
       const gkNormal = normal.find((p) => p.dorsal === 1);
       assert.ok(gkNormal, `Falta arquero en ${sys.esquema} (${mode}, normal)`);
-      assert.ok(
-        gkNormal.x >= 85.5 && gkNormal.x <= normalBounds.goalLineX,
-        `Arquero fuera de área chica en ${sys.esquema} (${mode}, normal): x=${gkNormal.x}`
+      assert.equal(
+        gkNormal.x,
+        92.0,
+        `Arquero debe ir en x=92 en ${sys.esquema} (${mode}, normal): x=${gkNormal.x}`
       );
 
       for (const p of normal) {
         if (p.dorsal === 1) continue;
         assert.ok(
-          p.x < normalBounds.frontLineX && p.x >= 14.0,
-          `Jugador dorsal ${p.dorsal} dentro de área grande o fuera de aire en ${sys.esquema} (${mode}, normal): x=${p.x}`
+          p.x >= normalBounds.outfieldMinX &&
+            p.x <= normalBounds.outfieldMaxX &&
+            p.x < normalBounds.arcApexX,
+          `Jugador dorsal ${p.dorsal} dentro de área grande/medialuna en ${sys.esquema} (${mode}, normal): x=${p.x}`
         );
       }
 
       const gkFlipped = flipped.find((p) => p.dorsal === 1);
       assert.ok(gkFlipped, `Falta arquero en ${sys.esquema} (${mode}, flipped)`);
-      assert.ok(
-        gkFlipped.x >= flippedBounds.goalLineX && gkFlipped.x <= 14.5,
-        `Arquero fuera de área chica en ${sys.esquema} (${mode}, flipped): x=${gkFlipped.x}`
+      assert.equal(
+        gkFlipped.x,
+        8.0,
+        `Arquero debe ir en x=8 en ${sys.esquema} (${mode}, flipped): x=${gkFlipped.x}`
       );
 
       for (const p of flipped) {
         if (p.dorsal === 1) continue;
         assert.ok(
-          p.x > flippedBounds.frontLineX && p.x <= 86.0,
-          `Jugador dorsal ${p.dorsal} dentro de área grande o fuera de aire en ${sys.esquema} (${mode}, flipped): x=${p.x}`
+          p.x >= flippedBounds.outfieldMinX &&
+            p.x <= flippedBounds.outfieldMaxX &&
+            p.x > flippedBounds.arcApexX,
+          `Jugador dorsal ${p.dorsal} dentro de área grande/medialuna en ${sys.esquema} (${mode}, flipped): x=${p.x}`
         );
       }
 
@@ -119,21 +126,21 @@ for (const mode of halfModes) {
       assert.ok(normalSlots.length > 0, `Esquema libre vacío: ${scheme}`);
       for (const s of normalSlots) {
         if (s.dorsal === 1) {
-          assert.ok(s.x >= 85.5 && s.x <= 95.5);
+          assert.equal(s.x, 92.0);
         } else {
           assert.ok(
-            s.x < 68.0 && s.x >= 14.0,
-            `Creador Libre ${scheme} dentro de área grande (${mode}, normal): dorsal ${s.dorsal} x=${s.x}`
+            s.x >= 10.0 && s.x <= 50.0,
+            `Creador Libre ${scheme} fuera de [10..50] (${mode}, normal): dorsal ${s.dorsal} x=${s.x}`
           );
         }
       }
       for (const s of flippedSlots) {
         if (s.dorsal === 1) {
-          assert.ok(s.x >= 4.5 && s.x <= 14.5);
+          assert.equal(s.x, 8.0);
         } else {
           assert.ok(
-            s.x > 32.0 && s.x <= 86.0,
-            `Creador Libre ${scheme} dentro de área grande (${mode}, flipped): dorsal ${s.dorsal} x=${s.x}`
+            s.x >= 50.0 && s.x <= 90.0,
+            `Creador Libre ${scheme} fuera de [50..90] (${mode}, flipped): dorsal ${s.dorsal} x=${s.x}`
           );
         }
       }
@@ -504,6 +511,181 @@ const eqIndices = selectDynamicKeyframeIndices(mockProbeTs, mockProbeScores, 29)
 assert.equal(eqIndices.length, 12);
 assert.equal(eqIndices[0], 0);
 assert.equal(eqIndices[11], 29);
+
+console.log(
+  '7. Validando F11/F9 intactos, flipBoardState180 (180° completo) y scroll adaptativo LeftToolbar...'
+);
+
+// 7a. Fútbol 11 (f11, f11_carriles) y Fútbol 9 (f9) completamente intactos
+for (const fullMode of ['f11', 'f11_carriles']) {
+  const f11A = applySystemToTeam(sys1433, 'A', DEFAULT_SQUAD, fullMode, false, 'ARG');
+  const f11B = applySystemToTeam(sys1433, 'B', DEFAULT_SQUAD, fullMode, false, 'ARG');
+  assert.equal(f11A[0].x, 6.8, `${fullMode} Equipo A GK alterado: ${f11A[0].x}`);
+  assert.equal(f11B[0].x, 93.2, `${fullMode} Equipo B GK alterado: ${f11B[0].x}`);
+  for (const p of f11A.slice(1)) {
+    assert.ok(p.x >= 19.8 && p.x <= 48.0, `${fullMode} A fuera de mitad propia: ${p.x}`);
+  }
+  for (const p of f11B.slice(1)) {
+    assert.ok(p.x >= 52.0 && p.x <= 80.2, `${fullMode} B fuera de mitad propia: ${p.x}`);
+  }
+}
+
+const sysF9 = BASE_TACTICAL_SYSTEMS.find((s) => s.modalidad === 'f9');
+assert.ok(sysF9);
+const f9A = applySystemToTeam(sysF9, 'A', DEFAULT_SQUAD, 'f9', false, 'ARG');
+const f9B = applySystemToTeam(sysF9, 'B', DEFAULT_SQUAD, 'f9', false, 'ARG');
+assert.equal(f9A[0].x, 8.4, `f9 Equipo A GK alterado: ${f9A[0].x}`);
+assert.equal(f9B[0].x, 91.6, `f9 Equipo B GK alterado: ${f9B[0].x}`);
+for (const p of f9A.slice(1)) {
+  assert.ok(p.x >= 19.0 && p.x <= 48.0, `f9 A fuera de mitad propia: ${p.x}`);
+}
+
+// 7b. Rotación sincronizada de 180° en flipBoardState180 (todos los fotogramas y entidades)
+const mediaTeamANormal = applySystemToTeam(
+  sys1433,
+  'A',
+  DEFAULT_SQUAD,
+  'media_carriles',
+  false,
+  'ARG'
+);
+const mediaTeamAFlippedExpected = applySystemToTeam(
+  sys1433,
+  'A',
+  DEFAULT_SQUAD,
+  'media_carriles',
+  true,
+  'ARG'
+);
+const multiFrameBoard = sanitizeBoardState({
+  ...INITIAL_BOARD_STATE,
+  pitchMode: 'media_carriles',
+  isPitchFlipped: false,
+  equipment: [{ id: 'eq-flip-1', tipo: 'cono', x: 40, y: 25, color: '#f97316', rotation: 45 }],
+  frames: [
+    {
+      id: 'f-1',
+      paso: 1,
+      jugadores: [
+        ...mediaTeamANormal,
+        { id: 'rival-b9', dorsal: 9, nombre: 'Rival 9', equipo: 'B', x: 22, y: 48 },
+      ],
+      pelotas: [{ id: 'ball-flip', x: 35, y: 40 }],
+      flechas: [
+        {
+          id: 'arr-flip',
+          tipo: 'curva_flecha',
+          x1: 20,
+          y1: 30,
+          x2: 45,
+          y2: 60,
+          cx: 32,
+          cy: 15,
+          color: '#ffffff',
+        },
+      ],
+      zonas: [
+        { id: 'z-rect', forma: 'rect', x: 15, y: 20, width: 20, height: 15, color: '#4ade80' },
+        {
+          id: 'z-poly',
+          forma: 'polygon',
+          x: 30,
+          y: 60,
+          width: 20,
+          height: 20,
+          color: '#facc15',
+          points: [
+            { x: 30, y: 60 },
+            { x: 50, y: 65 },
+            { x: 40, y: 80 },
+          ],
+        },
+      ],
+      textos: [{ id: 'txt-flip', text: 'Salida', x: 25, y: 12, color: '#ffffff' }],
+    },
+    {
+      id: 'f-2',
+      paso: 2,
+      jugadores: [
+        { ...mediaTeamANormal[0] },
+        { ...mediaTeamANormal[1], x: 42, y: 18 },
+        { id: 'rival-b9', dorsal: 9, nombre: 'Rival 9', equipo: 'B', x: 28, y: 52 },
+      ],
+      pelotas: [{ id: 'ball-flip', x: 42, y: 18 }],
+      flechas: [],
+      zonas: [],
+      textos: [],
+    },
+  ],
+});
+
+const onceFlipped = flipBoardState180(multiFrameBoard);
+assert.equal(onceFlipped.isPitchFlipped, true);
+assert.equal(onceFlipped.equipment[0].x, 60);
+assert.equal(onceFlipped.equipment[0].y, 75);
+assert.equal(onceFlipped.equipment[0].rotation, 225);
+
+for (let i = 0; i < mediaTeamAFlippedExpected.length; i++) {
+  const rotatedA = onceFlipped.frames[0].jugadores[i];
+  const freshA = mediaTeamAFlippedExpected[i];
+  assert.ok(
+    Math.abs(rotatedA.x - freshA.x) <= 0.15 && Math.abs(rotatedA.y - freshA.y) <= 0.15,
+    `Jugador ${rotatedA.dorsal} tras flip (${rotatedA.x},${rotatedA.y}) no coincide con sistema invertido (${freshA.x},${freshA.y})`
+  );
+}
+const flippedRivalF1 = onceFlipped.frames[0].jugadores.find((p) => p.id === 'rival-b9');
+assert.deepEqual({ x: flippedRivalF1.x, y: flippedRivalF1.y }, { x: 78, y: 52 });
+const flippedRivalF2 = onceFlipped.frames[1].jugadores.find((p) => p.id === 'rival-b9');
+assert.deepEqual({ x: flippedRivalF2.x, y: flippedRivalF2.y }, { x: 72, y: 48 });
+assert.deepEqual({ x: onceFlipped.frames[0].pelotas[0].x, y: onceFlipped.frames[0].pelotas[0].y }, { x: 65, y: 60 });
+assert.deepEqual({ x: onceFlipped.frames[1].pelotas[0].x, y: onceFlipped.frames[1].pelotas[0].y }, { x: 58, y: 82 });
+
+const rotatedArrow = onceFlipped.frames[0].flechas[0];
+assert.equal(rotatedArrow.x1, 80);
+assert.equal(rotatedArrow.y1, 70);
+assert.equal(rotatedArrow.x2, 55);
+assert.equal(rotatedArrow.y2, 40);
+assert.equal(rotatedArrow.cx, 68);
+assert.equal(rotatedArrow.cy, 85);
+
+const rotatedRect = onceFlipped.frames[0].zonas.find((z) => z.id === 'z-rect');
+assert.equal(rotatedRect.x, 65);
+assert.equal(rotatedRect.y, 65);
+assert.equal(rotatedRect.width, 20);
+assert.equal(rotatedRect.height, 15);
+
+const rotatedPoly = onceFlipped.frames[0].zonas.find((z) => z.id === 'z-poly');
+assert.deepEqual(rotatedPoly.points, [
+  { x: 70, y: 40 },
+  { x: 50, y: 35 },
+  { x: 60, y: 20 },
+]);
+assert.equal(onceFlipped.frames[0].textos[0].x, 75);
+assert.equal(onceFlipped.frames[0].textos[0].y, 88);
+
+const twiceFlipped = flipBoardState180(onceFlipped);
+assert.equal(twiceFlipped.isPitchFlipped, false);
+assert.equal(twiceFlipped.equipment[0].x, 40);
+assert.equal(twiceFlipped.equipment[0].y, 25);
+assert.equal(twiceFlipped.equipment[0].rotation, 45);
+assert.equal(twiceFlipped.frames[0].jugadores[0].x, 92);
+assert.equal(twiceFlipped.frames[0].flechas[0].x1, 20);
+assert.equal(twiceFlipped.frames[0].flechas[0].cx, 32);
+
+// 7c. Verificación estática de barra lateral adaptativa PC/laptop
+const leftToolbarSource = fs.readFileSync(path.resolve('src/components/LeftToolbar.tsx'), 'utf8');
+assert.ok(leftToolbarSource.includes('overflow-y-auto'));
+assert.ok(leftToolbarSource.includes('max-h-full'));
+assert.ok(leftToolbarSource.includes('custom-scrollbar'));
+assert.equal(leftToolbarSource.includes('no-scrollbar'), false, 'LeftToolbar no debe ocultar la barra con no-scrollbar');
+assert.ok(leftToolbarSource.includes('lg:py-1'));
+assert.ok(leftToolbarSource.includes('Sistemas') && leftToolbarSource.includes('Plantel'));
+
+const equipPopoverSource = fs.readFileSync(
+  path.resolve('src/components/EquipmentSelectorPopover.tsx'),
+  'utf8'
+);
+assert.ok(equipPopoverSource.includes('Materiales') && equipPopoverSource.includes('lg:py-1'));
 
 function collectTsFiles(dir) {
   const files = [];
