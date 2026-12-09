@@ -1,14 +1,811 @@
-import { PitchMode, PitchPlayer, SquadPlayer, TacticalSystem, TeamId } from '../types/tactical';
+import {
+  NumberingStyle,
+  PitchMode,
+  PitchPlayer,
+  SquadPlayer,
+  TacticalSystem,
+  TeamId,
+} from '../types/tactical';
+
+export type { NumberingStyle };
+
+export const DEFAULT_NUMBERING_STYLE: NumberingStyle = 'ARG';
+
+export interface FormationSlot {
+  dorsal: number;
+  posicion: string;
+  x: number;
+  y: number;
+}
+
+export interface ParseFormationOptions {
+  numberingStyle?: NumberingStyle;
+  isPitchFlipped?: boolean;
+  team?: TeamId;
+  systemModalidad?: 'f11' | 'f9' | 'custom';
+}
+
+interface RoleSlot {
+  dorsal: number;
+  posicion: string;
+}
+
+interface NumberingPalette {
+  gk: RoleSlot;
+  def4: RoleSlot[];
+  def3F11: RoleSlot[];
+  def3F9: RoleSlot[];
+  def5: RoleSlot[];
+  def2: RoleSlot[];
+  def1: RoleSlot[];
+  fwd1: RoleSlot[];
+  fwd2: RoleSlot[];
+  fwd3: RoleSlot[];
+  fwd4: RoleSlot[];
+  midFallbackPool: RoleSlot[];
+}
+
+const NUMBERING_PALETTES: Record<NumberingStyle, NumberingPalette> = {
+  ARG: {
+    gk: { dorsal: 1, posicion: 'ARQ' },
+    def4: [
+      { dorsal: 4, posicion: 'LD' },
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'LI' },
+    ],
+    def3F11: [
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+    ],
+    def3F9: [
+      { dorsal: 4, posicion: 'LD' },
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'LI' },
+    ],
+    def5: [
+      { dorsal: 8, posicion: 'CD' },
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'CI' },
+    ],
+    def2: [
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+    ],
+    def1: [{ dorsal: 2, posicion: 'DFC' }],
+    fwd1: [{ dorsal: 9, posicion: 'DC' }],
+    fwd2: [
+      { dorsal: 7, posicion: 'DEL' },
+      { dorsal: 9, posicion: 'DC' },
+    ],
+    fwd3: [
+      { dorsal: 7, posicion: 'ED' },
+      { dorsal: 9, posicion: 'DC' },
+      { dorsal: 11, posicion: 'EI' },
+    ],
+    fwd4: [
+      { dorsal: 7, posicion: 'ED' },
+      { dorsal: 9, posicion: 'DC' },
+      { dorsal: 10, posicion: 'DEL' },
+      { dorsal: 11, posicion: 'EI' },
+    ],
+    midFallbackPool: [
+      { dorsal: 5, posicion: 'MCD' },
+      { dorsal: 8, posicion: 'MC' },
+      { dorsal: 10, posicion: 'MCO' },
+      { dorsal: 7, posicion: 'MD' },
+      { dorsal: 11, posicion: 'MI' },
+      { dorsal: 3, posicion: 'CI' },
+      { dorsal: 6, posicion: 'MCD' },
+      { dorsal: 4, posicion: 'MD' },
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 9, posicion: 'DC' },
+    ],
+  },
+  ESP: {
+    gk: { dorsal: 1, posicion: 'ARQ' },
+    def4: [
+      { dorsal: 2, posicion: 'LD' },
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 5, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'LI' },
+    ],
+    def3F11: [
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 5, posicion: 'DFC' },
+    ],
+    def3F9: [
+      { dorsal: 2, posicion: 'LD' },
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'LI' },
+    ],
+    def5: [
+      { dorsal: 2, posicion: 'CD' },
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 5, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+      { dorsal: 3, posicion: 'CI' },
+    ],
+    def2: [
+      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 5, posicion: 'DFC' },
+    ],
+    def1: [{ dorsal: 4, posicion: 'DFC' }],
+    fwd1: [{ dorsal: 9, posicion: 'DC' }],
+    fwd2: [
+      { dorsal: 7, posicion: 'DEL' },
+      { dorsal: 9, posicion: 'DC' },
+    ],
+    fwd3: [
+      { dorsal: 7, posicion: 'ED' },
+      { dorsal: 9, posicion: 'DC' },
+      { dorsal: 11, posicion: 'EI' },
+    ],
+    fwd4: [
+      { dorsal: 7, posicion: 'ED' },
+      { dorsal: 9, posicion: 'DC' },
+      { dorsal: 10, posicion: 'DEL' },
+      { dorsal: 11, posicion: 'EI' },
+    ],
+    midFallbackPool: [
+      { dorsal: 6, posicion: 'MCD' },
+      { dorsal: 8, posicion: 'MC' },
+      { dorsal: 10, posicion: 'MCO' },
+      { dorsal: 7, posicion: 'MD' },
+      { dorsal: 11, posicion: 'MI' },
+      { dorsal: 3, posicion: 'CI' },
+      { dorsal: 5, posicion: 'MCD' },
+      { dorsal: 4, posicion: 'MC' },
+      { dorsal: 2, posicion: 'MD' },
+      { dorsal: 9, posicion: 'DC' },
+    ],
+  },
+};
+
+function isHalfPitchMode(mode: PitchMode): boolean {
+  return mode === 'media' || mode === 'media_carriles';
+}
 
 /**
- * Generates normalized (0..100) coordinates for a tactical formation string
- * such as "1-4-3-3", "1-4-2-3-1", "1-3-3-2", "1-2-3-2-1", etc.
- * Coordinates assume Team A attacking left-to-right (GK near x=8, forwards near x=44..72 depending on pitchMode).
+ * Returns the exact normalized (0..100) penalty box bounds for Media Cancha
+ * matching PitchSVG (`1000x650` viewBox).
+ */
+export function getMediaPenaltyBoxBounds(isPitchFlipped = false): {
+  goalLineX: number;
+  boxMinX: number;
+  boxMaxX: number;
+  frontLineX: number;
+} {
+  return isPitchFlipped
+    ? { goalLineX: 4.5, boxMinX: 4.5, boxMaxX: 32.0, frontLineX: 32.0 }
+    : { goalLineX: 95.5, boxMinX: 68.0, boxMaxX: 95.5, frontLineX: 68.0 };
+}
+
+/**
+ * Single authoritative orientation check so formations are mirrored at most once:
+ * - In Media Cancha & Área Grande, `isPitchFlipped=false` places the active goal on the RIGHT,
+ *   so canonical left-to-right formations mirror horizontally (`x -> 100 - x, y -> 100 - y`).
+ * - In full pitches (F11, F9, Liso), Team A defends left and Team B defends right (flipped swaps them).
+ */
+export function shouldMirrorFormation(
+  pitchMode: PitchMode,
+  team: TeamId,
+  isPitchFlipped = false
+): boolean {
+  if (isHalfPitchMode(pitchMode) || pitchMode === 'area') {
+    return !isPitchFlipped;
+  }
+  return (team === 'B') !== Boolean(isPitchFlipped);
+}
+
+function takeUniqueSlot(
+  candidates: ReadonlyArray<RoleSlot>,
+  used: Set<number>,
+  fallbackPool: ReadonlyArray<RoleSlot>,
+  defaultPos: string
+): RoleSlot {
+  for (const cand of candidates) {
+    if (!used.has(cand.dorsal)) {
+      used.add(cand.dorsal);
+      return cand;
+    }
+  }
+  for (const fb of fallbackPool) {
+    if (!used.has(fb.dorsal)) {
+      used.add(fb.dorsal);
+      return { dorsal: fb.dorsal, posicion: defaultPos || fb.posicion };
+    }
+  }
+  let next = 12;
+  while (used.has(next)) next++;
+  used.add(next);
+  return { dorsal: next, posicion: defaultPos };
+}
+
+function buildLineFromPreferred(
+  preferred: ReadonlyArray<RoleSlot>,
+  used: Set<number>,
+  fallbackPool: ReadonlyArray<RoleSlot>,
+  defaultPos: string
+): RoleSlot[] {
+  return preferred.map((slot) =>
+    takeUniqueSlot([slot], used, fallbackPool, defaultPos || slot.posicion)
+  );
+}
+
+function resolveArgMidfieldLine(
+  count: number,
+  midIdx: number,
+  totalMidLines: number,
+  defCount: number,
+  fwdCount: number,
+  isF9Like: boolean,
+  used: Set<number>,
+  fallbackPool: ReadonlyArray<RoleSlot>
+): RoleSlot[] {
+  const isDeepLine = midIdx === 0 && totalMidLines > 1;
+  const isAttackingLine = totalMidLines > 1 && midIdx === totalMidLines - 1;
+  const isThreeBackF11 = defCount === 3 && !isF9Like;
+
+  // Exact canonical patterns for two-line midfields
+  if (totalMidLines === 2) {
+    if (midIdx === 0 && count === 2) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 8, posicion: 'MC' },
+        ],
+        used,
+        fallbackPool,
+        'MCD'
+      );
+    }
+    if (midIdx === 1 && count === 3) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 7, posicion: 'ED' },
+          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 11, posicion: 'EI' },
+        ],
+        used,
+        fallbackPool,
+        'MCO'
+      );
+    }
+    if (midIdx === 0 && count === 1) {
+      return buildLineFromPreferred(
+        [{ dorsal: 5, posicion: 'MCD' }],
+        used,
+        fallbackPool,
+        'MCD'
+      );
+    }
+    if (midIdx === 1 && count === 4) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 7, posicion: 'ED' },
+          { dorsal: 8, posicion: 'MC' },
+          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 11, posicion: 'EI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (midIdx === 0 && count === 4 && isThreeBackF11) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 3, posicion: 'CI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (midIdx === 1 && count === 2) {
+      if (!used.has(7) && !used.has(11)) {
+        return buildLineFromPreferred(
+          [
+            { dorsal: 7, posicion: 'MP' },
+            { dorsal: 11, posicion: 'MP' },
+          ],
+          used,
+          fallbackPool,
+          'MP'
+        );
+      }
+      if (!used.has(7) && !used.has(10)) {
+        return buildLineFromPreferred(
+          [
+            { dorsal: 7, posicion: 'MP' },
+            { dorsal: 10, posicion: 'MCO' },
+          ],
+          used,
+          fallbackPool,
+          'MCO'
+        );
+      }
+      return buildLineFromPreferred(
+        [
+          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 11, posicion: 'MI' },
+        ],
+        used,
+        fallbackPool,
+        'MCO'
+      );
+    }
+    if (midIdx === 0 && count === 3 && fwdCount === 1) {
+      // e.g. 1-2-3-2-1 F9
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'MC' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 11, posicion: 'MI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (midIdx === 0 && count === 3) {
+      // e.g. 1-4-3-1-2 diamond
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'MC' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 11, posicion: 'MI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+  }
+
+  // Exact canonical patterns for single midfield line
+  if (totalMidLines === 1) {
+    if (count === 3 && defCount === 5) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 11, posicion: 'MI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 3) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'MC' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MCO' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 4 && isThreeBackF11) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 3, posicion: 'CI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 4) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'MD' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 11, posicion: 'MI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 5) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 11, posicion: 'MI' },
+          { dorsal: 3, posicion: 'CI' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 2) {
+      return buildLineFromPreferred(
+        [
+          { dorsal: 5, posicion: 'MCD' },
+          { dorsal: 10, posicion: 'MC' },
+        ],
+        used,
+        fallbackPool,
+        'MC'
+      );
+    }
+    if (count === 1) {
+      return buildLineFromPreferred(
+        [{ dorsal: 5, posicion: 'MCD' }],
+        used,
+        fallbackPool,
+        'MCD'
+      );
+    }
+  }
+
+  // Generic dynamic solver for arbitrary multi-line custom formations
+  const result: RoleSlot[] = [];
+  for (let i = 0; i < count; i++) {
+    const isRight = count > 1 && i === 0;
+    const isLeft = count > 1 && i === count - 1;
+    let candidates: RoleSlot[];
+    if (count === 1) {
+      candidates = isAttackingLine
+        ? [
+            { dorsal: 10, posicion: 'MCO' },
+            { dorsal: 8, posicion: 'MC' },
+            { dorsal: 5, posicion: 'MCD' },
+          ]
+        : [
+            { dorsal: 5, posicion: 'MCD' },
+            { dorsal: 8, posicion: 'MC' },
+            { dorsal: 10, posicion: 'MCO' },
+          ];
+    } else if (isRight) {
+      candidates = isAttackingLine
+        ? [
+            { dorsal: 7, posicion: 'ED' },
+            { dorsal: 8, posicion: 'MD' },
+            { dorsal: 10, posicion: 'MP' },
+          ]
+        : isDeepLine
+          ? [
+              { dorsal: 5, posicion: 'MCD' },
+              { dorsal: 8, posicion: 'MC' },
+              { dorsal: 7, posicion: 'MD' },
+            ]
+          : [
+              { dorsal: 8, posicion: 'MD' },
+              { dorsal: 7, posicion: 'MD' },
+              { dorsal: 10, posicion: 'MC' },
+            ];
+    } else if (isLeft) {
+      candidates = isAttackingLine
+        ? [
+            { dorsal: 11, posicion: 'EI' },
+            { dorsal: 10, posicion: 'MCO' },
+            { dorsal: 3, posicion: 'CI' },
+          ]
+        : [
+            { dorsal: 10, posicion: 'MC' },
+            { dorsal: 11, posicion: 'MI' },
+            { dorsal: 3, posicion: 'CI' },
+            { dorsal: 8, posicion: 'MC' },
+          ];
+    } else {
+      candidates = isAttackingLine
+        ? [
+            { dorsal: 10, posicion: 'MCO' },
+            { dorsal: 8, posicion: 'MC' },
+            { dorsal: 5, posicion: 'MCD' },
+          ]
+        : [
+            { dorsal: 5, posicion: 'MCD' },
+            { dorsal: 10, posicion: 'MC' },
+            { dorsal: 8, posicion: 'MC' },
+          ];
+    }
+    result.push(takeUniqueSlot(candidates, used, fallbackPool, 'MC'));
+  }
+  return result;
+}
+
+function assignRolesAndDorsals(
+  lines: ReadonlyArray<number>,
+  isF9Like: boolean,
+  numberingStyle: NumberingStyle
+): RoleSlot[][] {
+  const palette = NUMBERING_PALETTES[numberingStyle];
+  const hasGk = lines.length >= 1 && lines[0] === 1;
+  const outfieldLines = hasGk ? lines.slice(1) : lines.slice();
+  const used = new Set<number>();
+  const lineRoles: RoleSlot[][] = lines.map(() => []);
+
+  if (hasGk) {
+    used.add(palette.gk.dorsal);
+    lineRoles[0] = [palette.gk];
+  }
+
+  if (outfieldLines.length === 0) {
+    return lineRoles;
+  }
+
+  const lineOffset = hasGk ? 1 : 0;
+  const defCount = outfieldLines[0];
+  const hasFwd = outfieldLines.length >= 2;
+  const fwdCount = hasFwd ? outfieldLines[outfieldLines.length - 1] : 0;
+  const midCounts = outfieldLines.slice(1, hasFwd ? -1 : undefined);
+
+  // 1. Defense (right-to-left tactical order)
+  let defCandidates: RoleSlot[];
+  if (defCount === 4) defCandidates = palette.def4;
+  else if (defCount === 3) defCandidates = isF9Like ? palette.def3F9 : palette.def3F11;
+  else if (defCount === 5) defCandidates = palette.def5;
+  else if (defCount === 2) defCandidates = palette.def2;
+  else if (defCount === 1) defCandidates = palette.def1;
+  else {
+    defCandidates = [
+      ...palette.def5,
+      { dorsal: 13, posicion: 'DFC' },
+      { dorsal: 14, posicion: 'DFC' },
+    ].slice(0, defCount);
+  }
+  lineRoles[lineOffset] = buildLineFromPreferred(
+    defCandidates,
+    used,
+    palette.midFallbackPool,
+    'DFC'
+  );
+
+  // 2. Forwards (assign before midfield so 9, 7, 11 stay reserved for attackers)
+  if (hasFwd) {
+    let fwdCandidates: RoleSlot[];
+    if (fwdCount === 1) fwdCandidates = palette.fwd1;
+    else if (fwdCount === 2) fwdCandidates = palette.fwd2;
+    else if (fwdCount === 3) fwdCandidates = palette.fwd3;
+    else if (fwdCount === 4) fwdCandidates = palette.fwd4;
+    else {
+      fwdCandidates = [
+        ...palette.fwd4,
+        { dorsal: 19, posicion: 'DEL' },
+        { dorsal: 18, posicion: 'DEL' },
+      ].slice(0, fwdCount);
+    }
+    const fwdLineIndex = lineOffset + outfieldLines.length - 1;
+    lineRoles[fwdLineIndex] = buildLineFromPreferred(
+      fwdCandidates,
+      used,
+      palette.midFallbackPool,
+      'DEL'
+    );
+  }
+
+  // 3. Midfield lines (deep to attacking)
+  midCounts.forEach((count, mIdx) => {
+    const lineIndex = lineOffset + 1 + mIdx;
+    if (numberingStyle === 'ESP') {
+      const espCandidates = [
+        { dorsal: 6, posicion: 'MCD' },
+        { dorsal: 8, posicion: 'MC' },
+        { dorsal: 10, posicion: 'MCO' },
+        { dorsal: 7, posicion: 'MD' },
+        { dorsal: 11, posicion: 'MI' },
+      ];
+      lineRoles[lineIndex] = Array.from({ length: count }, () =>
+        takeUniqueSlot(espCandidates, used, palette.midFallbackPool, 'MC')
+      );
+      return;
+    }
+
+    lineRoles[lineIndex] = resolveArgMidfieldLine(
+      count,
+      mIdx,
+      midCounts.length,
+      defCount,
+      fwdCount,
+      isF9Like,
+      used,
+      palette.midFallbackPool
+    );
+  });
+
+  return lineRoles;
+}
+
+interface LineLayout {
+  yValues: number[];
+  dxValues: number[];
+}
+
+function buildSpreadY(count: number, minY = 14, maxY = 86): number[] {
+  if (count <= 1) return [50];
+  // Ordered descending (Right -> Left in canonical left-to-right attack)
+  return Array.from({ length: count }, (_, idx) =>
+    Number((maxY - (idx / (count - 1)) * (maxY - minY)).toFixed(1))
+  );
+}
+
+function resolveLineStagger(
+  roleKind: 'gk' | 'def' | 'mid' | 'fwd',
+  countInLine: number,
+  midIdx: number,
+  totalMidLines: number,
+  fwdCount: number
+): LineLayout {
+  if (roleKind === 'gk') {
+    return { yValues: [50], dxValues: [0] };
+  }
+
+  if (roleKind === 'def') {
+    if (countInLine === 4) {
+      return { yValues: [85, 62, 38, 15], dxValues: [3.8, 0, 0, 3.8] };
+    }
+    if (countInLine === 3) {
+      return { yValues: [74, 50, 26], dxValues: [2.5, 0, 2.5] };
+    }
+    if (countInLine === 5) {
+      return { yValues: [88, 69, 50, 31, 12], dxValues: [5.0, 2.0, 0, 2.0, 5.0] };
+    }
+    if (countInLine === 2) {
+      return { yValues: [62, 38], dxValues: [0.6, -0.6] };
+    }
+    return {
+      yValues: buildSpreadY(countInLine, 14, 86),
+      dxValues: Array.from({ length: countInLine }, (_, i) =>
+        i === 0 || i === countInLine - 1 ? 2.4 : 0
+      ),
+    };
+  }
+
+  if (roleKind === 'fwd') {
+    if (countInLine === 1) {
+      return { yValues: [50], dxValues: [0] };
+    }
+    if (countInLine === 2) {
+      return { yValues: [64, 38], dxValues: [-1.8, 1.4] };
+    }
+    if (countInLine === 3) {
+      return { yValues: [84, 50, 16], dxValues: [-2.4, 1.6, -2.4] };
+    }
+    if (countInLine === 4) {
+      return { yValues: [86, 61, 39, 14], dxValues: [-2.2, 1.4, 1.4, -2.2] };
+    }
+    return {
+      yValues: buildSpreadY(countInLine, 14, 86),
+      dxValues: Array.from({ length: countInLine }, (_, i) =>
+        i === 0 || i === countInLine - 1 ? -1.8 : 1.2
+      ),
+    };
+  }
+
+  // Midfield lines
+  if (totalMidLines === 1) {
+    if (countInLine === 3) {
+      // Real triangle: 5 deep axis, interiors advanced in inner corridors
+      return { yValues: [69, 50, 31], dxValues: [3.0, -3.0, 3.2] };
+    }
+    if (countInLine === 4) {
+      // Diamond (e.g. 1-3-4-1) vs staggered 4-midfield
+      if (fwdCount === 1) {
+        return { yValues: [78, 50, 50, 22], dxValues: [0, -4.5, 4.8, 0] };
+      }
+      return { yValues: [86, 61, 39, 14], dxValues: [3.0, -2.0, 0.6, 3.0] };
+    }
+    if (countInLine === 5) {
+      return { yValues: [88, 60, 48, 34, 12], dxValues: [2.2, -3.5, 3.6, 0.8, 2.2] };
+    }
+    if (countInLine === 2) {
+      return { yValues: [63, 37], dxValues: [-1.5, 1.5] };
+    }
+    if (countInLine === 1) {
+      return { yValues: [50], dxValues: [0] };
+    }
+  }
+
+  const isAttackingMid = totalMidLines > 1 && midIdx === totalMidLines - 1;
+  if (!isAttackingMid) {
+    if (countInLine === 1) return { yValues: [50], dxValues: [-1.2] };
+    if (countInLine === 2) return { yValues: [62, 38], dxValues: [-1.2, 1.2] };
+    if (countInLine === 3) return { yValues: [72, 50, 28], dxValues: [2.0, -2.2, 2.0] };
+    if (countInLine === 4) return { yValues: [88, 61, 39, 12], dxValues: [3.2, -1.8, 0.5, 3.2] };
+  } else {
+    if (countInLine === 1) return { yValues: [50], dxValues: [0.8] };
+    if (countInLine === 2) return { yValues: [67, 33], dxValues: [1.0, -0.8] };
+    if (countInLine === 3) return { yValues: [85, 50, 15], dxValues: [2.0, -1.0, 2.0] };
+    if (countInLine === 4) return { yValues: [86, 63, 37, 14], dxValues: [2.6, -1.2, -0.4, 2.6] };
+  }
+
+  return {
+    yValues: buildSpreadY(countInLine, 14, 86),
+    dxValues: Array.from({ length: countInLine }, (_, i) => (i % 2 === 0 ? 1.2 : -1.2)),
+  };
+}
+
+function getCanonicalPitchEnvelope(modalidad: PitchMode): {
+  gkX: number;
+  defBaseX: number;
+  fwdMaxX: number;
+  minOutfieldX: number;
+  maxOutfieldX: number;
+  staggerScale: number;
+} {
+  if (isHalfPitchMode(modalidad)) {
+    // Canonical half-pitch has active goal at LEFT (x=4.5, penalty box front=32.0, midfield=96.0).
+    // Defense starts strictly ahead of the 32.0 box line; forwards reach ~83% leaving midfield air.
+    return {
+      gkX: 8.0,
+      defBaseX: 36.5,
+      fwdMaxX: 80.5,
+      minOutfieldX: 35.5,
+      maxOutfieldX: 85.0,
+      staggerScale: 1.15,
+    };
+  }
+  if (modalidad === 'area') {
+    return {
+      gkX: 10.5,
+      defBaseX: 63.5,
+      fwdMaxX: 88.0,
+      minOutfieldX: 62.0,
+      maxOutfieldX: 91.0,
+      staggerScale: 0.85,
+    };
+  }
+  if (modalidad === 'f9') {
+    return {
+      gkX: 8.4,
+      defBaseX: 20.5,
+      fwdMaxX: 46.2,
+      minOutfieldX: 19.0,
+      maxOutfieldX: 48.0,
+      staggerScale: 1.0,
+    };
+  }
+  // f11, f11_carriles, liso
+  return {
+    gkX: 6.8,
+    defBaseX: 20.8,
+    fwdMaxX: 46.0,
+    minOutfieldX: 19.8,
+    maxOutfieldX: 48.0,
+    staggerScale: 1.0,
+  };
+}
+
+function applyMirrorToSlot(slot: FormationSlot, mirror: boolean): FormationSlot {
+  if (!mirror) return slot;
+  return {
+    ...slot,
+    x: Number((100 - slot.x).toFixed(1)),
+    y: Number((100 - slot.y).toFixed(1)),
+  };
+}
+
+/**
+ * Generates normalized (0..100) coordinates, Argentine/Spanish dorsal numbering,
+ * and organic staggered lines for a tactical formation string such as "1-4-3-3",
+ * "1-4-2-3-1", "1-3-3-2", "1-3-4-2-1", etc.
  */
 export function parseFormationString(
   esquema: string,
-  modalidad: PitchMode = 'f11'
-): Array<{ dorsal: number; posicion: string; x: number; y: number }> {
+  modalidad: PitchMode = 'f11',
+  options: ParseFormationOptions = {}
+): FormationSlot[] {
   const cleaned = esquema
     .trim()
     .replace(/[^0-9-]/g, '')
@@ -20,62 +817,155 @@ export function parseFormationString(
     return [];
   }
 
-  const lines = cleaned;
-  const totalLines = lines.length;
-  // Determine horizontal span based on pitch mode
-  const isHalfPitch = modalidad === 'media' || modalidad === 'media_carriles';
-  const minX = isHalfPitch ? 12 : 7;
-  const maxX = isHalfPitch ? 85 : 46;
-  const spanX = maxX - minX;
+  const numberingStyle = options.numberingStyle ?? DEFAULT_NUMBERING_STYLE;
+  const totalPlayers = cleaned.reduce((acc, n) => acc + n, 0);
+  const isF9Like =
+    options.systemModalidad === 'f9' ||
+    (options.systemModalidad !== 'f11' && (modalidad === 'f9' || totalPlayers <= 9));
 
-  const positions: Array<{ dorsal: number; posicion: string; x: number; y: number }> = [];
-  let dorsalCounter = 1;
+  const rolesByLine = assignRolesAndDorsals(cleaned, isF9Like, numberingStyle);
+  const envelope = getCanonicalPitchEnvelope(modalidad);
 
-  lines.forEach((countInLine, lineIdx) => {
-    const x =
-      totalLines === 1
-        ? minX + spanX / 2
-        : Number((minX + (lineIdx / (totalLines - 1)) * spanX).toFixed(1));
+  const hasGk = cleaned.length >= 1 && cleaned[0] === 1;
+  const outfieldStart = hasGk ? 1 : 0;
+  const outfieldCount = cleaned.length - outfieldStart;
+  const totalMidLines = Math.max(0, outfieldCount - 2);
+  const fwdCount = outfieldCount >= 2 ? cleaned[cleaned.length - 1] : 0;
 
-    const labelPrefix =
-      lineIdx === 0 && countInLine === 1
-        ? 'ARQ'
-        : lineIdx === 1 || (lineIdx === 0 && countInLine > 1)
-          ? 'DEF'
-          : lineIdx === totalLines - 1
-            ? 'DEL'
-            : 'MED';
+  const canonicalSlots: FormationSlot[] = [];
+
+  cleaned.forEach((countInLine, lineIdx) => {
+    const isGk = hasGk && lineIdx === 0;
+    const outfieldIdx = lineIdx - outfieldStart;
+    const roleKind: 'gk' | 'def' | 'mid' | 'fwd' = isGk
+      ? 'gk'
+      : outfieldIdx === 0
+        ? 'def'
+        : outfieldIdx === outfieldCount - 1 && outfieldCount >= 2
+          ? 'fwd'
+          : 'mid';
+
+    const baseX = isGk
+      ? envelope.gkX
+      : outfieldCount <= 1
+        ? envelope.defBaseX
+        : envelope.defBaseX +
+          (outfieldIdx / (outfieldCount - 1)) * (envelope.fwdMaxX - envelope.defBaseX);
+
+    const midIdx = roleKind === 'mid' ? outfieldIdx - 1 : 0;
+    const layout = resolveLineStagger(
+      roleKind,
+      countInLine,
+      midIdx,
+      totalMidLines,
+      fwdCount
+    );
+    const lineRoles = rolesByLine[lineIdx] || [];
 
     for (let i = 0; i < countInLine; i++) {
-      // Spread vertically between y=14 and y=86
-      const y =
-        countInLine === 1
-          ? 50
-          : Number((15 + (i / (countInLine - 1)) * 70).toFixed(1));
+      const role = lineRoles[i] || { dorsal: canonicalSlots.length + 1, posicion: 'JUG' };
+      const dx = (layout.dxValues[i] ?? 0) * envelope.staggerScale;
+      const rawX = isGk ? baseX : baseX + dx;
+      const clampedX = isGk
+        ? rawX
+        : Math.max(envelope.minOutfieldX, Math.min(envelope.maxOutfieldX, rawX));
+      const y = layout.yValues[i] ?? 50;
 
-      positions.push({
-        dorsal: dorsalCounter,
-        posicion: countInLine === 1 && lineIdx === 0 ? 'ARQ' : `${labelPrefix}`,
-        x,
-        y,
+      canonicalSlots.push({
+        dorsal: role.dorsal,
+        posicion: role.posicion,
+        x: Number(clampedX.toFixed(1)),
+        y: Number(y.toFixed(1)),
       });
-      dorsalCounter++;
     }
   });
 
-  return positions;
+  const mirror = shouldMirrorFormation(
+    modalidad,
+    options.team ?? 'A',
+    Boolean(options.isPitchFlipped)
+  );
+  return canonicalSlots.map((slot) => applyMirrorToSlot(slot, mirror));
+}
+
+function projectCanonicalSlotsToPitchMode(
+  slots: ReadonlyArray<FormationSlot>,
+  pitchMode: PitchMode
+): FormationSlot[] {
+  const envelope = getCanonicalPitchEnvelope(pitchMode);
+  if (!isHalfPitchMode(pitchMode) && pitchMode !== 'area') {
+    return slots.map((s) => ({ ...s }));
+  }
+
+  const outfield = slots.filter((s) => s.dorsal !== 1 && s.posicion !== 'ARQ');
+  const minOutX = outfield.reduce((min, s) => Math.min(min, s.x), Infinity);
+  const maxOutX = outfield.reduce((max, s) => Math.max(max, s.x), -Infinity);
+  const needsProjection =
+    outfield.length > 0 &&
+    (minOutX < envelope.minOutfieldX || maxOutX > envelope.maxOutfieldX);
+
+  return slots.map((slot) => {
+    const isGk = slot.dorsal === 1 || slot.posicion === 'ARQ';
+    if (isGk) {
+      return { ...slot, x: envelope.gkX };
+    }
+    if (!needsProjection) {
+      return {
+        ...slot,
+        x: Number(
+          Math.max(envelope.minOutfieldX, Math.min(envelope.maxOutfieldX, slot.x)).toFixed(1)
+        ),
+      };
+    }
+    const span = maxOutX - minOutX;
+    const t = span > 0.5 ? (slot.x - minOutX) / span : 0;
+    const projectedX =
+      envelope.defBaseX + t * (envelope.fwdMaxX - envelope.defBaseX);
+    return {
+      ...slot,
+      x: Number(
+        Math.max(envelope.minOutfieldX, Math.min(envelope.maxOutfieldX, projectedX)).toFixed(1)
+      ),
+    };
+  });
 }
 
 /**
- * Applies a TacticalSystem to a team ('A' or 'B'), mapping players from the squad
- * (matching starters first, then others) or generating fallback tokens.
+ * Applies a TacticalSystem to a team ('A' or 'B'), projecting coordinates cleanly
+ * onto the active pitch surface (including Media Cancha out-of-box & Invertir campo)
+ * and matching squad players primarily by exact dorsal number.
  */
 export function applySystemToTeam(
   system: TacticalSystem,
   team: TeamId,
   squad: SquadPlayer[],
-  pitchMode: PitchMode
+  pitchMode: PitchMode,
+  isPitchFlipped = false,
+  numberingStyle: NumberingStyle = DEFAULT_NUMBERING_STYLE
 ): PitchPlayer[] {
+  const mirror = shouldMirrorFormation(pitchMode, team, isPitchFlipped);
+  const effectiveStyle = system.numberingStyle ?? numberingStyle;
+
+  let resolvedSlots: FormationSlot[];
+  if (!system.esPersonalizado && system.esquema.trim().length > 0) {
+    const parsed = parseFormationString(system.esquema, pitchMode, {
+      numberingStyle: effectiveStyle,
+      isPitchFlipped,
+      team,
+      systemModalidad: system.modalidad,
+    });
+    resolvedSlots =
+      parsed.length > 0
+        ? parsed
+        : projectCanonicalSlotsToPitchMode(system.posiciones, pitchMode).map((s) =>
+            applyMirrorToSlot(s, mirror)
+          );
+  } else {
+    resolvedSlots = projectCanonicalSlotsToPitchMode(system.posiciones, pitchMode).map((s) =>
+      applyMirrorToSlot(s, mirror)
+    );
+  }
+
   const teamRoster = squad
     .filter((p) => p.equipo === team && p.rolEntidad !== 'staff')
     .sort((a, b) => {
@@ -83,24 +973,39 @@ export function applySystemToTeam(
       return a.dorsal - b.dorsal;
     });
 
-  return system.posiciones.map((slot, index) => {
-    const matched = teamRoster[index];
-    // Mirror X for Team B (attacking right-to-left) unless it's half-pitch where Team B defends right side
-    const rawX = team === 'A' ? slot.x : Number((100 - slot.x).toFixed(1));
-    const isHalfPitch = pitchMode === 'media' || pitchMode === 'media_carriles';
-    const adjustedX =
-      isHalfPitch && team === 'B'
-        ? Number(Math.max(54, Math.min(93, 100 - slot.x * 0.65)).toFixed(1))
-        : rawX;
+  // Two-pass match: exact dorsal matches first, then unused roster fallbacks
+  const usedSquadIds = new Set<string>();
+  const matchedPerSlot: Array<SquadPlayer | undefined> = resolvedSlots.map((slot) => {
+    const exact = teamRoster.find(
+      (p) => !usedSquadIds.has(p.id) && p.dorsal === slot.dorsal
+    );
+    if (exact) {
+      usedSquadIds.add(exact.id);
+      return exact;
+    }
+    return undefined;
+  });
 
+  return resolvedSlots.map((slot, index) => {
+    let matched = matchedPerSlot[index];
+    if (!matched) {
+      matched = teamRoster.find((p) => !usedSquadIds.has(p.id));
+      if (matched) {
+        usedSquadIds.add(matched.id);
+      }
+    }
+
+    const defaultLabel = team === 'A' ? `Jugador ${slot.dorsal}` : `Rival ${slot.dorsal}`;
     return {
       id: matched ? matched.id : `${team}-sys-${slot.dorsal}-${index}`,
       dorsal: matched ? matched.dorsal : slot.dorsal,
-      nombre: matched ? matched.nombre : `${slot.posicion} ${slot.dorsal}`,
-      posicion: matched ? matched.posicion : slot.posicion,
+      nombre: matched ? matched.nombre : defaultLabel,
+      posicion: slot.posicion || matched?.posicion,
       equipo: team,
-      x: adjustedX,
-      y: team === 'A' ? slot.y : Number((100 - slot.y).toFixed(1)),
+      rolEntidad: 'jugador',
+      x: slot.x,
+      y: slot.y,
+      ...(matched?.fotoDataUrl ? { fotoDataUrl: matched.fotoDataUrl } : {}),
     };
   });
 }

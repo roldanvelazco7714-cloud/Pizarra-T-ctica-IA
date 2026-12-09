@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { Eye, EyeOff, UserMinus } from 'lucide-react';
 import { PitchPlayer, SquadPlayer, TeamAppearance, TeamId } from '../types/tactical';
 
 interface PlayerDockProps {
@@ -6,6 +7,9 @@ interface PlayerDockProps {
   squad: SquadPlayer[];
   playersOnPitch: PitchPlayer[];
   teamAppearance: TeamAppearance;
+  showPlayerNames: boolean;
+  onToggleShowPlayerNames: () => void;
+  onRemoveTeamFromPitch: (team: TeamId) => void;
   onStartDragPlayer: (
     player: SquadPlayer,
     clientX: number,
@@ -26,6 +30,9 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   squad,
   playersOnPitch,
   teamAppearance,
+  showPlayerNames,
+  onToggleShowPlayerNames,
+  onRemoveTeamFromPitch,
   onStartDragPlayer,
   onTogglePlayerOnPitch,
   onOpenSquadModal,
@@ -49,6 +56,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   const teamOnPitchCount = playersOnPitch.filter(
     (p) => p.equipo === team && p.rolEntidad !== 'staff'
   ).length;
+  const teamAnyOnPitchCount = playersOnPitch.filter((p) => p.equipo === team).length;
 
   const teamPlayers = squad.filter((p) => p.equipo === team && p.rolEntidad !== 'staff');
   const starters = teamPlayers
@@ -274,6 +282,55 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
         >
           {teamOnPitchCount}/11
         </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onToggleShowPlayerNames}
+        aria-pressed={showPlayerNames}
+        aria-label={
+          showPlayerNames
+            ? 'Ocultar etiquetas de nombre en cancha'
+            : 'Mostrar etiquetas de nombre en cancha'
+        }
+        title={
+          showPlayerNames
+            ? 'Ocultar nombres de jugadores en cancha'
+            : 'Mostrar nombres de jugadores en cancha'
+        }
+        className={`shrink-0 min-h-[28px] md:min-h-[32px] px-1.5 md:px-2 py-0.5 rounded-lg border text-[10px] md:text-[11px] font-bold flex items-center gap-1 whitespace-nowrap touch-manipulation transition-colors ${
+          showPlayerNames
+            ? 'bg-emerald-700/35 hover:bg-emerald-700/50 border-emerald-500/70 text-emerald-200'
+            : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-300'
+        }`}
+      >
+        {showPlayerNames ? (
+          <Eye className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+        ) : (
+          <EyeOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        )}
+        <span className="hidden sm:inline">Nombres:</span>
+        <span>{showPlayerNames ? 'ON' : 'OFF'}</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={teamAnyOnPitchCount === 0}
+        onClick={() => onRemoveTeamFromPitch(team)}
+        aria-label={`Quitar ${fixedTeamLabel} de la cancha`}
+        title={
+          teamAnyOnPitchCount === 0
+            ? `No hay fichas de ${fixedTeamLabel} en cancha`
+            : `Quitar ${fixedTeamLabel} de la cancha (deshacible con Deshacer)`
+        }
+        className={`shrink-0 min-h-[28px] md:min-h-[32px] px-1.5 md:px-2 py-0.5 rounded-lg border text-[10px] md:text-[11px] font-bold flex items-center gap-1 whitespace-nowrap touch-manipulation transition-colors ${
+          teamAnyOnPitchCount === 0
+            ? 'bg-slate-900/60 border-slate-800 text-slate-500 cursor-not-allowed'
+            : 'bg-slate-800/90 hover:bg-red-950/70 border-slate-700 hover:border-red-600/60 text-slate-200 hover:text-red-200'
+        }`}
+      >
+        <UserMinus className="w-3.5 h-3.5 shrink-0" />
+        <span>Quitar {team}</span>
       </button>
 
       <div

@@ -759,7 +759,8 @@ function drawPlayers(
   ctx: CanvasRenderingContext2D,
   players: Array<PitchPlayer & { alpha?: number }>,
   teamAppearance: TeamAppearance,
-  avatarImages?: ReadonlyMap<string, HTMLImageElement>
+  avatarImages?: ReadonlyMap<string, HTMLImageElement>,
+  showPlayerNames = false
 ) {
   for (const player of players) {
     const alpha = player.alpha ?? 1;
@@ -886,7 +887,7 @@ function drawPlayers(
       }
     }
 
-    const shortName = getDisplayPlayerName(player.nombre);
+    const shortName = showPlayerNames ? getDisplayPlayerName(player.nombre) : '';
     if (shortName) {
       ctx.font = `600 ${sv(10.5)}px system-ui, -apple-system, sans-serif`;
       const measuredW = ctx.measureText(shortName).width;
@@ -1139,7 +1140,13 @@ function renderInterpolatedBoard(
     scratch
   );
 
-  drawPlayers(ctx, sample.players, boardState.teamAppearance, avatarImages);
+  drawPlayers(
+    ctx,
+    sample.players,
+    boardState.teamAppearance,
+    avatarImages,
+    Boolean(boardState.showPlayerNames)
+  );
   drawBalls(ctx, sample.balls);
   drawTextAnnotationsDirect(ctx, sample.tEased >= 0.5 ? toFrame.textos : fromFrame.textos);
   drawStepBadge(ctx, displayStep, boardState.frames.length);
@@ -1180,7 +1187,8 @@ export function renderBoardSnapshotToDataUrl(
       ctx,
       frame.jugadores.map((p) => ({ ...p, alpha: 1 })),
       safeState.teamAppearance,
-      avatarImages
+      avatarImages,
+      Boolean(safeState.showPlayerNames)
     );
     drawBalls(
       ctx,

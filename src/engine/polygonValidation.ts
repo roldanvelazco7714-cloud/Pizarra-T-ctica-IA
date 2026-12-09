@@ -309,6 +309,7 @@ export function sanitizeBoardState(state: BoardState): BoardState {
     ...state,
     isPitchFlipped: Boolean(state.isPitchFlipped),
     showThirdsZones: Boolean(state.showThirdsZones),
+    showPlayerNames: Boolean(state.showPlayerNames),
     boardMode: state.boardMode === 'static' ? 'static' : 'animation',
     equipment,
     frames,

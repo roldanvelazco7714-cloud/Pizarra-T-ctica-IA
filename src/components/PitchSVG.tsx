@@ -87,6 +87,7 @@ interface PitchSVGProps {
   zones: PitchZone[];
   texts: PitchTextAnnotation[];
   teamAppearance: TeamAppearance;
+  showPlayerNames?: boolean;
   playerPhotos?: Readonly<Record<string, string>>;
   isPlaying: boolean;
   cleanCaptureMode?: boolean;
@@ -516,6 +517,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   zones,
   texts,
   teamAppearance,
+  showPlayerNames = false,
   playerPhotos,
   isPlaying,
   cleanCaptureMode = false,
@@ -2125,7 +2127,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                     </g>
                   )}
 
-                  {displayName && (
+                  {showPlayerNames && displayName && (
                     <g transform="translate(0, 26)">
                       <rect
                         x={-pillW / 2}

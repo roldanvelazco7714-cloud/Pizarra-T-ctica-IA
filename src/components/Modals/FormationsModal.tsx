@@ -1,16 +1,30 @@
 import React, { useState } from 'react';
-import { X, Plus, Trash2, Save, LayoutGrid, CheckCircle2 } from 'lucide-react';
+import {
+  X,
+  Plus,
+  Trash2,
+  Save,
+  LayoutGrid,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  UserMinus,
+} from 'lucide-react';
 import { PitchMode, PitchPlayer, TacticalSystem, TeamId } from '../../types/tactical';
 import { BASE_TACTICAL_SYSTEMS } from '../../data/defaultData';
-import { parseFormationString } from '../../utils/formations';
+import { parseFormationString, shouldMirrorFormation } from '../../utils/formations';
 
 interface FormationsModalProps {
   isOpen: boolean;
   onClose: () => void;
   pitchMode: PitchMode;
+  isPitchFlipped: boolean;
+  showPlayerNames: boolean;
   customSystems: TacticalSystem[];
   playersOnPitch: PitchPlayer[];
   onApplySystem: (system: TacticalSystem, team: TeamId) => void;
+  onToggleShowPlayerNames: () => void;
+  onRemoveTeamFromPitch: (team: TeamId) => void;
   onSaveCustomSystem: (system: TacticalSystem) => void;
   onDeleteCustomSystem: (id: string) => void;
 }
@@ -19,9 +33,13 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
   isOpen,
   onClose,
   pitchMode,
+  isPitchFlipped,
+  showPlayerNames,
   customSystems,
   playersOnPitch,
   onApplySystem,
+  onToggleShowPlayerNames,
+  onRemoveTeamFromPitch,
   onSaveCustomSystem,
   onDeleteCustomSystem,
 }) => {
@@ -34,9 +52,15 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
 
   const f11Systems = BASE_TACTICAL_SYSTEMS.filter((s) => s.modalidad === 'f11');
   const f9Systems = BASE_TACTICAL_SYSTEMS.filter((s) => s.modalidad === 'f9');
+  const countA = playersOnPitch.filter((p) => p.equipo === 'A').length;
+  const countB = playersOnPitch.filter((p) => p.equipo === 'B').length;
 
   const handleApplyFreeScheme = () => {
-    const positions = parseFormationString(customScheme, pitchMode);
+    const positions = parseFormationString(customScheme, pitchMode, {
+      isPitchFlipped,
+      team: targetTeam,
+      numberingStyle: 'ARG',
+    });
     if (positions.length === 0) return;
 
     const tempSystem: TacticalSystem = {
@@ -44,11 +68,22 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
       nombre: customName.trim() || `Esquema ${customScheme}`,
       esquema: customScheme.trim(),
       modalidad: 'custom',
-      esPersonalizado: true,
+      esPersonalizado: false,
+      numberingStyle: 'ARG',
       posiciones: positions,
     };
     onApplySystem(tempSystem, targetTeam);
-    setFeedback(`Esquema ${customScheme} aplicado a Equipo ${targetTeam}. Puedes acomodar las fichas en cancha y guardarlo.`);
+    setFeedback(
+      `Esquema ${customScheme} con numeración argentina aplicado a Equipo ${targetTeam}.`
+    );
+    setTimeout(() => setFeedback(null), 3500);
+  };
+
+  const handleRemoveTeam = (team: TeamId) => {
+    onRemoveTeamFromPitch(team);
+    setFeedback(
+      `Equipo ${team} retirado de la cancha. Puedes revertirlo con Deshacer.`
+    );
     setTimeout(() => setFeedback(null), 3500);
   };
 
@@ -59,16 +94,17 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
       return;
     }
 
+    const wasMirrored = shouldMirrorFormation(pitchMode, targetTeam, isPitchFlipped);
     const name = customName.trim() || `Mi ${customScheme.trim() || 'Parado'} (${targetTeam})`;
     const normalizedPositions = teamPlayers
       .slice()
-      .sort((a, b) => a.x - b.x)
+      .sort((a, b) => (wasMirrored ? b.x - a.x : a.x - b.x))
       .map((p) => ({
         dorsal: p.dorsal,
         posicion: p.posicion || 'JUG',
-        // Store left-to-right relative coordinates
-        x: targetTeam === 'A' ? p.x : Number((100 - p.x).toFixed(1)),
-        y: targetTeam === 'A' ? p.y : Number((100 - p.y).toFixed(1)),
+        // Store canonical left-to-right coordinates
+        x: wasMirrored ? Number((100 - p.x).toFixed(1)) : p.x,
+        y: wasMirrored ? Number((100 - p.y).toFixed(1)) : p.y,
       }));
 
     const newSys: TacticalSystem = {
@@ -77,6 +113,7 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
       esquema: customScheme.trim() || `${teamPlayers.length} jug.`,
       modalidad: 'custom',
       esPersonalizado: true,
+      numberingStyle: 'ARG',
       posiciones: normalizedPositions,
     };
 
@@ -132,7 +169,7 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
             <div>
               <h2 className="text-base font-bold text-white">Sistemas Tácticos y Creador Libre</h2>
               <p className="text-xs text-slate-400">
-                Plantillas Fútbol 11, Fútbol 9 y creador personalizado en localStorage
+                Plantillas Fútbol 11, Fútbol 9, numeración argentina (ARG) y creador libre
               </p>
             </div>
           </div>
@@ -171,6 +208,56 @@ export const FormationsModal: React.FC<FormationsModalProps> = ({
               }`}
             >
               Equipo B (Rival)
+            </button>
+          </div>
+        </div>
+
+        {/* Independent Team & Name Label Controls */}
+        <div className="px-4 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-900/80">
+          <button
+            type="button"
+            onClick={onToggleShowPlayerNames}
+            aria-pressed={showPlayerNames}
+            className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold border flex items-center gap-1.5 touch-manipulation transition-colors ${
+              showPlayerNames
+                ? 'bg-emerald-700/35 hover:bg-emerald-700/50 border-emerald-500 text-emerald-200'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+            }`}
+          >
+            {showPlayerNames ? (
+              <Eye className="w-3.5 h-3.5 text-emerald-300" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span>Nombres en cancha: {showPlayerNames ? 'ON' : 'OFF'}</span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={countA === 0}
+              onClick={() => handleRemoveTeam('A')}
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center gap-1 touch-manipulation transition-colors ${
+                countA === 0
+                  ? 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-slate-800 hover:bg-red-950/70 border-slate-700 hover:border-red-600/60 text-slate-200 hover:text-red-200'
+              }`}
+            >
+              <UserMinus className="w-3.5 h-3.5" />
+              <span>Quitar A ({countA})</span>
+            </button>
+            <button
+              type="button"
+              disabled={countB === 0}
+              onClick={() => handleRemoveTeam('B')}
+              className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold border flex items-center gap-1 touch-manipulation transition-colors ${
+                countB === 0
+                  ? 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
+                  : 'bg-slate-800 hover:bg-red-950/70 border-slate-700 hover:border-red-600/60 text-slate-200 hover:text-red-200'
+              }`}
+            >
+              <UserMinus className="w-3.5 h-3.5" />
+              <span>Quitar B ({countB})</span>
             </button>
           </div>
         </div>

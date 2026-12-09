@@ -536,6 +536,7 @@ export interface CompileAiScenarioOptions {
   activePitchMode?: PitchMode;
   isPitchFlipped?: boolean;
   showThirdsZones?: boolean;
+  showPlayerNames?: boolean;
   existingEquipment?: ReadonlyArray<PitchEquipment>;
   teamAppearance?: TeamAppearance;
   allowedEquipmentTypes?: ReadonlyArray<EquipmentType>;
@@ -851,6 +852,7 @@ export function compileAiScenarioToBoardState(
     pitchMode,
     isPitchFlipped,
     showThirdsZones: Boolean(scenario.dividirEnTercios || options.showThirdsZones),
+    showPlayerNames: Boolean(options.showPlayerNames),
     boardMode: safeFrames.length > 1 ? 'animation' : 'static',
     equipment,
     frames: safeFrames,

@@ -181,12 +181,15 @@ export interface AnimationFrame {
   textos?: PitchTextAnnotation[];
 }
 
+export type NumberingStyle = 'ARG' | 'ESP';
+
 export interface TacticalSystem {
   id: string;
   nombre: string;
   esquema: string; // e.g. "1-4-3-3" or "1-3-3-2"
   modalidad: 'f11' | 'f9' | 'custom';
   esPersonalizado: boolean;
+  numberingStyle?: NumberingStyle;
   posiciones: Array<{
     dorsal: number;
     posicion: string;
@@ -208,6 +211,7 @@ export interface BoardState {
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
   showThirdsZones?: boolean;
+  showPlayerNames?: boolean;
   boardMode?: BoardWorkMode; // 'static' (free canvas) vs 'animation' (timeline keyframes)
   equipment: PitchEquipment[];
   frames: AnimationFrame[];

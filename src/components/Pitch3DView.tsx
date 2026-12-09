@@ -25,6 +25,7 @@ import {
   getBasePitchMode,
   isHalfOrAreaMode,
 } from '../utils/pitchOverlays';
+import { getDisplayPlayerName } from '../utils/coordinates';
 import { drawTacticalArrowCanvas, getTriangleVertices } from '../utils/drawingGeometry';
 
 export type CameraPreset3D = 'aerea' | 'tribuna' | 'cesped';
@@ -59,6 +60,7 @@ interface Pitch3DViewProps {
   arrows: PitchArrow[];
   zones: PitchZone[];
   teamAppearance: TeamAppearance;
+  showPlayerNames?: boolean;
   isPlaying: boolean;
 }
 
@@ -427,30 +429,34 @@ function createBadgeSprite(
   label: string,
   bgColor: string,
   textColor: string,
-  isStaff: boolean
+  isStaff: boolean,
+  nameLabel?: string
 ): THREE.Sprite {
   const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
+  const hasName = Boolean(nameLabel);
+  c.width = hasName ? 256 : 128;
+  c.height = hasName ? 192 : 128;
   const ctx = c.getContext('2d')!;
-  ctx.clearRect(0, 0, 128, 128);
+  ctx.clearRect(0, 0, c.width, c.height);
+
+  const cx = hasName ? 128 : 64;
 
   if (isStaff) {
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = bgColor;
     ctx.lineWidth = 10;
     ctx.beginPath();
-    ctx.roundRect(14, 14, 100, 100, 22);
+    ctx.roundRect(cx - 50, 14, 100, 100, 22);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(34, 14, 60, 12);
+    ctx.fillRect(cx - 30, 14, 60, 12);
   } else {
     ctx.fillStyle = bgColor;
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 8;
     ctx.beginPath();
-    ctx.arc(64, 64, 50, 0, Math.PI * 2);
+    ctx.arc(cx, 64, 50, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   }
@@ -459,13 +465,35 @@ function createBadgeSprite(
   ctx.font = `900 ${isStaff ? 38 : 48}px system-ui, -apple-system, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(label, 64, 68);
+  ctx.fillText(label, cx, 68);
+
+  if (nameLabel) {
+    ctx.font = '700 26px system-ui, -apple-system, sans-serif';
+    const textW = ctx.measureText(nameLabel).width;
+    const pillW = Math.min(244, Math.max(118, textW + 32));
+    const pillH = 42;
+    const rx = cx - pillW / 2;
+    const ry = 128;
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(rx, ry, pillW, pillH, 12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(nameLabel, cx, ry + pillH / 2 + 1);
+  }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.8, 2.8, 1);
+  if (hasName) {
+    sprite.scale.set(5.6, 4.2, 1);
+  } else {
+    sprite.scale.set(2.8, 2.8, 1);
+  }
   return sprite;
 }
 
@@ -533,7 +561,8 @@ function populateEntitiesGroup(
   snapImmediately: boolean,
   ballTexture: THREE.Texture | null,
   prevFrameBalls?: ReadonlyArray<PitchBall>,
-  isFinalFrame = false
+  isFinalFrame = false,
+  showPlayerNames = false
 ): void {
   clearGroupWithDispose(group);
   dynamicTargets.clear();
@@ -583,8 +612,15 @@ function populateEntitiesGroup(
     figure.add(head);
 
     const badgeLabel = isStaff ? p.sigla || p.posicion || 'DT' : String(p.dorsal);
-    const sprite = createBadgeSprite(badgeLabel, fillHex, textHex, isStaff);
-    sprite.position.set(0, 4.3, 0);
+    const nameLabel = showPlayerNames ? getDisplayPlayerName(p.nombre) : '';
+    const sprite = createBadgeSprite(
+      badgeLabel,
+      fillHex,
+      textHex,
+      isStaff,
+      nameLabel || undefined
+    );
+    sprite.position.set(0, nameLabel ? 4.55 : 4.3, 0);
     figure.add(sprite);
 
     const tx = normToWorldX(p.x);
@@ -748,6 +784,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       arrows,
       zones,
       teamAppearance,
+      showPlayerNames = false,
       isPlaying,
     },
     ref
@@ -779,6 +816,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       arrows,
       zones,
       teamAppearance,
+      showPlayerNames,
       isPlaying,
       preset,
     });
@@ -794,6 +832,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
       arrows,
       zones,
       teamAppearance,
+      showPlayerNames,
       isPlaying,
       preset,
     };
@@ -851,6 +890,7 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
             showThirdsZones: thirds,
             equipment: eqList,
             teamAppearance: appearance,
+            showPlayerNames: showNames,
           } = latestPropsRef.current;
 
           const sample = resolveInterpolatedSample(
@@ -920,7 +960,10 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
               new Map(),
               targets,
               true,
-              ballTextureRef.current
+              ballTextureRef.current,
+              undefined,
+              false,
+              Boolean(showNames)
             );
             for (const b of sample.balls) {
               const entry = targets.get(`b:${b.id}`);
@@ -961,7 +1004,8 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
             true,
             ballTextureRef.current,
             live.prevFrameBalls,
-            live.isFinalFrame
+            live.isFinalFrame,
+            Boolean(live.showPlayerNames)
           );
           renderer.render(scene, camera);
         },
@@ -1200,9 +1244,10 @@ export const Pitch3DView = forwardRef<Pitch3DViewHandle, Pitch3DViewProps>(
         false,
         ballTextureRef.current,
         prevFrameBalls,
-        isFinalFrame
+        isFinalFrame,
+        showPlayerNames
       );
-    }, [players, balls, equipment, teamAppearance, prevFrameBalls, isFinalFrame]);
+    }, [players, balls, equipment, teamAppearance, prevFrameBalls, isFinalFrame, showPlayerNames]);
 
     return (
       <div className="relative w-full h-full min-h-0 rounded-xl overflow-hidden border border-emerald-900/70 shadow-2xl bg-slate-950">

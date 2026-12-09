@@ -844,6 +844,67 @@ export function applyTeamFormationInState(
   }));
 }
 
+/**
+ * Toggles visibility of player name labels across 2D, 3D, and exporters.
+ */
+export function toggleShowPlayerNamesInState(
+  state: BoardState,
+  nextValue?: boolean
+): BoardState {
+  return {
+    ...state,
+    showPlayerNames:
+      typeof nextValue === 'boolean' ? nextValue : !Boolean(state.showPlayerNames),
+  };
+}
+
+/**
+ * Removes all pitch tokens of the specified team in the active frame without
+ * altering the opposing team, balls, equipment, arrows, zones, or texts.
+ */
+export function removeTeamFromBoardState(
+  state: BoardState,
+  team: TeamId
+): { nextState: BoardState; removedPlayers: PitchPlayer[]; frameId: string } {
+  const active = state.frames[state.activeFrameIndex];
+  if (!active) {
+    return { nextState: state, removedPlayers: [], frameId: '' };
+  }
+  const removedPlayers = active.jugadores.filter((p) => p.equipo === team);
+  if (removedPlayers.length === 0) {
+    return { nextState: state, removedPlayers: [], frameId: active.id };
+  }
+  const nextState = updateFrameAt(state, state.activeFrameIndex, (frame) => ({
+    ...frame,
+    jugadores: frame.jugadores.filter((p) => p.equipo !== team),
+  }));
+  return { nextState, removedPlayers, frameId: active.id };
+}
+
+/**
+ * Restores previously removed team tokens back into their origin frame without
+ * overwriting existing tokens or affecting the opposing team.
+ */
+export function restoreTeamToBoardState(
+  state: BoardState,
+  frameId: string,
+  playersToRestore: ReadonlyArray<PitchPlayer>
+): BoardState {
+  if (playersToRestore.length === 0) return state;
+  const targetIdx = state.frames.findIndex((f) => f.id === frameId);
+  const resolvedIdx = targetIdx >= 0 ? targetIdx : state.activeFrameIndex;
+  return updateFrameAt(state, resolvedIdx, (frame) => {
+    const existingIds = new Set(frame.jugadores.map((p) => p.id));
+    const uniqueRestored = playersToRestore
+      .filter((p) => !existingIds.has(p.id))
+      .map((p) => ({ ...p }));
+    return {
+      ...frame,
+      jugadores: [...frame.jugadores, ...uniqueRestored],
+    };
+  });
+}
+
 export function rotateEquipmentInState(
   state: BoardState,
   equipmentId: string,
@@ -872,6 +933,7 @@ export function createPristineBoardState(
   return {
     pitchMode,
     isPitchFlipped: false,
+    showPlayerNames: false,
     boardMode,
     equipment: [],
     teamAppearance: { ...teamAppearance },

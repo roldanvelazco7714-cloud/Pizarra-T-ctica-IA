@@ -81,11 +81,13 @@ function hexToRgb(hex: string, fallback: [number, number, number]): [number, num
 export function scenarioToBoardState(
   scenario: GeminiScenario,
   teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
-  isPitchFlipped = false
+  isPitchFlipped = false,
+  showPlayerNames = false
 ): BoardState {
   return compileAiScenarioToBoardState(scenario, {
     activePitchMode: scenario.tipoCancha || 'f11',
     isPitchFlipped,
+    showPlayerNames,
     teamAppearance,
   });
 }

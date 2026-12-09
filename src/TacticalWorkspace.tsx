@@ -29,6 +29,7 @@ import {
   GeminiScenario,
   PitchArrow,
   PitchMode,
+  PitchPlayer,
   PitchTextAnnotation,
   PitchZone,
   SavedExercise,
@@ -57,6 +58,8 @@ import {
   movePlayerInState,
   moveTextAnnotationInState,
   placeSquadPlayerInState,
+  removeTeamFromBoardState,
+  restoreTeamToBoardState,
   rotateEquipmentInState,
   scaleEquipmentInState,
   setBallTrajectoryInState,
@@ -64,6 +67,7 @@ import {
   toggleBallAnchorInState,
   toggleEquipmentAnchorInState,
   togglePlayerAnchorInState,
+  toggleShowPlayerNamesInState,
   toggleTextAnchorInState,
   updateArrowInState,
   updateZoneInState,
@@ -137,6 +141,15 @@ const UpgradeProModal = lazy(() =>
     default: m.UpgradeProModal,
   }))
 );
+
+type WorkspaceUndoEntry =
+  | { kind: 'restore-team'; frameId: string; team: TeamId; players: PitchPlayer[] }
+  | { kind: 'drawing' };
+
+type ToastPayload = {
+  message: string;
+  canUndo?: boolean;
+};
 
 type ExternalDragPayload =
   | {
@@ -232,7 +245,7 @@ export function TacticalWorkspace() {
   const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
 
   // Misc UI Feedback
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastPayload | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -246,20 +259,28 @@ export function TacticalWorkspace() {
 
   const videoAbortRef = useRef<AbortController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const undoStackRef = useRef<WorkspaceUndoEntry[]>([]);
   const boardContainerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const pitch3DRef = useRef<Pitch3DViewHandle>(null);
 
-  const showToast = useCallback((msg: string) => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    setToast(msg);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-      toastTimerRef.current = null;
-    }, 2800);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, options?: { canUndo?: boolean; durationMs?: number }) => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const nextToast: ToastPayload = {
+        message: msg,
+        canUndo: options?.canUndo,
+      };
+      setToast(nextToast);
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((prev) => (prev === nextToast ? null : prev));
+        toastTimerRef.current = null;
+      }, options?.durationMs ?? (options?.canUndo ? 5000 : 2800));
+    },
+    []
+  );
 
   const clearSelectionOnPlaybackStart = useCallback(() => {
     setSelectedItem(null);
@@ -541,8 +562,14 @@ export function TacticalWorkspace() {
     setBoardState((prev) => moveEquipmentInState(prev, id, x, y));
   }, []);
 
+  const pushUndoEntry = useCallback((entry: WorkspaceUndoEntry) => {
+    const next = [...undoStackRef.current, entry];
+    undoStackRef.current = next.length > 40 ? next.slice(next.length - 40) : next;
+  }, []);
+
   const handleAddArrow = useCallback(
     (arrow: Omit<AnimationFrame['flechas'][number], 'id'>) => {
+      pushUndoEntry({ kind: 'drawing' });
       updateActiveFrame((f) => ({
         ...f,
         flechas: [
@@ -551,14 +578,15 @@ export function TacticalWorkspace() {
         ],
       }));
     },
-    [updateActiveFrame]
+    [pushUndoEntry, updateActiveFrame]
   );
 
   const handleAddZone = useCallback(
     (zone: Omit<AnimationFrame['zonas'][number], 'id'>) => {
+      pushUndoEntry({ kind: 'drawing' });
       setBoardState((prev) => addValidatedZoneToState(prev, zone));
     },
-    []
+    [pushUndoEntry]
   );
 
   const handleUpdateZone = useCallback((zone: PitchZone) => {
@@ -571,9 +599,10 @@ export function TacticalWorkspace() {
 
   const handleAddText = useCallback(
     (textDraft: Omit<PitchTextAnnotation, 'id'>) => {
+      pushUndoEntry({ kind: 'drawing' });
       setBoardState((prev) => addTextAnnotationToState(prev, textDraft));
     },
-    []
+    [pushUndoEntry]
   );
 
   const handleMoveText = useCallback((id: string, x: number, y: number) => {
@@ -638,6 +667,14 @@ export function TacticalWorkspace() {
   );
 
   const handleUndoDrawing = useCallback(() => {
+    const top = undoStackRef.current.pop();
+    if (top && top.kind === 'restore-team') {
+      stopPlayback();
+      setBoardState((prev) => restoreTeamToBoardState(prev, top.frameId, top.players));
+      showToast(`Equipo ${top.team} restaurado en cancha`);
+      return;
+    }
+
     updateActiveFrame((f) => {
       if (f.textos && f.textos.length > 0) {
         return { ...f, textos: f.textos.slice(0, -1) };
@@ -650,11 +687,71 @@ export function TacticalWorkspace() {
       }
       return f;
     });
-  }, [updateActiveFrame]);
+  }, [stopPlayback, showToast, updateActiveFrame]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleUndoDrawing();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndoDrawing]);
 
   const handleClearDrawings = useCallback(() => {
+    undoStackRef.current = undoStackRef.current.filter((e) => e.kind !== 'drawing');
     updateActiveFrame((f) => ({ ...f, flechas: [], zonas: [], textos: [] }));
   }, [updateActiveFrame]);
+
+  const handleToggleShowPlayerNames = useCallback(() => {
+    const nextVisible = !Boolean(boardState.showPlayerNames);
+    setBoardState((prev) => toggleShowPlayerNamesInState(prev, nextVisible));
+    showToast(
+      nextVisible
+        ? 'Nombres de jugadores visibles en cancha'
+        : 'Nombres de jugadores ocultos (solo dorsal)'
+    );
+  }, [boardState.showPlayerNames, showToast]);
+
+  const handleRemoveTeamFromPitch = useCallback(
+    (team: TeamId) => {
+      stopPlayback();
+      const preview = removeTeamFromBoardState(boardState, team);
+      if (preview.removedPlayers.length === 0) {
+        showToast(`No hay fichas del Equipo ${team} en cancha`);
+        return;
+      }
+
+      const removedIds = new Set(preview.removedPlayers.map((p) => p.id));
+      setSelectedItem((prev) =>
+        prev?.kind === 'player' && removedIds.has(prev.id) ? null : prev
+      );
+      pushUndoEntry({
+        kind: 'restore-team',
+        frameId: preview.frameId,
+        team,
+        players: preview.removedPlayers,
+      });
+      setBoardState((prev) => removeTeamFromBoardState(prev, team).nextState);
+      showToast(`Equipo ${team} retirado de la cancha`, {
+        canUndo: true,
+        durationMs: 5000,
+      });
+    },
+    [boardState, pushUndoEntry, showToast, stopPlayback]
+  );
 
   const handleSelectTool = useCallback((t: ToolMode) => {
     setPlacementEquipment(null);
@@ -795,7 +892,14 @@ export function TacticalWorkspace() {
   // Apply Tactical System
   const handleApplySystem = (system: TacticalSystem, team: TeamId) => {
     stopPlayback();
-    const placed = applySystemToTeam(system, team, squad, boardState.pitchMode);
+    const placed = applySystemToTeam(
+      system,
+      team,
+      squad,
+      boardState.pitchMode,
+      Boolean(boardState.isPitchFlipped),
+      system.numberingStyle ?? 'ARG'
+    );
     setBoardState((prev) => applyTeamFormationInState(prev, team, placed));
     showToast(`Sistema ${system.esquema} aplicado a Equipo ${team}`);
   };
@@ -995,6 +1099,7 @@ export function TacticalWorkspace() {
   // Deterministic Total Reset (Directive 8)
   const handleTotalDeterministicReset = useCallback(() => {
     stopPlayback();
+    undoStackRef.current = [];
     setSelectedItem(null);
     setExternalDrag(null);
     setToolMode('mover');
@@ -1079,6 +1184,7 @@ export function TacticalWorkspace() {
           activePitchMode: prev.pitchMode,
           isPitchFlipped: Boolean(prev.isPitchFlipped),
           showThirdsZones: Boolean(prev.showThirdsZones),
+          showPlayerNames: Boolean(prev.showPlayerNames),
           existingEquipment: prev.equipment,
           teamAppearance: prev.teamAppearance,
         })
@@ -1225,7 +1331,11 @@ export function TacticalWorkspace() {
                 isPitchFlipped={Boolean(boardState.isPitchFlipped)}
                 showThirdsZones={Boolean(boardState.showThirdsZones)}
                 onChange={(mode: PitchMode) =>
-                  setBoardState((prev) => ({ ...prev, pitchMode: mode }))
+                  setBoardState((prev) => ({
+                    ...prev,
+                    pitchMode: mode,
+                    ...(isHalfOrAreaMode(mode) ? {} : { isPitchFlipped: false }),
+                  }))
                 }
                 onTogglePitchFlip={handleTogglePitchFlip}
                 onToggleThirdsZones={handleToggleThirdsZones}
@@ -1451,6 +1561,9 @@ export function TacticalWorkspace() {
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}
+            showPlayerNames={Boolean(boardState.showPlayerNames)}
+            onToggleShowPlayerNames={handleToggleShowPlayerNames}
+            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
             onStartDragPlayer={handleStartDragPlayer}
             onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
             onOpenSquadModal={handleOpenSquadModal}
@@ -1479,6 +1592,7 @@ export function TacticalWorkspace() {
                   arrows={currentFrame.flechas}
                   zones={currentFrame.zonas}
                   teamAppearance={boardState.teamAppearance}
+                  showPlayerNames={Boolean(boardState.showPlayerNames)}
                   isPlaying={isPlaying}
                 />
               </Suspense>
@@ -1507,6 +1621,7 @@ export function TacticalWorkspace() {
                 zones={currentFrame.zonas}
                 texts={currentFrame.textos || []}
                 teamAppearance={boardState.teamAppearance}
+                showPlayerNames={Boolean(boardState.showPlayerNames)}
                 playerPhotos={playerPhotos}
                 isPlaying={isPlaying}
                 cleanCaptureMode={isCapturingClean || isExportingVideo}
@@ -1769,9 +1884,25 @@ export function TacticalWorkspace() {
 
             {/* Toast Notification */}
             {toast && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-emerald-500/60 text-emerald-200 px-3.5 py-2 rounded-full shadow-xl text-xs font-semibold flex items-center gap-2 pointer-events-none">
+              <div
+                className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-emerald-500/60 text-emerald-200 px-3.5 py-2 rounded-full shadow-xl text-xs font-semibold flex items-center gap-2 ${
+                  toast.canUndo ? 'pointer-events-auto' : 'pointer-events-none'
+                }`}
+              >
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{toast}</span>
+                <span>{toast.message}</span>
+                {toast.canUndo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToast(null);
+                      handleUndoDrawing();
+                    }}
+                    className="ml-1 px-2.5 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold touch-manipulation"
+                  >
+                    Deshacer
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1782,6 +1913,9 @@ export function TacticalWorkspace() {
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}
+            showPlayerNames={Boolean(boardState.showPlayerNames)}
+            onToggleShowPlayerNames={handleToggleShowPlayerNames}
+            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
             onStartDragPlayer={handleStartDragPlayer}
             onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
             onOpenSquadModal={handleOpenSquadModal}
@@ -1943,9 +2077,13 @@ export function TacticalWorkspace() {
             isOpen={formationsModalOpen}
             onClose={() => setFormationsModalOpen(false)}
             pitchMode={boardState.pitchMode}
+            isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+            showPlayerNames={Boolean(boardState.showPlayerNames)}
             customSystems={customSystems}
             playersOnPitch={currentFrame.jugadores}
             onApplySystem={handleApplySystem}
+            onToggleShowPlayerNames={handleToggleShowPlayerNames}
+            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
             onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
             onDeleteCustomSystem={(id) =>
               setCustomSystems((prev) => prev.filter((s) => s.id !== id))

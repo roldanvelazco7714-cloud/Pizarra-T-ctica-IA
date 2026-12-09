@@ -5,7 +5,7 @@ import {
   TacticalSystem,
   TeamAppearance,
 } from '../types/tactical';
-import { parseFormationString } from '../utils/formations';
+import { applySystemToTeam, parseFormationString } from '../utils/formations';
 
 export const DEFAULT_TEAM_APPEARANCE: TeamAppearance = {
   nombreA: 'Equipo A',
@@ -47,17 +47,17 @@ export const DEFAULT_SQUAD: SquadPlayer[] = [
   { id: 'A15', dorsal: 15, nombre: 'Jugador 15', posicion: 'DC', equipo: 'A', esTitular: false, rolEntidad: 'jugador' },
   ...DEFAULT_STAFF_A,
 
-  // Equipo B / Rival (11 Titulares + 2 Suplentes + Cuerpo Técnico)
+  // Equipo B / Rival (11 Titulares + 2 Suplentes + Cuerpo Técnico — Numeración Argentina)
   { id: 'B1', dorsal: 1, nombre: 'Rival 1', posicion: 'ARQ', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B2', dorsal: 2, nombre: 'Rival 2', posicion: 'LD', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B3', dorsal: 3, nombre: 'Rival 3', posicion: 'DFC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B4', dorsal: 4, nombre: 'Rival 4', posicion: 'DFC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B5', dorsal: 5, nombre: 'Rival 5', posicion: 'LI', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B6', dorsal: 6, nombre: 'Rival 6', posicion: 'MCD', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B7', dorsal: 8, nombre: 'Rival 8', posicion: 'MC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B8', dorsal: 10, nombre: 'Rival 10', posicion: 'MC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B9', dorsal: 7, nombre: 'Rival 7', posicion: 'ED', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
-  { id: 'B10', dorsal: 9, nombre: 'Rival 9', posicion: 'DC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B2', dorsal: 2, nombre: 'Rival 2', posicion: 'DFC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B3', dorsal: 3, nombre: 'Rival 3', posicion: 'LI', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B4', dorsal: 4, nombre: 'Rival 4', posicion: 'LD', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B5', dorsal: 5, nombre: 'Rival 5', posicion: 'MCD', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B6', dorsal: 6, nombre: 'Rival 6', posicion: 'DFC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B7', dorsal: 7, nombre: 'Rival 7', posicion: 'ED', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B8', dorsal: 8, nombre: 'Rival 8', posicion: 'MC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B9', dorsal: 9, nombre: 'Rival 9', posicion: 'DC', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
+  { id: 'B10', dorsal: 10, nombre: 'Rival 10', posicion: 'MCO', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
   { id: 'B11', dorsal: 11, nombre: 'Rival 11', posicion: 'EI', equipo: 'B', esTitular: true, rolEntidad: 'jugador' },
   { id: 'B12', dorsal: 15, nombre: 'Rival 15', posicion: 'MC', equipo: 'B', esTitular: false, rolEntidad: 'jugador' },
   { id: 'B13', dorsal: 19, nombre: 'Rival 19', posicion: 'DC', equipo: 'B', esTitular: false, rolEntidad: 'jugador' },
@@ -72,7 +72,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-4-3-3',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-4-3-3', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-4-3-3', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f11-1442',
@@ -80,7 +84,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-4-4-2',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-4-4-2', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-4-4-2', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f11-14231',
@@ -88,7 +96,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-4-2-3-1',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-4-2-3-1', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-4-2-3-1', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f11-1352',
@@ -96,7 +108,35 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-3-5-2',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-3-5-2', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-5-2', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
+  },
+  {
+    id: 'sys-f11-1343',
+    nombre: '1-3-4-3 Ofensivo',
+    esquema: '1-3-4-3',
+    modalidad: 'f11',
+    esPersonalizado: false,
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-4-3', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
+  },
+  {
+    id: 'sys-f11-13421',
+    nombre: '1-3-4-2-1 Carrileros',
+    esquema: '1-3-4-2-1',
+    modalidad: 'f11',
+    esPersonalizado: false,
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-4-2-1', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f11-1532',
@@ -104,7 +144,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-5-3-2',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-5-3-2', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-5-3-2', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f11-14141',
@@ -112,7 +156,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-4-1-4-1',
     modalidad: 'f11',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-4-1-4-1', 'f11'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-4-1-4-1', 'f11', {
+      systemModalidad: 'f11',
+      numberingStyle: 'ARG',
+    }),
   },
 
   // Fútbol 9
@@ -122,7 +170,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-3-3-2',
     modalidad: 'f9',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-3-3-2', 'f9'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-3-2', 'f9', {
+      systemModalidad: 'f9',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f9-1323',
@@ -130,7 +182,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-3-2-3',
     modalidad: 'f9',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-3-2-3', 'f9'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-2-3', 'f9', {
+      systemModalidad: 'f9',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f9-1242',
@@ -138,7 +194,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-2-4-2',
     modalidad: 'f9',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-2-4-2', 'f9'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-2-4-2', 'f9', {
+      systemModalidad: 'f9',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f9-1341',
@@ -146,7 +206,11 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-3-4-1',
     modalidad: 'f9',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-3-4-1', 'f9'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-3-4-1', 'f9', {
+      systemModalidad: 'f9',
+      numberingStyle: 'ARG',
+    }),
   },
   {
     id: 'sys-f9-12321',
@@ -154,13 +218,18 @@ export const BASE_TACTICAL_SYSTEMS: TacticalSystem[] = [
     esquema: '1-2-3-2-1',
     modalidad: 'f9',
     esPersonalizado: false,
-    posiciones: parseFormationString('1-2-3-2-1', 'f9'),
+    numberingStyle: 'ARG',
+    posiciones: parseFormationString('1-2-3-2-1', 'f9', {
+      systemModalidad: 'f9',
+      numberingStyle: 'ARG',
+    }),
   },
 ];
 
 export const INITIAL_BOARD_STATE: BoardState = {
   pitchMode: 'f11',
   isPitchFlipped: false,
+  showPlayerNames: false,
   equipment: [],
   teamAppearance: DEFAULT_TEAM_APPEARANCE,
   activeFrameIndex: 0,
@@ -168,19 +237,14 @@ export const INITIAL_BOARD_STATE: BoardState = {
     {
       id: 'frame-1',
       paso: 1,
-      jugadores: [
-        { id: 'A1', dorsal: 1, nombre: 'Jugador 1', posicion: 'ARQ', equipo: 'A', rolEntidad: 'jugador', x: 7, y: 50 },
-        { id: 'A4', dorsal: 4, nombre: 'Jugador 4', posicion: 'LD', equipo: 'A', rolEntidad: 'jugador', x: 20, y: 82 },
-        { id: 'A2', dorsal: 2, nombre: 'Jugador 2', posicion: 'DFC', equipo: 'A', rolEntidad: 'jugador', x: 18, y: 61 },
-        { id: 'A6', dorsal: 6, nombre: 'Jugador 6', posicion: 'DFC', equipo: 'A', rolEntidad: 'jugador', x: 18, y: 39 },
-        { id: 'A3', dorsal: 3, nombre: 'Jugador 3', posicion: 'LI', equipo: 'A', rolEntidad: 'jugador', x: 20, y: 18 },
-        { id: 'A5', dorsal: 5, nombre: 'Jugador 5', posicion: 'MCD', equipo: 'A', rolEntidad: 'jugador', x: 31, y: 50 },
-        { id: 'A8', dorsal: 8, nombre: 'Jugador 8', posicion: 'MC', equipo: 'A', rolEntidad: 'jugador', x: 35, y: 69 },
-        { id: 'A10', dorsal: 10, nombre: 'Jugador 10', posicion: 'MCO', equipo: 'A', rolEntidad: 'jugador', x: 36, y: 31 },
-        { id: 'A7', dorsal: 7, nombre: 'Jugador 7', posicion: 'ED', equipo: 'A', rolEntidad: 'jugador', x: 45, y: 80 },
-        { id: 'A9', dorsal: 9, nombre: 'Jugador 9', posicion: 'DC', equipo: 'A', rolEntidad: 'jugador', x: 46, y: 50 },
-        { id: 'A11', dorsal: 11, nombre: 'Jugador 11', posicion: 'EI', equipo: 'A', rolEntidad: 'jugador', x: 45, y: 20 },
-      ],
+      jugadores: applySystemToTeam(
+        BASE_TACTICAL_SYSTEMS[0],
+        'A',
+        DEFAULT_SQUAD,
+        'f11',
+        false,
+        'ARG'
+      ),
       pelotas: [{ id: 'ball-1', x: 12, y: 50 }],
       flechas: [],
       zonas: [],

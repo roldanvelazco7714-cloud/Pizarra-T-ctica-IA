@@ -112,7 +112,8 @@ export const PdfExportModal: React.FC<PdfExportModalProps> = ({
           boardState: scenarioToBoardState(
             esc,
             boardState.teamAppearance,
-            Boolean(boardState.isPitchFlipped)
+            Boolean(boardState.isPitchFlipped),
+            Boolean(boardState.showPlayerNames)
           ),
         });
       });
