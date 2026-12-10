@@ -133,10 +133,10 @@ export {
 
 const DEFAULT_TEAM_APPEARANCE: TeamAppearance = {
   nombreA: 'Equipo A',
-  colorA: '#ef4444',
+  colorA: '#2563eb',
   colorTextoA: '#ffffff',
   nombreB: 'Equipo B',
-  colorB: '#3b82f6',
+  colorB: '#dc2626',
   colorTextoB: '#ffffff',
 };
 
@@ -617,6 +617,25 @@ export interface EnforceTacticalMatrixOptions {
 }
 
 /**
+ * Formats a canonical 11v11 duel summary aligning Team A (Azul) and Team B (Rojo)
+ * with the resolved Color <-> System assignments from the prompt.
+ */
+export function formatElevenVsElevenDuelSummary(
+  promptText?: string
+): string | null {
+  const duel = detectDuelTeamIntentsFromPrompt(promptText);
+  if (!duel.hasExplicitDuel) return null;
+  if (duel.teamA.structure === 'generic' && duel.teamB.structure === 'generic') {
+    return null;
+  }
+  const labelA =
+    duel.teamA.structure !== 'generic' ? `1-${duel.teamA.structure}` : 'Base';
+  const labelB =
+    duel.teamB.structure !== 'generic' ? `1-${duel.teamB.structure}` : 'Base';
+  return `Equipo A (Azul): ${labelA} vs Equipo B (Rojo): ${labelB}`;
+}
+
+/**
  * Post-processes AI-generated keyframes so player dorsals, tactical structures,
  * double-pivot central parallelism, winger/fullback inversions and anti-collision
  * guarantees strictly obey the tactical validation layer across all frames.
@@ -940,6 +959,10 @@ export function compileAiScenarioToBoardState(
           },
         ];
 
+  const primaryUserPrompt = [options.tacticalPrompt, scenario.tacticalPrompt]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ');
+
   const promptForMatrix = [
     options.tacticalPrompt,
     scenario.tacticalPrompt,
@@ -949,11 +972,39 @@ export function compileAiScenarioToBoardState(
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .join(' ');
 
+  const is11v11RawDuel = isElevenVsElevenDuelFrames(rawSafeFrames, pitchMode);
+  const primaryDuel =
+    is11v11RawDuel && primaryUserPrompt
+      ? detectDuelTeamIntentsFromPrompt(primaryUserPrompt)
+      : null;
+  const effectiveMatrixPrompt =
+    primaryDuel?.hasExplicitDuel &&
+    (primaryDuel.teamA.structure !== 'generic' ||
+      primaryDuel.teamB.structure !== 'generic')
+      ? primaryUserPrompt
+      : promptForMatrix;
+
   const safeFrames = enforceTacticalMatrixOnFrames(rawSafeFrames, {
     pitchMode,
     isPitchFlipped,
-    tacticalPrompt: promptForMatrix,
+    tacticalPrompt: effectiveMatrixPrompt,
   });
+
+  if (isElevenVsElevenDuelFrames(safeFrames, pitchMode)) {
+    const duelSummary = formatElevenVsElevenDuelSummary(effectiveMatrixPrompt);
+    if (duelSummary && safeFrames[0]?.textos?.length) {
+      safeFrames[0] = {
+        ...safeFrames[0],
+        textos: safeFrames[0].textos.map((txt) => {
+          const hasDuelHeader =
+            /\b(?:vs\.?|contra)\b/i.test(txt.text) ||
+            (/\b(?:azul|equipo\s*a)\b/i.test(txt.text) &&
+              /\b(?:roj[oa]|equipo\s*b)\b/i.test(txt.text));
+          return hasDuelHeader ? { ...txt, text: duelSummary } : txt;
+        }),
+      };
+    }
+  }
 
   return sanitizeBoardState({
     pitchMode,

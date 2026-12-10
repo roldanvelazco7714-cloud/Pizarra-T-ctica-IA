@@ -1241,9 +1241,15 @@ function resolveFirstStructureKindFromCode(codeText?: string): TacticalStructure
   return bestKind;
 }
 
+const ELEVEN_BLUE_TEAM_HINT_REGEX = /\b(?:azul(?:es)?|celeste(?:s)?|equipo\s*a)\b/i;
+const ELEVEN_RED_TEAM_HINT_REGEX = /\b(?:roj[oa]s?|equipo\s*b)\b/i;
+const ELEVEN_RIVAL_TEAM_HINT_REGEX = /\brival(?:es)?\b/i;
+
 /**
  * Resolves independent tactical structure and flank intent per team when a prompt
- * specifies an asymmetric matchup (e.g. "1-4-2-3-1 vs 1-3-5-2").
+ * specifies an asymmetric matchup (e.g. "1-4-2-3-1 vs 1-3-5-2"), strictly honoring
+ * explicit Color <-> Team assignments ("azul" -> Team A, "rojo" -> Team B) regardless
+ * of the order written in the prompt.
  */
 export function detectDuelTeamIntentsFromPrompt(
   promptText?: string
@@ -1252,7 +1258,52 @@ export function detectDuelTeamIntentsFromPrompt(
   const fullIntent = detectTacticalIntentFromPrompt(text);
   const duelSplitMatch = text.match(/^(.*?)\b(?:vs\.?|contra|frente\s+a|ante)\b(.*)$/is);
 
-  if (!duelSplitMatch) {
+  let explicitBluePart: string | null = null;
+  let explicitRedPart: string | null = null;
+
+  const clauses = text
+    .split(
+      /[,.;:\n]+|\b(?:vs\.?|contra|frente\s+a|ante)\b|\s+(?:y|e|mientras\s+que)\s+/i
+    )
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    if (resolveFirstStructureKindFromCode(clause) === 'generic') continue;
+    const hasBlue = ELEVEN_BLUE_TEAM_HINT_REGEX.test(clause);
+    const hasRed = ELEVEN_RED_TEAM_HINT_REGEX.test(clause);
+    const hasRival = !hasBlue && ELEVEN_RIVAL_TEAM_HINT_REGEX.test(clause);
+
+    if (hasBlue && !hasRed && !explicitBluePart) {
+      explicitBluePart = clause;
+    } else if ((hasRed || hasRival) && !hasBlue && !explicitRedPart) {
+      explicitRedPart = clause;
+    }
+  }
+
+  let partA: string;
+  let partB: string;
+
+  if (duelSplitMatch) {
+    const leftPart = duelSplitMatch[1] || '';
+    const rightPart = duelSplitMatch[2] || '';
+
+    const leftBlue = ELEVEN_BLUE_TEAM_HINT_REGEX.test(leftPart);
+    const leftRed =
+      ELEVEN_RED_TEAM_HINT_REGEX.test(leftPart) ||
+      (!leftBlue && ELEVEN_RIVAL_TEAM_HINT_REGEX.test(leftPart));
+    const rightBlue = ELEVEN_BLUE_TEAM_HINT_REGEX.test(rightPart);
+    const rightRed =
+      ELEVEN_RED_TEAM_HINT_REGEX.test(rightPart) ||
+      (!rightBlue && ELEVEN_RIVAL_TEAM_HINT_REGEX.test(rightPart));
+
+    const isReversedOrder = (leftRed && !leftBlue) || (rightBlue && !rightRed);
+    partA = explicitBluePart ?? (isReversedOrder ? rightPart : leftPart);
+    partB = explicitRedPart ?? (isReversedOrder ? leftPart : rightPart);
+  } else if (explicitBluePart && explicitRedPart) {
+    partA = explicitBluePart;
+    partB = explicitRedPart;
+  } else {
     return {
       teamA: fullIntent,
       teamB: fullIntent,
@@ -1260,13 +1311,11 @@ export function detectDuelTeamIntentsFromPrompt(
     };
   }
 
-  const leftPart = duelSplitMatch[1] || '';
-  const rightPart = duelSplitMatch[2] || '';
-  const rawA = detectTacticalIntentFromPrompt(leftPart);
-  const rawB = detectTacticalIntentFromPrompt(rightPart);
+  const rawA = detectTacticalIntentFromPrompt(partA);
+  const rawB = detectTacticalIntentFromPrompt(partB);
 
-  const firstLeft = resolveFirstStructureKindFromCode(leftPart);
-  const firstRight = resolveFirstStructureKindFromCode(rightPart);
+  const firstLeft = resolveFirstStructureKindFromCode(partA);
+  const firstRight = resolveFirstStructureKindFromCode(partB);
 
   const structureA =
     firstLeft !== 'generic'
