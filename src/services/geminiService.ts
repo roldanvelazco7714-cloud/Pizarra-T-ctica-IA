@@ -1,5 +1,6 @@
 import { QuotaFeatureKey } from '../types/subscription';
 import {
+  BoardState,
   EquipmentType,
   GeminiExerciseResponse,
   GeminiVideoInventory,
@@ -27,11 +28,22 @@ const MAX_GENERATE_ATTEMPTS = 3;
 const BASE_RETRY_DELAY_MS = 1000;
 const MAX_RETRY_DELAY_MS = 8000;
 
+export function isIncrementalEditPrompt(promptText?: string): boolean {
+  const normalized = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!normalized) return false;
+  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2})/i.test(
+    normalized
+  );
+}
+
 export function isDetailedTacticalPrompt(promptText?: string): boolean {
   const normalized = typeof promptText === 'string' ? promptText.trim() : '';
   if (!normalized) return false;
+  if (isIncrementalEditPrompt(normalized)) {
+    return true;
+  }
   if (
-    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase)/i.test(
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*intern[oa]s?|trivote|doble\s*(?:cinco|5|pivote))/i.test(
       normalized
     )
   ) {
@@ -111,6 +123,74 @@ export interface VideoTimelineMeta {
   keyframeTimestampsSec: number[];
 }
 
+export interface CompactBoardSnapshot {
+  pitchMode: PitchMode;
+  isPitchFlipped: boolean;
+  showThirdsZones: boolean;
+  materialesEnCancha: Array<{
+    tipo: Exclude<EquipmentType, 'pelota'>;
+    x: number;
+    y: number;
+    color: string;
+    rotation?: number;
+  }>;
+  fotogramas: Array<{
+    paso: number;
+    jugadores: Array<{
+      id: string;
+      dorsal: number;
+      nombre: string;
+      equipo: TeamId;
+      x: number;
+      y: number;
+    }>;
+    pelotas: Array<{ x: number; y: number }>;
+    flechas: Array<{
+      tipo: string;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: string;
+    }>;
+  }>;
+}
+
+export function buildCompactBoardSnapshot(boardState: BoardState): CompactBoardSnapshot {
+  return {
+    pitchMode: boardState.pitchMode,
+    isPitchFlipped: Boolean(boardState.isPitchFlipped),
+    showThirdsZones: Boolean(boardState.showThirdsZones),
+    materialesEnCancha: boardState.equipment.map((eq) => ({
+      tipo: eq.tipo,
+      x: eq.x,
+      y: eq.y,
+      color: eq.color,
+      ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
+    })),
+    fotogramas: boardState.frames.slice(0, 20).map((fg) => ({
+      paso: fg.paso,
+      jugadores: fg.jugadores.map((j) => ({
+        id: j.id,
+        dorsal: j.dorsal,
+        nombre: j.nombre,
+        equipo: j.equipo,
+        x: j.x,
+        y: j.y,
+      })),
+      pelotas: fg.pelotas.map((b) => ({ x: b.x, y: b.y })),
+      flechas: fg.flechas.map((a) => ({
+        tipo: a.tipo,
+        x1: a.x1,
+        y1: a.y1,
+        x2: a.x2,
+        y2: a.y2,
+        color: a.color,
+      })),
+    })),
+  };
+}
+
 export interface CoachAiPromptInput {
   prompt: string;
   modalidad?: string;
@@ -122,6 +202,8 @@ export interface CoachAiPromptInput {
   coachMethodologyRules?: string;
   allowedEquipmentTypes?: EquipmentType[];
   pitchModeActual?: PitchMode;
+  isPitchFlipped?: boolean;
+  baseBoardSnapshot?: CompactBoardSnapshot | null;
   goalSide?: 'right' | 'left';
   uploadedImage?: { base64: string; mimeType: string } | null;
   uploadedVideo?: { base64: string; mimeType: string; fileName?: string } | null;
@@ -500,6 +582,8 @@ export function buildAiGeneratePayload(
       ? { allowedEquipmentTypes: input.allowedEquipmentTypes }
       : {}),
     pitchModeActual: input.pitchModeActual,
+    isPitchFlipped: Boolean(input.isPitchFlipped),
+    ...(input.baseBoardSnapshot ? { baseBoardSnapshot: input.baseBoardSnapshot } : {}),
     goalSide: input.goalSide,
     uploadedImage: input.uploadedImage ?? null,
     uploadedVideo: input.uploadedVideo ?? null,

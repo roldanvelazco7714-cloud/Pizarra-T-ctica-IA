@@ -29,15 +29,26 @@ import { getTriangleVertices } from './src/utils/drawingGeometry.ts';
 import {
   TACTICAL_FIVE_LANES,
   compileAiScenarioToBoardState,
+  detectTacticalStructureFromPrompt,
   getTacticalLaneForY,
+  getTacticalLaneNumberForY,
+  getTacticalLaneSpec,
+  isTeamAAttackingLeft,
+  resolveExpectedLaneForDorsal,
   sanitizeAiPlayerName,
 } from './src/engine/aiScenarioMapper.ts';
 import {
   GEMINI_FAST_MODEL_ID,
   GEMINI_VISION_MODEL_ID,
   buildAiGeneratePayload,
+  buildCompactBoardSnapshot,
+  isIncrementalEditPrompt,
   resolveClientAiModel,
 } from './src/services/geminiService.ts';
+import {
+  parseTacticalVoiceCommand,
+  synthesizeBoardFromVoiceTokens,
+} from './src/services/voiceTacticalParser.ts';
 import {
   LONG_VIDEO_DURATION_THRESHOLD_SEC,
   LONG_VIDEO_EQUIDISTANT_FRAMES,
@@ -879,6 +890,381 @@ for (const fullMode of fullPitchModesToCheck) {
   const guardedB = guardedBoard.frames[0].jugadores.find((p) => p.id === 'inv-b');
   assert.equal(guardedA.x, 48);
   assert.equal(guardedB.x, 52);
+}
+
+console.log('9. Validando Matriz Estricta de 5 Carriles, Estructuras Tácticas, Orientación Dinámica y Edición Incremental...');
+// 9a. Simetría exacta de Carril 1..5 según attackingLeft (Normal vs Invertir campo)
+assert.equal(isTeamAAttackingLeft('f11', false), false);
+assert.equal(isTeamAAttackingLeft('f11', true), true);
+assert.equal(isTeamAAttackingLeft('media_carriles', true), true);
+
+const normalLanes = [1, 2, 3, 4, 5].map((n) => getTacticalLaneSpec(n, false));
+assert.deepEqual(
+  normalLanes.map((l) => [l.laneNumber, l.yMin, l.yMax, l.yCenter]),
+  [
+    [1, 82, 96, 89],
+    [2, 62, 79, 70.5],
+    [3, 41, 59, 50],
+    [4, 21, 38, 29.5],
+    [5, 4, 18, 11],
+  ]
+);
+const flippedLanes = [1, 2, 3, 4, 5].map((n) => getTacticalLaneSpec(n, true));
+assert.deepEqual(
+  flippedLanes.map((l) => [l.laneNumber, l.yMin, l.yMax, l.yCenter]),
+  [
+    [1, 4, 18, 11],
+    [2, 21, 38, 29.5],
+    [3, 41, 59, 50],
+    [4, 62, 79, 70.5],
+    [5, 82, 96, 89],
+  ]
+);
+for (const n of [1, 2, 3, 4, 5]) {
+  assert.equal(getTacticalLaneNumberForY(getTacticalLaneSpec(n, false).yCenter, false), n);
+  assert.equal(getTacticalLaneNumberForY(getTacticalLaneSpec(n, true).yCenter, true), n);
+}
+
+// 9b. Asignación determinística por estructura (Línea de 4, Doble Cinco, Trivote, Extremos)
+assert.deepEqual(detectTacticalStructureFromPrompt('Salida 4-3-3 por fuera'), {
+  structure: '4-3-3',
+  wingerMode: 'amplitud',
+});
+assert.deepEqual(detectTacticalStructureFromPrompt('Ataque 4-2-3-1 con extremo en carril interno'), {
+  structure: '4-2-3-1',
+  wingerMode: 'interno',
+});
+assert.deepEqual(
+  [4, 2, 6, 3].map((d) => resolveExpectedLaneForDorsal(d, '4-3-3', 'amplitud')),
+  [1, 2, 4, 5]
+);
+assert.deepEqual(
+  [5, 8].map((d) => resolveExpectedLaneForDorsal(d, '4-2-3-1', 'amplitud')),
+  [4, 2]
+);
+assert.ok([2, 3, 4].includes(resolveExpectedLaneForDorsal(10, '4-2-3-1', 'amplitud')));
+assert.deepEqual(
+  [5, 8, 10].map((d) => resolveExpectedLaneForDorsal(d, '4-3-3', 'amplitud')),
+  [3, 2, 4]
+);
+assert.deepEqual(
+  [7, 11].map((d) => resolveExpectedLaneForDorsal(d, '4-3-3', 'amplitud')),
+  [1, 5]
+);
+assert.deepEqual(
+  [7, 11].map((d) => resolveExpectedLaneForDorsal(d, '4-3-3', 'interno')),
+  [2, 4]
+);
+
+// 9c. compileAiScenarioToBoardState corrige dorsales invertidos (#2/#6, #4/#3, #5/#8, #8/#10) y respeta Invertir campo
+const inverted433Scenario = {
+  nombre: 'Salida 4-3-3 con extremos en carril interno',
+  objetivo: 'Superioridad interior',
+  fase: 'Creación',
+  nivel: 'Sub-19',
+  descripcion: 'Circulación por carril interno entre líneas',
+  tacticalPrompt: 'Arma un 4-3-3 con extremos en carril interno manteniendo estructura real',
+  materialesEnCancha: [{ tipo: 'cono', label: 'Cono', x: 55, y: 50 }],
+  fotogramas: [
+    {
+      paso: 1,
+      jugadores: [
+        { dorsal: 1, nombre: 'Arquero', equipo: 'A', x: 8, y: 50 },
+        { dorsal: 3, nombre: 'LI', equipo: 'A', x: 22, y: 90 },
+        { dorsal: 6, nombre: 'DFCI', equipo: 'A', x: 20, y: 71 },
+        { dorsal: 2, nombre: 'DFCD', equipo: 'A', x: 20, y: 29 },
+        { dorsal: 4, nombre: 'LD', equipo: 'A', x: 22, y: 10 },
+        { dorsal: 5, nombre: 'MCD', equipo: 'A', x: 34, y: 31 },
+        { dorsal: 10, nombre: 'MCO', equipo: 'A', x: 42, y: 70 },
+        { dorsal: 8, nombre: 'MC', equipo: 'A', x: 42, y: 29 },
+        { dorsal: 11, nombre: 'EI', equipo: 'A', x: 46, y: 90 },
+        { dorsal: 7, nombre: 'ED', equipo: 'A', x: 46, y: 10 },
+        { dorsal: 9, nombre: 'DC', equipo: 'A', x: 47, y: 50 },
+      ],
+      pelotas: [{ x: 20, y: 71 }],
+      flechas: [
+        {
+          tipo: 'pase',
+          color: '#ffffff',
+          x1: 20,
+          y1: 71,
+          x2: 34,
+          y2: 50,
+        },
+      ],
+      zonas: [],
+    },
+    {
+      paso: 2,
+      jugadores: [
+        { dorsal: 1, nombre: 'Arquero', equipo: 'A', x: 8, y: 50 },
+        { dorsal: 3, nombre: 'LI', equipo: 'A', x: 24, y: 90 },
+        { dorsal: 6, nombre: 'DFCI', equipo: 'A', x: 22, y: 71 },
+        { dorsal: 2, nombre: 'DFCD', equipo: 'A', x: 22, y: 29 },
+        { dorsal: 4, nombre: 'LD', equipo: 'A', x: 24, y: 10 },
+        { dorsal: 5, nombre: 'MCD', equipo: 'A', x: 36, y: 31 },
+        { dorsal: 10, nombre: 'MCO', equipo: 'A', x: 44, y: 70 },
+        { dorsal: 8, nombre: 'MC', equipo: 'A', x: 44, y: 29 },
+        { dorsal: 11, nombre: 'EI', equipo: 'A', x: 47, y: 90 },
+        { dorsal: 7, nombre: 'ED', equipo: 'A', x: 47, y: 10 },
+        { dorsal: 9, nombre: 'DC', equipo: 'A', x: 48, y: 50 },
+      ],
+      pelotas: [{ x: 36, y: 50 }],
+      flechas: [],
+      zonas: [],
+    },
+  ],
+};
+
+for (const flipped of [false, true]) {
+  const scenarioVariant = {
+    ...inverted433Scenario,
+    fotogramas: inverted433Scenario.fotogramas.map((fg) => ({
+      ...fg,
+      jugadores: fg.jugadores.map((j) => ({
+        ...j,
+        x: flipped ? 100 - j.x : j.x,
+        y: flipped ? 100 - j.y : j.y,
+      })),
+      pelotas: fg.pelotas.map((b) => ({
+        ...b,
+        x: flipped ? 100 - b.x : b.x,
+        y: flipped ? 100 - b.y : b.y,
+      })),
+      flechas: fg.flechas.map((a) => ({
+        ...a,
+        x1: flipped ? 100 - a.x1 : a.x1,
+        y1: flipped ? 100 - a.y1 : a.y1,
+        x2: flipped ? 100 - a.x2 : a.x2,
+        y2: flipped ? 100 - a.y2 : a.y2,
+      })),
+    })),
+  };
+  const compiled433 = compileAiScenarioToBoardState(scenarioVariant, {
+    activePitchMode: 'f11_carriles',
+    isPitchFlipped: flipped,
+    showPlayerNames: false,
+    allowedEquipmentTypes: ['cono', 'pelota'],
+  });
+  assert.equal(compiled433.frames.length, 2, 'Debe preservar los 2 fotogramas animados');
+  assert.equal(compiled433.frames[0].flechas.length, 1, 'Debe conservar la flecha de pase');
+  for (const frame of compiled433.frames) {
+    const byDorsal = (d) => frame.jugadores.find((p) => p.equipo === 'A' && p.dorsal === d);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(4).y, flipped), 1);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(2).y, flipped), 2);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(6).y, flipped), 4);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(3).y, flipped), 5);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(5).y, flipped), 3);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(8).y, flipped), 2);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(10).y, flipped), 4);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(7).y, flipped), 2);
+    assert.equal(getTacticalLaneNumberForY(byDorsal(11).y, flipped), 4);
+    for (const jp of frame.jugadores) {
+      assert.equal(jp.nombre, `Jugador ${jp.dorsal}`);
+    }
+  }
+}
+
+const doublePivot4231Scenario = {
+  ...inverted433Scenario,
+  nombre: 'Bloque 4-2-3-1 doble cinco',
+  objetivo: 'Doble pivote y amplitud',
+  descripcion: 'Sistema 4-2-3-1 con extremos en amplitud',
+  tacticalPrompt: 'Arma un 4-2-3-1 con doble cinco y extremos abiertos',
+  fotogramas: [
+    {
+      paso: 1,
+      jugadores: [
+        { dorsal: 1, nombre: 'A1', equipo: 'A', x: 8, y: 50 },
+        { dorsal: 4, nombre: 'A4', equipo: 'A', x: 20, y: 89 },
+        { dorsal: 2, nombre: 'A2', equipo: 'A', x: 18, y: 70 },
+        { dorsal: 6, nombre: 'A6', equipo: 'A', x: 18, y: 30 },
+        { dorsal: 3, nombre: 'A3', equipo: 'A', x: 20, y: 11 },
+        { dorsal: 5, nombre: 'A5', equipo: 'A', x: 32, y: 70 },
+        { dorsal: 8, nombre: 'A8', equipo: 'A', x: 32, y: 30 },
+        { dorsal: 10, nombre: 'A10', equipo: 'A', x: 40, y: 50 },
+        { dorsal: 7, nombre: 'A7', equipo: 'A', x: 44, y: 70 },
+        { dorsal: 11, nombre: 'A11', equipo: 'A', x: 44, y: 30 },
+        { dorsal: 9, nombre: 'A9', equipo: 'A', x: 47, y: 50 },
+      ],
+      pelotas: [],
+      flechas: [],
+      zonas: [],
+    },
+  ],
+};
+const compiled4231 = compileAiScenarioToBoardState(doublePivot4231Scenario, {
+  activePitchMode: 'f11_carriles',
+  isPitchFlipped: false,
+  allowedEquipmentTypes: ['cono', 'pelota'],
+});
+const p5Doble = compiled4231.frames[0].jugadores.find((p) => p.dorsal === 5);
+const p8Doble = compiled4231.frames[0].jugadores.find((p) => p.dorsal === 8);
+const p7Doble = compiled4231.frames[0].jugadores.find((p) => p.dorsal === 7);
+const p11Doble = compiled4231.frames[0].jugadores.find((p) => p.dorsal === 11);
+assert.equal(getTacticalLaneNumberForY(p5Doble.y, false), 4);
+assert.equal(getTacticalLaneNumberForY(p8Doble.y, false), 2);
+assert.equal(getTacticalLaneNumberForY(p7Doble.y, false), 1);
+assert.equal(getTacticalLaneNumberForY(p11Doble.y, false), 5);
+
+// 9d. Inyección dinámica de Matriz de 5 Carriles + Snapshot Base + Routing en api/ai/generate.js
+const normalServerPrompt = apiGenerateHandler.buildTextPrompt(
+  {
+    prompt: 'Mantener la base y mover el 7 al carril interno derecho',
+    pitchModeActual: 'f11_carriles',
+    isPitchFlipped: false,
+    baseBoardSnapshot: {
+      pitchMode: 'f11_carriles',
+      isPitchFlipped: false,
+      activeFrameIndex: 0,
+      players: [{ dorsal: 7, equipo: 'A', x: 42, y: 89 }],
+      equipment: [],
+    },
+  },
+  false,
+  ['cono', 'pelota']
+);
+assert.ok(normalServerPrompt.includes('MATRIZ ACTIVA DE 5 CARRILES'));
+assert.ok(normalServerPrompt.includes('ESTADO BASE ACTUAL DEL LIENZO'));
+assert.ok(normalServerPrompt.includes('ESTÁNDAR'));
+assert.ok(normalServerPrompt.includes('Carril 1 (Exterior Derecho): y: 82..96'));
+
+const flippedServerPrompt = apiGenerateHandler.buildTextPrompt(
+  {
+    prompt: 'Salida 4-3-3',
+    pitchModeActual: 'f11_carriles',
+    isPitchFlipped: true,
+  },
+  false,
+  ['cono', 'pelota']
+);
+assert.ok(flippedServerPrompt.includes('INVERTIDA ("Invertir campo" ACTIVO'));
+assert.ok(flippedServerPrompt.includes('Carril 1 (Exterior Derecho): y: 4..18'));
+assert.equal(
+  apiGenerateHandler.isIncrementalEditPrompt('Mantener la base, agregar 2 conos en carril central'),
+  true
+);
+assert.equal(isIncrementalEditPrompt('Mantener la base, cambiar dorsal 8 por 14'), true);
+assert.equal(
+  apiGenerateHandler.resolveGeminiRouting(
+    { prompt: 'Mantener la base, mover el #7 al carril interno derecho' },
+    false
+  ).model,
+  'gemini-3.5-flash'
+);
+
+// 9e. Edición Incremental por Botón Aplicar / Dictado conservando base, flechas, pelotas, zonas y rivales
+for (const flippedInc of [false, true]) {
+  const baseIncBoard = createPristineBoardState(INITIAL_BOARD_STATE.teamAppearance, 'f11_carriles', 'animation');
+  const lane1Y = getTacticalLaneSpec(1, flippedInc).yCenter;
+  const lane2Y = getTacticalLaneSpec(2, flippedInc).yCenter;
+  const lane3Y = getTacticalLaneSpec(3, flippedInc).yCenter;
+  const lane4Y = getTacticalLaneSpec(4, flippedInc).yCenter;
+  const baseSeedBoard = {
+    ...baseIncBoard,
+    isPitchFlipped: flippedInc,
+    equipment: [
+      { id: 'eq-seed-1', tipo: 'plato', x: 35, y: 20, color: '#eab308', rotation: 0, scale: 1 },
+    ],
+    frames: [
+      {
+        id: 'inc-f1',
+        paso: 1,
+        durationMs: 1200,
+        jugadores: [
+          { id: 'a-7', dorsal: 7, nombre: 'Jugador 7', equipo: 'A', x: 42, y: lane1Y },
+          { id: 'a-8', dorsal: 8, nombre: 'Jugador 8', equipo: 'A', x: 34, y: lane2Y },
+          { id: 'a-9', dorsal: 9, nombre: 'Jugador 9', equipo: 'A', x: 46, y: lane3Y },
+          { id: 'b-5', dorsal: 5, nombre: 'Rival 5', equipo: 'B', x: 64, y: lane4Y },
+        ],
+        pelotas: [{ id: 'ball-seed', x: 34, y: lane2Y }],
+        flechas: [
+          {
+            id: 'arrow-seed',
+            tipo: 'pase',
+            x1: 34,
+            y1: lane2Y,
+            x2: 42,
+            y2: lane1Y,
+            color: '#facc15',
+          },
+        ],
+        zonas: [
+          {
+            id: 'zone-seed',
+            forma: 'rect',
+            x: 30,
+            y: 18,
+            width: 18,
+            height: 25,
+            color: '#22c55e',
+            fillOpacity: 0.25,
+          },
+        ],
+      },
+      {
+        id: 'inc-f2',
+        paso: 2,
+        durationMs: 1400,
+        jugadores: [
+          { id: 'a-7-f2', dorsal: 7, nombre: 'Jugador 7', equipo: 'A', x: 45, y: lane1Y },
+          { id: 'a-8-f2', dorsal: 8, nombre: 'Jugador 8', equipo: 'A', x: 36, y: lane2Y },
+          { id: 'b-5-f2', dorsal: 5, nombre: 'Rival 5', equipo: 'B', x: 66, y: lane4Y },
+        ],
+        pelotas: [{ id: 'ball-seed-2', x: 45, y: lane1Y }],
+        flechas: [],
+        zonas: [],
+      },
+    ],
+  };
+
+  const snap = buildCompactBoardSnapshot(baseSeedBoard);
+  assert.equal(snap.isPitchFlipped, flippedInc);
+
+  const parsedMoveCones = parseTacticalVoiceCommand(
+    'Mantener la base, mover el #7 al carril interno derecho y agregar 2 conos en carril central'
+  );
+  assert.equal(parsedMoveCones.isIncrementalEdit, true);
+  const afterMoveCones = synthesizeBoardFromVoiceTokens(parsedMoveCones, baseSeedBoard);
+
+  assert.equal(afterMoveCones.frames.length, 2, 'Edición incremental no debe destruir frames');
+  assert.equal(afterMoveCones.frames[0].flechas[0].id, 'arrow-seed', 'Flecha original intacta');
+  assert.equal(afterMoveCones.frames[0].zonas[0].id, 'zone-seed', 'Zona original intacta');
+  assert.equal(afterMoveCones.frames[0].pelotas[0].id, 'ball-seed', 'Pelota original intacta');
+  assert.equal(afterMoveCones.equipment.filter((e) => e.tipo === 'plato').length, 1);
+  const addedCones = afterMoveCones.equipment.filter((e) => e.tipo === 'cono');
+  assert.equal(addedCones.length, 2, 'Debe agregar exactamente 2 conos');
+  assert.ok(addedCones.every((c) => getTacticalLaneNumberForY(c.y, flippedInc) === 3));
+
+  const moved7 = afterMoveCones.frames[0].jugadores.find((p) => p.equipo === 'A' && p.dorsal === 7);
+  const untouched8 = afterMoveCones.frames[0].jugadores.find((p) => p.equipo === 'A' && p.dorsal === 8);
+  const untouchedB5 = afterMoveCones.frames[0].jugadores.find((p) => p.equipo === 'B' && p.dorsal === 5);
+  assert.equal(getTacticalLaneNumberForY(moved7.y, flippedInc), 2, `#7 movido a carril 2 (flipped=${flippedInc})`);
+  assert.equal(moved7.x, 42, 'Coordenada X de #7 conservada al cambiar solo de carril');
+  assert.deepEqual(
+    { x: untouched8.x, y: untouched8.y },
+    { x: 34, y: lane2Y },
+    'Jugador #8 no editado debe quedar intacto'
+  );
+  assert.deepEqual(
+    { x: untouchedB5.x, y: untouchedB5.y },
+    { x: 64, y: lane4Y },
+    'Rival #5 no editado debe quedar intacto'
+  );
+
+  const parsedDorsalSwap = parseTacticalVoiceCommand('Mantener la base, cambiar dorsal 8 por 14');
+  assert.equal(parsedDorsalSwap.isIncrementalEdit, true);
+  const afterDorsal = synthesizeBoardFromVoiceTokens(parsedDorsalSwap, afterMoveCones);
+  assert.equal(afterDorsal.frames[0].jugadores.some((p) => p.dorsal === 8 && p.equipo === 'A'), false);
+  const renamed14 = afterDorsal.frames[0].jugadores.find((p) => p.dorsal === 14 && p.equipo === 'A');
+  assert.ok(renamed14);
+  assert.equal(renamed14.nombre, 'Jugador 14');
+  assert.deepEqual({ x: renamed14.x, y: renamed14.y }, { x: 34, y: lane2Y });
+  assert.equal(
+    afterDorsal.frames[1].jugadores.find((p) => p.id === 'a-8-f2').dorsal,
+    14,
+    'Cambio de dorsal debe propagarse a todos los frames'
+  );
 }
 
 function collectTsFiles(dir) {

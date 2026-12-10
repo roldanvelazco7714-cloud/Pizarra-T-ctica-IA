@@ -25,11 +25,22 @@ const NON_BALL_EQUIPMENT_TYPES = [
   'estaca',
 ];
 
+function isIncrementalEditPrompt(promptText) {
+  const normalized = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!normalized) return false;
+  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2})/i.test(
+    normalized
+  );
+}
+
 function isDetailedTacticalPrompt(promptText) {
   const normalized = typeof promptText === 'string' ? promptText.trim() : '';
   if (!normalized) return false;
+  if (isIncrementalEditPrompt(normalized)) {
+    return true;
+  }
   if (
-    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase)/i.test(
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*intern[oa]s?|trivote|doble\s*(?:cinco|5|pivote))/i.test(
       normalized
     )
   ) {
@@ -41,6 +52,27 @@ function isDetailedTacticalPrompt(promptText) {
       normalized
     )
   );
+}
+
+function buildDynamicLaneMatrixBlock(pitchMode, isPitchFlipped) {
+  const attackingLeft = Boolean(isPitchFlipped);
+  const c1 = attackingLeft ? 'y: 4..18 (Superior)' : 'y: 82..96 (Inferior)';
+  const c2 = attackingLeft ? 'y: 21..38' : 'y: 62..79';
+  const c3 = 'y: 41..59 (Central)';
+  const c4 = attackingLeft ? 'y: 62..79' : 'y: 21..38';
+  const c5 = attackingLeft ? 'y: 82..96 (Inferior)' : 'y: 4..18 (Superior)';
+  const dirLabel = attackingLeft
+    ? 'INVERTIDA ("Invertir campo" ACTIVO — Equipo Azul ataca DERECHA -> IZQUIERDA; derecha del equipo = borde SUPERIOR y izquierda = borde INFERIOR)'
+    : 'ESTÁNDAR (Equipo Azul ataca IZQUIERDA -> DERECHA; derecha del equipo = borde INFERIOR y izquierda = borde SUPERIOR)';
+
+  return [
+    `MATRIZ ACTIVA DE 5 CARRILES PARA ESTE LIENZO (${pitchMode || 'f11'} | ${dirLabel}):`,
+    `- Carril 1 (Exterior Derecho): ${c1} -> Lateral derecho (#4) o Extremo derecho (#7) en amplitud.`,
+    `- Carril 2 (Interior Derecho / Half-space derecho): ${c2} -> Primer central (#2), interior derecho (#8), enganche (#10) o extremo derecho (#7) si se pide "carril interno derecho".`,
+    `- Carril 3 (Central): ${c3} -> Arquero (#1 en área propia), volante central eje (#5 en trivote) o centrodelantero (#9).`,
+    `- Carril 4 (Interior Izquierdo / Half-space izquierdo): ${c4} -> Segundo central (#6), interior izquierdo (#10/#8), #5 en doble cinco o extremo izquierdo (#11) si se pide "carril interno izquierdo".`,
+    `- Carril 5 (Exterior Izquierdo): ${c5} -> Lateral izquierdo (#3) o Extremo izquierdo (#11) en amplitud.`,
+  ].join('\n');
 }
 
 function resolveGeminiRouting(input, hasVisualInput) {
@@ -75,17 +107,28 @@ function sanitizeAiPlayerLabel(equipo, dorsal) {
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
 Tu tarea es diseñar o digitalizar ejercicios tácticos profesionales listos para cargarse en una pizarra táctica interactiva 2D.
 
-MAPA EXACTO DE COORDENADAS NORMALIZADAS (0..100) EN PIZARRA TÁCTICA IA:
+MAPA EXACTO DE COORDENADAS NORMALIZADAS (0..100) Y MATRIZ ESTRICTA DE 5 CARRILES (PROHIBIDO IMPROVISAR):
 - El campo es HORIZONTAL. Todas las coordenadas (x, y) representan el espacio jugable real normalizado estrictamente de 0 a 100.
 - Eje X (Longitudinal - 3 Zonas): Zona 1 (Salida/Propio): x=0..33 | Zona 2 (Creación/Medio): x=33..67 | Zona 3 (Finalización/Rival): x=67..100. En "Media Cancha (5 Carriles)", la acción se desarrolla entre x: 5..95 según la orientación del arco activo.
-- Eje Y (Transversal - 5 Carriles):
-  * Carril Exterior Izquierdo (Superior): y: 4..18
-  * Carril Interior Izquierdo (Half-space): y: 21..38
-  * Carril Central: y: 41..59
-  * Carril Interior Derecho (Half-space): y: 62..79
-  * Carril Exterior Derecho (Inferior): y: 82..96
+- Eje Y (Transversal — 5 Carriles mapeados de DERECHA a IZQUIERDA según el sentido de ataque del Equipo A Azul):
+  * En orientación ESTÁNDAR (Equipo A ataca de Izquierda x=0 a Derecha x=100):
+    - Carril 1 (Exterior Derecho / Inferior): y: 82..96 -> Lateral derecho (#4) o Extremo derecho (#7) en amplitud.
+    - Carril 2 (Interior Derecho / Half-space derecho): y: 62..79 -> Primer central (#2), interior derecho (#8), enganche (#10) o extremo derecho (#7) cuando se cierra por dentro ("carril interno derecho").
+    - Carril 3 (Central): y: 41..59 -> Arquero (#1 en área propia), volante central eje (#5) o centrodelantero (#9).
+    - Carril 4 (Interior Izquierdo / Half-space izquierdo): y: 21..38 -> Segundo central (#6), interior izquierdo (#10/#8), #5 en doble cinco o extremo izquierdo (#11) cuando se cierra por dentro ("carril interno izquierdo").
+    - Carril 5 (Exterior Izquierdo / Superior): y: 4..18 -> Lateral izquierdo (#3) o Extremo izquierdo (#11) en amplitud.
+  * En orientación INVERTIDA ("Invertir campo" ACTIVO, ejes X/Y invertidos 180°): invierte obligatoriamente ambos ejes (Carril 1 pasa a y: 4..18 y Carril 5 pasa a y: 82..96; consulta siempre la matriz activa adjunta en el prompt).
+
+REGLAS OBLIGATORIAS DE ESTRUCTURA Y SISTEMAS (PROHIBIDO INVENTAR O INVERTIR DORSALES):
+- Línea de 4 defensores: #4 (Carril 1), #2 (Carril 2), #6 (Carril 4), #3 (Carril 5). NUNCA inviertas #2 con #6 ni #4 con #3.
+- Doble Cinco (1-4-2-3-1 / 1-4-4-2): #5 (Carril 4) y #8 (Carril 2) ocupan los carriles interiores formando triángulo junto al enganche (#10) o a los centrales (#2 y #6).
+- Trivote (1-4-3-3): #5 baja como eje único al Carril 3 (Central); los interiores (#8 en Carril 2 y #10 en Carril 4) suben escalonados por los carriles interiores entre líneas.
+- Extremos (#7 y #11): por defecto ocupan carriles externos (Carril 1 para #7, Carril 5 para #11) cuando se pide amplitud; o carriles internos (Carril 2 para #7, Carril 4 para #11) si el prompt indica "carril interno" o juego entre líneas.
 - Mapea proporcionalmente todos los elementos detectados (jugadores, conos, platos, picas/estacas, vallas, escaleras, zonas/cuadros delimitados y balones) al rectángulo exacto del campo activo evitando amontonamientos.
 - Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la interpolación entre pasos sea continua.
+
+EDICIÓN INCREMENTAL ("MANTENER LA BASE"):
+- Si el usuario indica "mantener la base", pide modificar dorsales concretos, mover una ficha a otro carril o añadir/quitar conos específicos partiendo del "ESTADO BASE ACTUAL DEL LIENZO", DEBES devolver los mismos fotogramas conservando EXACTAS las coordenadas (x, y), balones, flechas de pase/movimiento y zonas del resto de entidades intactas, modificando exclusivamente lo solicitado.
 
 PROTOCOLO OBLIGATORIO DE CALCO FIEL EN 2 FASES (VIDEO, BOCETO O DESCRIPCIÓN DETALLADA):
 - FASE 1 (Inventario Espacial Obligatorio en "videoInventory"): Antes de construir "escenarios" y "fotogramas", registra en "videoInventory": (a) cantidad exacta de jugadores detectados en Equipo A ("teamACount") y Equipo B ("teamBCount"), (b) ubicación exacta (x, y) de cada cono, plato, tortuguita y pelota observada en el fotograma 1 ("initialAssets"), y (c) secuencia cronológica completa de acciones ("sequentialActions").
@@ -607,6 +650,27 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
       ? input.coachMethodologyRules.trim().slice(0, 1500)
       : '';
 
+  const dynamicLaneMatrix = buildDynamicLaneMatrixBlock(
+    input.pitchModeActual || 'f11',
+    Boolean(input.isPitchFlipped)
+  );
+
+  let baseBoardBlock = '';
+  if (
+    input.baseBoardSnapshot &&
+    typeof input.baseBoardSnapshot === 'object' &&
+    !Array.isArray(input.baseBoardSnapshot)
+  ) {
+    try {
+      const serialized = JSON.stringify(input.baseBoardSnapshot);
+      if (serialized && serialized.length <= 14000) {
+        baseBoardBlock = `ESTADO BASE ACTUAL DEL LIENZO (para edición incremental: conserva intactas todas las entidades, coordenadas, flechas y zonas que no deban cambiar):\n${serialized}\n\n`;
+      }
+    } catch {
+      baseBoardBlock = '';
+    }
+  }
+
   const promptBody =
     typeof input.prompt === 'string' && input.prompt.trim()
       ? input.prompt.trim()
@@ -624,7 +688,7 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
     hasVideo
       ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas clave. Completa primero "videoInventory" (cantidad exacta de jugadores por equipo, ubicación de conos/platos/pelotas en el fotograma 1 y acciones secuenciales). Luego reproduce entre 12 y 20 fotogramas reales con desplazamientos progresivos sin teletransportaciones, sincronizando "timestampSec" y "duracionMs".\n\n'
       : ''
-  }${
+  }${dynamicLaneMatrix}\n\n${baseBoardBlock}${
     coachRules
       ? `REGLAS METODOLÓGICAS PERMANENTES DEL DT (APLICAR SIEMPRE):\n${coachRules}\n\n`
       : ''
@@ -951,7 +1015,9 @@ async function handler(req, res) {
 handler.GEMINI_VISION_MODEL_ID = GEMINI_VISION_MODEL_ID;
 handler.GEMINI_FAST_MODEL_ID = GEMINI_FAST_MODEL_ID;
 handler.VISION_THINKING_BUDGET = VISION_THINKING_BUDGET;
+handler.isIncrementalEditPrompt = isIncrementalEditPrompt;
 handler.isDetailedTacticalPrompt = isDetailedTacticalPrompt;
+handler.buildDynamicLaneMatrixBlock = buildDynamicLaneMatrixBlock;
 handler.resolveGeminiRouting = resolveGeminiRouting;
 handler.sanitizeAiPlayerLabel = sanitizeAiPlayerLabel;
 handler.enforceServerConstraints = enforceServerConstraints;

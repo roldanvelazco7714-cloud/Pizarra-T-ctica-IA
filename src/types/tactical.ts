@@ -244,6 +244,7 @@ export interface GeminiScenario {
   descripcion: string;
   tipoCancha: PitchMode;
   dividirEnTercios?: boolean;
+  tacticalPrompt?: string;
   allowedEquipmentTypes?: EquipmentType[];
   zonasEnCancha?: GeminiZone[];
   materialesEnCancha: Array<{

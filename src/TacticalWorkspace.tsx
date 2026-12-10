@@ -1089,7 +1089,11 @@ export function TacticalWorkspace() {
       stopPlayback();
       setSelectedItem(null);
       setBoardState((prev) => synthesizeBoardFromVoiceTokens(parsed, prev));
-      showToast(`Pizarra poblada por voz: ${parsed.cantidadJugadoresLabel} (${parsed.modalidadLabel})`);
+      showToast(
+        parsed.isIncrementalEdit
+          ? 'Edición incremental aplicada manteniendo la base del lienzo'
+          : `Pizarra poblada por voz: ${parsed.cantidadJugadoresLabel} (${parsed.modalidadLabel})`
+      );
     },
     [stopPlayback, showToast]
   );
@@ -1183,6 +1187,7 @@ export function TacticalWorkspace() {
           isPitchFlipped: Boolean(prev.isPitchFlipped),
           showThirdsZones: Boolean(prev.showThirdsZones),
           showPlayerNames: Boolean(prev.showPlayerNames),
+          tacticalPrompt: scenario.tacticalPrompt,
           existingEquipment: prev.equipment,
           teamAppearance: prev.teamAppearance,
         })
@@ -1967,6 +1972,7 @@ export function TacticalWorkspace() {
               onClose={handleCloseAiPanel}
               pitchMode={boardState.pitchMode}
               isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+              currentBoardState={boardState}
               teamAppearance={boardState.teamAppearance}
               playerPhotos={playerPhotos}
               trainerContextMemory={activeProfile.preferences.aiContextualMemory}

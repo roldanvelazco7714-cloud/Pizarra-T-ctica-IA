@@ -26,6 +26,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  BoardState,
   GeminiExerciseResponse,
   GeminiScenario,
   PitchMode,
@@ -36,7 +37,9 @@ import {
   QuotaExceededError,
   UploadedVideoFrame,
   VideoTimelineMeta,
+  buildCompactBoardSnapshot,
   generateTacticalExercise,
+  isIncrementalEditPrompt,
   resolveClientAiModel,
 } from '../services/geminiService';
 import {
@@ -74,6 +77,7 @@ interface AiAssistantPanelProps {
   onClose: () => void;
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
+  currentBoardState?: BoardState;
   teamAppearance: TeamAppearance;
   playerPhotos?: Readonly<Record<string, string>>;
   trainerContextMemory?: string;
@@ -139,6 +143,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onClose,
   pitchMode,
   isPitchFlipped = false,
+  currentBoardState,
   teamAppearance,
   playerPhotos,
   trainerContextMemory,
@@ -295,7 +300,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   const syncParsedTokensToForm = (parsed: ParsedVoiceTactics) => {
     setParsedVoice(parsed);
-    if (!parsed.hasRecognizedTokens) return;
+    if (!parsed.hasRecognizedTokens || parsed.isIncrementalEdit) return;
     setModalidad(parsed.modalidadLabel);
     setCantidadJugadores(parsed.cantidadJugadoresLabel);
     setObjetivosFromVoice(parsed);
@@ -357,7 +362,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   };
 
   const handleApplyVoiceDirectly = async () => {
-    const tokens = parsedVoice || parseTacticalVoiceCommand(prompt);
+    const tokens = parseTacticalVoiceCommand(prompt);
     if (!tokens.rawTranscript) return;
     const now = Date.now();
     if (now - lastVoiceApplyAtRef.current < VOICE_APPLY_COOLDOWN_MS) {
@@ -369,7 +374,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     if (!allowed) return;
     syncParsedTokensToForm(tokens);
     onApplyVoiceTactics?.(tokens);
-    showTimedToast('Parámetros de voz aplicados directamente a la pizarra');
+    showTimedToast(
+      tokens.isIncrementalEdit
+        ? 'Edición incremental aplicada sobre la base actual'
+        : 'Parámetros de voz aplicados directamente a la pizarra',
+    );
   };
 
   if (!isOpen) return null;
@@ -641,6 +650,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           coachMethodologyRules: cleanDtRules,
           allowedEquipmentTypes,
           pitchModeActual: pitchMode,
+          isPitchFlipped: Boolean(isPitchFlipped),
+          ...(currentBoardState &&
+          (currentBoardState.equipment.length > 0 ||
+            currentBoardState.frames.some((f) => f.jugadores.length > 0)) &&
+          (isIncrementalEditPrompt(cleanPrompt) || /mantener|base/i.test(cleanPrompt))
+            ? { baseBoardSnapshot: buildCompactBoardSnapshot(currentBoardState) }
+            : {}),
           ...(shouldSendGoalSide ? { goalSide } : {}),
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
@@ -668,7 +684,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setResult(data);
       onResultGenerated?.(data);
       if (uploadedVideo && data.escenarios.length > 0) {
-        onLoadScenario(applySpaceSelectionToScenario(data.escenarios[0], espacio));
+        onLoadScenario({
+          ...applySpaceSelectionToScenario(data.escenarios[0], espacio),
+          tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
+        });
         showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
       }
     } catch (err) {
@@ -1308,7 +1327,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        onLoadScenario(applySpaceSelectionToScenario(esc, espacio))
+                        onLoadScenario({
+                          ...applySpaceSelectionToScenario(esc, espacio),
+                          tacticalPrompt: prompt.trim() || undefined,
+                        })
                       }
                       className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
                     >
