@@ -1126,3 +1126,376 @@ export function validateTacticalFrames(
 
   return workingFrames;
 }
+
+export interface DuelTeamIntents {
+  teamA: TacticalIntentAnalysis;
+  teamB: TacticalIntentAnalysis;
+  hasExplicitDuel: boolean;
+}
+
+const ORDERED_STRUCTURE_PATTERNS: ReadonlyArray<{
+  kind: Exclude<TacticalStructureKind, 'generic'>;
+  regex: RegExp;
+}> = [
+  { kind: '4-2-3-1', regex: /(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*3\s*-\s*1(?!\d)/i },
+  { kind: '4-2-2-2', regex: /(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*2\s*-\s*2(?!\d)/i },
+  { kind: '4-1-4-1', regex: /(?<!\d)(?:1\s*-\s*)?4\s*-\s*1\s*-\s*4\s*-\s*1(?!\d)/i },
+  { kind: '3-4-2-1', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*2\s*-\s*1(?!\d)/i },
+  { kind: '3-4-3', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*3(?!\d)/i },
+  { kind: '3-5-2', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*5\s*-\s*2(?!\d)/i },
+  { kind: '5-3-2', regex: /(?<!\d)(?:1\s*-\s*)?5\s*-\s*3\s*-\s*2(?!\d)/i },
+  { kind: '4-4-2', regex: /(?<!\d)(?:1\s*-\s*)?4\s*-\s*4\s*-\s*2(?!\d)/i },
+  { kind: '4-3-3', regex: /(?<!\d)(?:1\s*-\s*)?4\s*-\s*3\s*-\s*3(?!\d)/i },
+];
+
+function resolveFirstStructureKindFromCode(codeText?: string): TacticalStructureKind {
+  const text = (codeText || '').trim();
+  if (!text) return 'generic';
+
+  let bestKind: TacticalStructureKind = 'generic';
+  let bestIndex = Infinity;
+  for (const entry of ORDERED_STRUCTURE_PATTERNS) {
+    const match = entry.regex.exec(text);
+    if (match && match.index < bestIndex) {
+      bestIndex = match.index;
+      bestKind = entry.kind;
+    }
+  }
+  return bestKind;
+}
+
+/**
+ * Resolves independent tactical structure and flank intent per team when a prompt
+ * specifies an asymmetric matchup (e.g. "1-4-2-3-1 vs 1-3-5-2").
+ */
+export function detectDuelTeamIntentsFromPrompt(
+  promptText?: string
+): DuelTeamIntents {
+  const text = (promptText || '').trim();
+  const fullIntent = detectTacticalIntentFromPrompt(text);
+  const duelSplitMatch = text.match(/^(.*?)\b(?:vs\.?|contra|frente\s+a|ante)\b(.*)$/is);
+
+  if (!duelSplitMatch) {
+    return {
+      teamA: fullIntent,
+      teamB: fullIntent,
+      hasExplicitDuel: false,
+    };
+  }
+
+  const leftPart = duelSplitMatch[1] || '';
+  const rightPart = duelSplitMatch[2] || '';
+  const rawA = detectTacticalIntentFromPrompt(leftPart);
+  const rawB = detectTacticalIntentFromPrompt(rightPart);
+
+  const firstLeft = resolveFirstStructureKindFromCode(leftPart);
+  const firstRight = resolveFirstStructureKindFromCode(rightPart);
+
+  const structureA =
+    firstLeft !== 'generic'
+      ? firstLeft
+      : rawA.structure !== 'generic'
+        ? rawA.structure
+        : fullIntent.structure;
+  const structureB =
+    firstRight !== 'generic'
+      ? firstRight
+      : rawB.structure !== 'generic'
+        ? rawB.structure
+        : structureA;
+
+  const resolveSide = (
+    raw: TacticalIntentAnalysis,
+    structure: TacticalStructureKind
+  ): TacticalIntentAnalysis => {
+    const wingerMode = raw.wingerModeExplicit
+      ? raw.wingerMode
+      : fullIntent.wingerModeExplicit
+        ? fullIntent.wingerMode
+        : structure === '3-4-3'
+          ? 'interno'
+          : 'amplitud';
+
+    return {
+      ...raw,
+      structure,
+      wingerMode,
+      wingerModeExplicit: raw.wingerModeExplicit || fullIntent.wingerModeExplicit,
+      isThreeBack: isThreeBackStructure(structure),
+      isDoublePivot: isDoublePivotStructure(structure),
+    };
+  };
+
+  return {
+    teamA: resolveSide(rawA, structureA),
+    teamB: resolveSide(rawB, structureB),
+    hasExplicitDuel: true,
+  };
+}
+
+/**
+ * Returns true strictly for full-pitch 11v11 duel scenarios where both Team A
+ * and Team B field at least 10 active entities on Frame 0.
+ */
+export function isElevenVsElevenDuelFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  pitchMode: PitchMode
+): boolean {
+  if (pitchMode !== 'f11' && pitchMode !== 'f11_carriles') {
+    return false;
+  }
+  const frame0 = frames[0];
+  if (!frame0) return false;
+  let countA = 0;
+  let countB = 0;
+  for (const player of frame0.jugadores) {
+    if (player.rolEntidad === 'staff') continue;
+    if (player.equipo === 'A') countA++;
+    else if (player.equipo === 'B') countB++;
+  }
+  return countA >= 10 && countB >= 10;
+}
+
+interface CanonicalDuelSlot {
+  dorsal: number;
+  cx: number;
+  cy: number;
+}
+
+function resolveCanonicalDuelLayout(
+  intent: TacticalIntentAnalysis
+): CanonicalDuelSlot[] {
+  const { structure, wingerMode, wingerModeExplicit, fullbackMode, pivotAlignment } =
+    intent;
+
+  // Compact half-spaces vs explicit width overrides
+  const openInDoublePivot = wingerModeExplicit && wingerMode === 'amplitud';
+  const closedIn433 = wingerModeExplicit && wingerMode === 'interno';
+  const openIn343 = wingerModeExplicit && wingerMode === 'amplitud';
+
+  const slots: CanonicalDuelSlot[] = [{ dorsal: 1, cx: 8, cy: 50 }];
+
+  if (structure === '3-5-2') {
+    slots.push(
+      { dorsal: 4, cx: 24, cy: 33 },
+      { dorsal: 6, cx: 22.5, cy: 50 },
+      { dorsal: 2, cx: 24, cy: 67 },
+      { dorsal: 3, cx: 35.5, cy: 12 },
+      { dorsal: 7, cx: 35.5, cy: 88 },
+      { dorsal: 5, cx: 34, cy: 50 },
+      { dorsal: 8, cx: 36, cy: 64 },
+      { dorsal: 10, cx: 36, cy: 36 },
+      { dorsal: 9, cx: 46.5, cy: 59 },
+      { dorsal: 11, cx: 45.5, cy: 41 }
+    );
+    return slots;
+  }
+
+  if (structure === '5-3-2') {
+    slots.push(
+      { dorsal: 3, cx: 25, cy: 12 },
+      { dorsal: 4, cx: 23.5, cy: 33 },
+      { dorsal: 6, cx: 22, cy: 50 },
+      { dorsal: 2, cx: 23.5, cy: 67 },
+      { dorsal: 7, cx: 25, cy: 88 },
+      { dorsal: 5, cx: 34, cy: 50 },
+      { dorsal: 8, cx: 36, cy: 64 },
+      { dorsal: 10, cx: 36, cy: 36 },
+      { dorsal: 9, cx: 46.5, cy: 59 },
+      { dorsal: 11, cx: 45.5, cy: 41 }
+    );
+    return slots;
+  }
+
+  if (structure === '3-4-2-1') {
+    slots.push(
+      { dorsal: 4, cx: 24, cy: 33 },
+      { dorsal: 6, cx: 22.5, cy: 50 },
+      { dorsal: 2, cx: 24, cy: 67 },
+      { dorsal: 3, cx: 35.5, cy: 12 },
+      { dorsal: 8, cx: 34.5, cy: 43 },
+      { dorsal: 5, cx: 34.5, cy: 57 },
+      { dorsal: 7, cx: 35.5, cy: 88 },
+      { dorsal: 10, cx: 45, cy: 29 },
+      { dorsal: 11, cx: 45, cy: 71 },
+      { dorsal: 9, cx: 47, cy: 50 }
+    );
+    return slots;
+  }
+
+  if (structure === '3-4-3') {
+    slots.push(
+      { dorsal: 6, cx: 24, cy: 33 },
+      { dorsal: 2, cx: 22.5, cy: 50 },
+      { dorsal: 4, cx: 24, cy: 67 },
+      { dorsal: 3, cx: 35.5, cy: 12 },
+      { dorsal: 8, cx: 34.5, cy: 43 },
+      { dorsal: 5, cx: 34.5, cy: 57 },
+      { dorsal: 10, cx: 35.5, cy: 88 },
+      { dorsal: 11, cx: 45.5, cy: openIn343 ? 14 : 29 },
+      { dorsal: 7, cx: 45.5, cy: openIn343 ? 86 : 71 },
+      { dorsal: 9, cx: 47, cy: 50 }
+    );
+    return slots;
+  }
+
+  // Línea de 4: centrales cerrados en carril central (43 / 57), laterales en bandas (13 / 87) o invertidos
+  slots.push(
+    { dorsal: 6, cx: 23, cy: 43 },
+    { dorsal: 2, cx: 23, cy: 57 },
+    fullbackMode === 'interno'
+      ? { dorsal: 3, cx: 31, cy: 29.5 }
+      : { dorsal: 3, cx: 24.5, cy: 13 },
+    fullbackMode === 'interno'
+      ? { dorsal: 4, cx: 31, cy: 70.5 }
+      : { dorsal: 4, cx: 24.5, cy: 87 }
+  );
+
+  if (structure === '4-4-2' || structure === '4-2-2-2') {
+    slots.push(
+      { dorsal: 5, cx: 34.5, cy: 57 },
+      { dorsal: 8, cx: 34.5, cy: 43 },
+      { dorsal: 7, cx: 36, cy: openInDoublePivot ? 88 : 71 },
+      { dorsal: 11, cx: 36, cy: openInDoublePivot ? 12 : 29 },
+      { dorsal: 9, cx: 46.8, cy: 59 },
+      { dorsal: 10, cx: 45.2, cy: 41 }
+    );
+    return slots;
+  }
+
+  if (structure === '4-3-3') {
+    slots.push(
+      { dorsal: 5, cx: 34, cy: 50 },
+      fullbackMode === 'interno'
+        ? { dorsal: 8, cx: 40.5, cy: 50 }
+        : { dorsal: 8, cx: 36, cy: 65 },
+      { dorsal: 10, cx: 36, cy: 35 },
+      { dorsal: 7, cx: 45.5, cy: closedIn433 ? 71 : 86 },
+      { dorsal: 11, cx: 45.5, cy: closedIn433 ? 29 : 14 },
+      { dorsal: 9, cx: 47, cy: 50 }
+    );
+    return slots;
+  }
+
+  if (structure === '4-1-4-1') {
+    slots.push(
+      { dorsal: 5, cx: 34, cy: 50 },
+      { dorsal: 8, cx: 40.5, cy: 64 },
+      { dorsal: 10, cx: 40.5, cy: 36 },
+      { dorsal: 7, cx: 45, cy: openInDoublePivot ? 86 : 71 },
+      { dorsal: 11, cx: 45, cy: openInDoublePivot ? 14 : 29 },
+      { dorsal: 9, cx: 47, cy: 50 }
+    );
+    return slots;
+  }
+
+  // Default & 4-2-3-1: doble cinco compacto (34), enganche 10 (40), extremos en half-spaces (45.5, 29/71), #9 (47)
+  const mid5X = pivotAlignment === 'escalonado' ? 33.5 : 34;
+  const mid8X = pivotAlignment === 'escalonado' ? 36 : 34;
+  slots.push(
+    { dorsal: 5, cx: mid5X, cy: 57 },
+    { dorsal: 8, cx: mid8X, cy: 43 },
+    { dorsal: 10, cx: 40, cy: 50 },
+    { dorsal: 7, cx: 45.5, cy: openInDoublePivot ? 88 : 71 },
+    { dorsal: 11, cx: 45.5, cy: openInDoublePivot ? 12 : 29 },
+    { dorsal: 9, cx: 47, cy: 50 }
+  );
+  return slots;
+}
+
+/**
+ * Post-normalizes 11v11 AI matchup ("vs") scenarios so Team A and Team B obey
+ * mirror symmetry (y = 0 top, y = 100 bottom), closed center-backs, compact
+ * longitudinal spacing (def 22-25 / mid 34-36 / atk 45-47 and mirror for B),
+ * 1-3-5-2 / 1-5-3-2 central triangle + wingbacks, and half-space wingers
+ * across all animation frames.
+ */
+export function normalizeElevenVsElevenDuelFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  options: ValidateTacticalFramesOptions
+): AnimationFrame[] {
+  if (!isElevenVsElevenDuelFrames(frames, options.pitchMode)) {
+    return validateTacticalFrames(frames, options);
+  }
+
+  const { teamA, teamB } = detectDuelTeamIntentsFromPrompt(options.tacticalPrompt);
+  const workingFrames: AnimationFrame[] = frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+  }));
+
+  const frame0 = workingFrames[0];
+  const flipped = Boolean(options.isPitchFlipped);
+
+  for (const team of ['A', 'B'] as const) {
+    const team0 = frame0.jugadores.filter(
+      (p) => p.equipo === team && p.rolEntidad !== 'staff'
+    );
+    if (team0.length === 0) continue;
+
+    const intent = team === 'A' ? teamA : teamB;
+    const attackingLeft = team === 'A' ? flipped : !flipped;
+    const xBounds = attackingLeft
+      ? { minX: 52, maxX: 95 }
+      : { minX: 5, maxX: 48 };
+
+    const canonicalSlots = resolveCanonicalDuelLayout(intent);
+    const slotByDorsal = new Map<number, CanonicalDuelSlot>(
+      canonicalSlots.map((slot) => [slot.dorsal, slot])
+    );
+    const assignedIds = new Set<string>();
+    const usedSlots = new Set<number>();
+
+    const applyTargetToPlayer = (player: PitchPlayer, slot: CanonicalDuelSlot) => {
+      const targetX = clampCoordinate(
+        attackingLeft ? 100 - slot.cx : slot.cx,
+        xBounds.minX,
+        xBounds.maxX
+      );
+      const targetY = clampCoordinate(
+        attackingLeft ? 100 - slot.cy : slot.cy,
+        4,
+        96
+      );
+      const dx = targetX - player.x;
+      const dy = targetY - player.y;
+
+      player.x = targetX;
+      player.y = targetY;
+
+      for (let i = 1; i < workingFrames.length; i++) {
+        const fp = workingFrames[i].jugadores.find((p) => p.id === player.id);
+        if (fp) {
+          fp.x = clampCoordinate(fp.x + dx, 4, 96);
+          fp.y = clampCoordinate(fp.y + dy, 4, 96);
+        }
+      }
+    };
+
+    // Pass 1: match exact dorsals 1..11
+    for (const player of team0) {
+      const slot = slotByDorsal.get(player.dorsal);
+      if (slot && !usedSlots.has(slot.dorsal)) {
+        usedSlots.add(slot.dorsal);
+        assignedIds.add(player.id);
+        applyTargetToPlayer(player, slot);
+      }
+    }
+
+    // Pass 2: place any substitute dorsal cleanly into remaining canonical slots
+    const remainingSlots = canonicalSlots.filter((s) => !usedSlots.has(s.dorsal));
+    for (const player of team0) {
+      if (assignedIds.has(player.id)) continue;
+      const nextSlot = remainingSlots.shift();
+      if (!nextSlot) break;
+      usedSlots.add(nextSlot.dorsal);
+      assignedIds.add(player.id);
+      applyTargetToPlayer(player, nextSlot);
+    }
+
+    resolveTeamCollisionsOnFrames(workingFrames, team, attackingLeft, xBounds, intent);
+  }
+
+  return workingFrames;
+}
+
