@@ -1,9 +1,10 @@
 import React, { useRef } from 'react';
 import { Eye, EyeOff, UserMinus } from 'lucide-react';
-import { PitchPlayer, SquadPlayer, TeamAppearance, TeamId } from '../types/tactical';
+import { PitchMode, PitchPlayer, SquadPlayer, TeamAppearance, TeamId } from '../types/tactical';
 
 interface PlayerDockProps {
   variant: 'top' | 'bottom';
+  pitchMode?: PitchMode;
   squad: SquadPlayer[];
   playersOnPitch: PitchPlayer[];
   teamAppearance: TeamAppearance;
@@ -27,6 +28,7 @@ const DIRECTION_THRESHOLD_PX = 10;
 
 const PlayerDockInner: React.FC<PlayerDockProps> = ({
   variant,
+  pitchMode,
   squad,
   playersOnPitch,
   teamAppearance,
@@ -257,6 +259,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   const teamColor = isTop ? teamAppearance.colorA : teamAppearance.colorB;
   const fixedTeamLabel = isTop ? 'Equipo A' : 'Equipo B';
   const customTeamName = isTop ? teamAppearance.nombreA : teamAppearance.nombreB;
+  const maxTeamPlayers = pitchMode === 'f9' || pitchMode === 'f9_carriles' ? 9 : 11;
 
   return (
     <div
@@ -280,7 +283,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
             isTop ? 'text-emerald-400' : 'text-rose-300'
           }`}
         >
-          {teamOnPitchCount}/11
+          {teamOnPitchCount}/{maxTeamPlayers}
         </span>
       </button>
 

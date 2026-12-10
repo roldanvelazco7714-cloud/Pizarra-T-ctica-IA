@@ -115,7 +115,8 @@ function readStoredDtRules(): string {
 
 function applySpaceSelectionToScenario(
   scenario: GeminiScenario,
-  espacioSelection: string
+  espacioSelection: string,
+  modalidadSelection?: 'Fútbol 11' | 'Fútbol 9'
 ): GeminiScenario {
   let tipoCancha = scenario.tipoCancha;
   let dividirEnTercios = scenario.dividirEnTercios;
@@ -123,6 +124,17 @@ function applySpaceSelectionToScenario(
 
   if (lowerSpace.includes('media cancha') && /carriles/.test(lowerSpace)) {
     if (tipoCancha === 'media') tipoCancha = 'media_carriles';
+  } else if (lowerSpace.includes('fútbol 9') || lowerSpace.includes('futbol 9')) {
+    tipoCancha = /carriles/.test(lowerSpace) ? 'f9_carriles' : 'f9';
+  } else if (modalidadSelection === 'Fútbol 9') {
+    if (
+      /carriles/.test(lowerSpace) &&
+      (tipoCancha === 'f9' || tipoCancha === 'f11' || tipoCancha === 'f11_carriles')
+    ) {
+      tipoCancha = 'f9_carriles';
+    } else if (tipoCancha === 'f11') {
+      tipoCancha = 'f9';
+    }
   } else if (/carriles/.test(lowerSpace) && tipoCancha === 'f11') {
     tipoCancha = 'f11_carriles';
   }
@@ -157,7 +169,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [prompt, setPrompt] = useState('');
   const [showFilters, setShowFilters] = useState(true);
   const [modalidad, setModalidad] = useState<'Fútbol 11' | 'Fútbol 9'>(
-    pitchMode === 'f9' ? 'Fútbol 9' : 'Fútbol 11'
+    pitchMode === 'f9' || pitchMode === 'f9_carriles' ? 'Fútbol 9' : 'Fútbol 11'
   );
   const [cantidadJugadores, setCantidadJugadores] = useState('6v6 + 2 comodines');
   const [espacio, setEspacio] = useState('Media cancha');
@@ -685,7 +697,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       onResultGenerated?.(data);
       if (uploadedVideo && data.escenarios.length > 0) {
         onLoadScenario({
-          ...applySpaceSelectionToScenario(data.escenarios[0], espacio),
+          ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad),
           tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
         });
         showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
@@ -978,11 +990,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   </label>
                   <select
                     value={espacio}
-                    onChange={(e) => setEspacio(e.target.value)}
+                    onChange={(e) => {
+                      const nextSpace = e.target.value;
+                      setEspacio(nextSpace);
+                      if (/f[uú]tbol\s*9/i.test(nextSpace)) {
+                        setModalidad('Fútbol 9');
+                      }
+                    }}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
                   >
                     <option value="Cancha completa">Cancha completa</option>
                     <option value="Fútbol 11 (5 Carriles)">Fútbol 11 (5 Carriles)</option>
+                    <option value="Fútbol 9 (5 Carriles)">Fútbol 9 (5 Carriles)</option>
                     <option value="Media cancha">Media cancha</option>
                     <option value="Media Cancha (5 Carriles)">Media Cancha (5 Carriles)</option>
                     <option value="3/4 de cancha">3/4 de cancha</option>
@@ -1328,7 +1347,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       type="button"
                       onClick={() =>
                         onLoadScenario({
-                          ...applySpaceSelectionToScenario(esc, espacio),
+                          ...applySpaceSelectionToScenario(esc, espacio, modalidad),
                           tacticalPrompt: prompt.trim() || undefined,
                         })
                       }

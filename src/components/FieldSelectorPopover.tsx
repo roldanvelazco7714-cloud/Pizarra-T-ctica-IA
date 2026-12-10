@@ -79,6 +79,32 @@ const FIELD_OPTIONS: FieldOption[] = [
     ),
   },
   {
+    id: 'f9_carriles',
+    label: 'Fútbol 9 - 5 Carriles',
+    shortLabel: 'F9 · 5 Carr.',
+    description: 'Cancha reducida formativa con 5 carriles tácticos limpios (9 vs 9)',
+    renderThumb: () => (
+      <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
+        <rect width="120" height="78" fill="#0d663f" />
+        <g stroke="#ffffff" strokeWidth="1.3" fill="none" strokeOpacity="0.9">
+          <rect x="12" y="10" width="96" height="58" />
+          <line x1="60" y1="10" x2="60" y2="68" />
+          <circle cx="60" cy="39" r="8" />
+          <rect x="12" y="24" width="14" height="30" />
+          <rect x="12" y="31" width="5" height="16" />
+          <rect x="94" y="24" width="14" height="30" />
+          <rect x="103" y="31" width="5" height="16" />
+        </g>
+        <g stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5">
+          <line x1="12" y1="24" x2="108" y2="24" />
+          <line x1="12" y1="31" x2="108" y2="31" />
+          <line x1="12" y1="47" x2="108" y2="47" />
+          <line x1="12" y1="54" x2="108" y2="54" />
+        </g>
+      </svg>
+    ),
+  },
+  {
     id: 'media',
     label: 'Media Cancha',
     shortLabel: 'Media Cancha',

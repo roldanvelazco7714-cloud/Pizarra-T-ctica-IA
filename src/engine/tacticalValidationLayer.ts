@@ -114,6 +114,46 @@ function isHalfOrAreaPitchMode(mode: PitchMode): boolean {
   return mode === 'media' || mode === 'media_carriles' || mode === 'area';
 }
 
+function isF9PitchMode(mode: PitchMode): boolean {
+  return mode === 'f9' || mode === 'f9_carriles';
+}
+
+export type F9StructureKind =
+  | '1-3-3-2'
+  | '1-2-4-2'
+  | '1-2-3-2-1'
+  | '1-3-4-1'
+  | '1-3-2-3';
+
+const ORDERED_F9_STRUCTURE_PATTERNS: ReadonlyArray<{
+  kind: F9StructureKind;
+  regex: RegExp;
+}> = [
+  { kind: '1-2-3-2-1', regex: /(?<!\d)(?:1\s*-\s*)?2\s*-\s*3\s*-\s*2\s*-\s*1(?!\d)/i },
+  { kind: '1-3-3-2', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*3\s*-\s*2(?!\d)/i },
+  { kind: '1-2-4-2', regex: /(?<!\d)(?:1\s*-\s*)?2\s*-\s*4\s*-\s*2(?!\d)/i },
+  { kind: '1-3-4-1', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*1(?!\d)/i },
+  { kind: '1-3-2-3', regex: /(?<!\d)(?:1\s*-\s*)?3\s*-\s*2\s*-\s*3(?!\d)/i },
+];
+
+export function resolveF9StructureKindFromCode(
+  codeText?: string
+): F9StructureKind | null {
+  const text = (codeText || '').trim();
+  if (!text) return null;
+
+  let bestKind: F9StructureKind | null = null;
+  let bestIndex = Infinity;
+  for (const entry of ORDERED_F9_STRUCTURE_PATTERNS) {
+    const match = entry.regex.exec(text);
+    if (match && match.index < bestIndex) {
+      bestIndex = match.index;
+      bestKind = entry.kind;
+    }
+  }
+  return bestKind;
+}
+
 function clampCoordinate(value: number, min: number, max: number): number {
   const safe = Number.isFinite(value) ? value : (min + max) / 2;
   return Number(Math.max(min, Math.min(max, safe)).toFixed(2));
@@ -589,6 +629,16 @@ export function validateFormationCoordinates<
   slots: ReadonlyArray<T>,
   options: ValidateFormationCoordinatesOptions
 ): T[] {
+  const f9Structure = resolveF9StructureKindFromCode(options.esquema);
+  if (
+    f9Structure === '1-3-3-2' ||
+    f9Structure === '1-2-4-2' ||
+    f9Structure === '1-2-3-2-1' ||
+    f9Structure === '1-3-4-1'
+  ) {
+    return slots.map((s) => ({ ...s }));
+  }
+
   const attackingLeft = Boolean(options.attackingLeft);
   const structure = resolveStructureKindFromCode(options.esquema);
   const defaultWingerMode: TacticalWingerMode =
@@ -827,6 +877,28 @@ export function validateTacticalFrames(
     jugadores: fg.jugadores.map((p) => ({ ...p })),
   }));
 
+  const isF9Mode = isF9PitchMode(options.pitchMode);
+  const f9PromptStructure = resolveF9StructureKindFromCode(options.tacticalPrompt);
+
+  if (isF9Mode && workingFrames[0]) {
+    for (const team of ['A', 'B'] as const) {
+      const teamAll0 = workingFrames[0].jugadores.filter(
+        (p) => p.equipo === team && p.rolEntidad !== 'staff'
+      );
+      if (teamAll0.length > 9) {
+        const gk0 = teamAll0.find((p) => p.dorsal === 1);
+        const outfield0 = teamAll0.filter((p) => p !== gk0);
+        const keepList = gk0 ? [gk0, ...outfield0.slice(0, 8)] : outfield0.slice(0, 9);
+        const keepIds = new Set(keepList.map((p) => p.id));
+        for (const fg of workingFrames) {
+          fg.jugadores = fg.jugadores.filter(
+            (p) => p.equipo !== team || p.rolEntidad === 'staff' || keepIds.has(p.id)
+          );
+        }
+      }
+    }
+  }
+
   const frame0 = workingFrames[0];
   for (const team of ['A', 'B'] as const) {
     const team0 = frame0.jugadores.filter(
@@ -985,6 +1057,8 @@ export function validateTacticalFrames(
     }
 
     // 2. Extremos #7 y #11: amplitud (1, 5) vs carril interno (2, 4)
+    // Excepción explícita para 1-3-4-1 de Fútbol 9: mantener #11 y #7 abiertos en carriles externos
+    const keep1341WideFlanks = isF9Mode && f9PromptStructure === '1-3-4-1';
     const p7 = findByDorsal(7);
     const p11 = findByDorsal(11);
     if (p7 && p11) {
@@ -994,7 +1068,10 @@ export function validateTacticalFrames(
     }
     const p7After = findByDorsal(7);
     const p11After = findByDorsal(11);
-    if (wingerMode === 'interno' && (wingerModeExplicit || structure === '3-4-3')) {
+    if (keep1341WideFlanks) {
+      if (p7After) shiftToLane(p7After, 1);
+      if (p11After) shiftToLane(p11After, 5);
+    } else if (wingerMode === 'interno' && (wingerModeExplicit || structure === '3-4-3')) {
       if (p7After) shiftToLane(p7After, 2);
       if (p11After) shiftToLane(p11After, 4);
     } else if (wingerModeExplicit || structure !== 'generic') {
@@ -1494,6 +1571,364 @@ export function normalizeElevenVsElevenDuelFrames(
     }
 
     resolveTeamCollisionsOnFrames(workingFrames, team, attackingLeft, xBounds, intent);
+  }
+
+  return workingFrames;
+}
+
+export interface NineVsNineDuelSystems {
+  teamA: F9StructureKind;
+  teamB: F9StructureKind;
+  hasExplicitDuel: boolean;
+}
+
+const EXPLICIT_BLUE_TEAM_HINT_REGEX =
+  /\b(?:azul(?:es)?|celeste(?:s)?|equipo\s*a)\b/i;
+const EXPLICIT_RED_TEAM_HINT_REGEX = /\b(?:roj[oa]s?|equipo\s*b)\b/i;
+const RIVAL_TEAM_HINT_REGEX = /\brival(?:es)?\b/i;
+
+/**
+ * Resolves strict Color <-> System association for 9v9 matchups regardless of
+ * prompt order (e.g. "1-3-3-2 rojo vs 1-3-4-1 azul" assigns 1-3-4-1 to Team A
+ * and 1-3-3-2 to Team B).
+ */
+export function detectNineVsNineDuelSystemsFromPrompt(
+  promptText?: string
+): NineVsNineDuelSystems {
+  const text = (promptText || '').trim();
+  const duelSplitMatch = text.match(/^(.*?)\b(?:vs\.?|contra|frente\s+a|ante)\b(.*)$/is);
+  const hasExplicitDuel = Boolean(duelSplitMatch);
+
+  // Extract explicit color-paired clauses first without overwriting earlier user matches
+  let explicitBlueSys: F9StructureKind | null = null;
+  let explicitRedSys: F9StructureKind | null = null;
+
+  const clauses = text
+    .split(
+      /[,.;:\n]+|\b(?:vs\.?|contra|frente\s+a|ante)\b|\s+(?:y|e|mientras\s+que)\s+/i
+    )
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  for (const clause of clauses) {
+    const sys = resolveF9StructureKindFromCode(clause);
+    if (!sys) continue;
+    const hasBlue = EXPLICIT_BLUE_TEAM_HINT_REGEX.test(clause);
+    const hasRed = EXPLICIT_RED_TEAM_HINT_REGEX.test(clause);
+    const hasRival = !hasBlue && RIVAL_TEAM_HINT_REGEX.test(clause);
+
+    if (hasBlue && !hasRed && !explicitBlueSys) {
+      explicitBlueSys = sys;
+    } else if ((hasRed || hasRival) && !hasBlue && !explicitRedSys) {
+      explicitRedSys = sys;
+    }
+  }
+
+  let positionalLeft: F9StructureKind | null = null;
+  let positionalRight: F9StructureKind | null = null;
+
+  if (duelSplitMatch) {
+    const leftPart = duelSplitMatch[1] || '';
+    const rightPart = duelSplitMatch[2] || '';
+    const leftSys = resolveF9StructureKindFromCode(leftPart);
+    const rightSys = resolveF9StructureKindFromCode(rightPart);
+
+    const leftBlue = EXPLICIT_BLUE_TEAM_HINT_REGEX.test(leftPart);
+    const leftRed =
+      EXPLICIT_RED_TEAM_HINT_REGEX.test(leftPart) ||
+      (!leftBlue && RIVAL_TEAM_HINT_REGEX.test(leftPart));
+    const rightBlue = EXPLICIT_BLUE_TEAM_HINT_REGEX.test(rightPart);
+    const rightRed =
+      EXPLICIT_RED_TEAM_HINT_REGEX.test(rightPart) ||
+      (!rightBlue && RIVAL_TEAM_HINT_REGEX.test(rightPart));
+
+    const isReversedOrder =
+      (leftRed && !leftBlue) || (rightBlue && !rightRed);
+
+    if (isReversedOrder) {
+      positionalRight = leftSys;
+      positionalLeft = rightSys;
+    } else {
+      positionalLeft = leftSys;
+      positionalRight = rightSys;
+    }
+  }
+
+  const globalFallback = resolveF9StructureKindFromCode(text) ?? '1-3-3-2';
+  const teamA =
+    explicitBlueSys ??
+    positionalLeft ??
+    (explicitRedSys && !duelSplitMatch ? globalFallback : null) ??
+    positionalRight ??
+    globalFallback;
+  const teamB =
+    explicitRedSys ??
+    positionalRight ??
+    positionalLeft ??
+    explicitBlueSys ??
+    globalFallback;
+
+  return {
+    teamA,
+    teamB,
+    hasExplicitDuel,
+  };
+}
+
+/**
+ * Returns true for 9v9 / Fútbol 9 duel scenarios: either both teams field
+ * exactly 9 active non-staff entities on Frame 0 (on any non-half pitch),
+ * or it is a Fútbol 9 surface (`f9` / `f9_carriles`) with both teams active
+ * and a `vs` matchup or >= 7 players per side.
+ */
+export function isNineVsNineDuelFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  pitchMode: PitchMode,
+  tacticalPrompt?: string
+): boolean {
+  if (isElevenVsElevenDuelFrames(frames, pitchMode)) {
+    return false;
+  }
+  if (isHalfOrAreaPitchMode(pitchMode)) {
+    return false;
+  }
+  const frame0 = frames[0];
+  if (!frame0) return false;
+
+  let countA = 0;
+  let countB = 0;
+  for (const player of frame0.jugadores) {
+    if (player.rolEntidad === 'staff') continue;
+    if (player.equipo === 'A') countA++;
+    else if (player.equipo === 'B') countB++;
+  }
+
+  if (countA === 9 && countB === 9) {
+    return true;
+  }
+  if (!isF9PitchMode(pitchMode) || countA === 0 || countB === 0) {
+    return false;
+  }
+  if (countA >= 7 && countB >= 7) {
+    return true;
+  }
+  return /\b(?:vs\.?|contra|frente\s+a|ante)\b/i.test(tacticalPrompt || '');
+}
+
+function resolveCanonicalNineVsNineDuelLayout(
+  system: F9StructureKind
+): CanonicalDuelSlot[] {
+  switch (system) {
+    case '1-3-3-2':
+      return [
+        { dorsal: 1, cx: 6, cy: 50 },
+        { dorsal: 3, cx: 22, cy: 22 },
+        { dorsal: 2, cx: 22, cy: 50 },
+        { dorsal: 4, cx: 22, cy: 78 },
+        { dorsal: 10, cx: 33, cy: 26 },
+        { dorsal: 5, cx: 33, cy: 50 },
+        { dorsal: 8, cx: 33, cy: 74 },
+        { dorsal: 9, cx: 43, cy: 40 },
+        { dorsal: 7, cx: 43, cy: 60 },
+      ];
+    case '1-2-4-2':
+      return [
+        { dorsal: 1, cx: 6, cy: 50 },
+        { dorsal: 6, cx: 22, cy: 43 },
+        { dorsal: 2, cx: 22, cy: 57 },
+        { dorsal: 3, cx: 33, cy: 13 },
+        { dorsal: 5, cx: 33, cy: 43 },
+        { dorsal: 8, cx: 33, cy: 57 },
+        { dorsal: 4, cx: 33, cy: 87 },
+        { dorsal: 9, cx: 43, cy: 40 },
+        { dorsal: 7, cx: 43, cy: 60 },
+      ];
+    case '1-2-3-2-1':
+      return [
+        { dorsal: 1, cx: 6, cy: 50 },
+        { dorsal: 6, cx: 21, cy: 43 },
+        { dorsal: 2, cx: 21, cy: 57 },
+        { dorsal: 5, cx: 27, cy: 50 },
+        { dorsal: 10, cx: 34, cy: 35 },
+        { dorsal: 8, cx: 34, cy: 65 },
+        { dorsal: 11, cx: 41, cy: 29 },
+        { dorsal: 7, cx: 41, cy: 71 },
+        { dorsal: 9, cx: 46, cy: 50 },
+      ];
+    case '1-3-4-1':
+      return [
+        { dorsal: 1, cx: 6, cy: 50 },
+        { dorsal: 3, cx: 22, cy: 22 },
+        { dorsal: 2, cx: 22, cy: 50 },
+        { dorsal: 4, cx: 22, cy: 78 },
+        { dorsal: 11, cx: 33, cy: 13 },
+        { dorsal: 5, cx: 32, cy: 43 },
+        { dorsal: 8, cx: 32, cy: 57 },
+        { dorsal: 7, cx: 33, cy: 87 },
+        { dorsal: 9, cx: 45, cy: 50 },
+      ];
+    case '1-3-2-3':
+      return [
+        { dorsal: 1, cx: 8, cy: 50 },
+        { dorsal: 3, cx: 23, cy: 26 },
+        { dorsal: 2, cx: 20.5, cy: 50 },
+        { dorsal: 4, cx: 23, cy: 74 },
+        { dorsal: 5, cx: 33.4, cy: 57.5 },
+        { dorsal: 8, cx: 33.4, cy: 42.5 },
+        { dorsal: 11, cx: 43.8, cy: 14 },
+        { dorsal: 9, cx: 45.5, cy: 50 },
+        { dorsal: 7, cx: 43.8, cy: 86 },
+      ];
+  }
+}
+
+/**
+ * Post-normalizes 9v9 AI matchup ("vs") scenarios so Team A (Azul) and Team B (Rojo)
+ * strictly honor color-to-system assignment regardless of prompt order, enforce exactly
+ * 9 players per side with canonical dorsals, compact longitudinal spacing, minimum >= 8
+ * central forward separation, and vertical inversion (`y_B = 100 - y_A`) for Team B.
+ */
+export function normalizeNineVsNineDuelFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  options: ValidateTacticalFramesOptions
+): AnimationFrame[] {
+  if (!isNineVsNineDuelFrames(frames, options.pitchMode, options.tacticalPrompt)) {
+    return validateTacticalFrames(frames, options);
+  }
+
+  const { teamA, teamB } = detectNineVsNineDuelSystemsFromPrompt(
+    options.tacticalPrompt
+  );
+  const workingFrames: AnimationFrame[] = frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+  }));
+
+  const frame0 = workingFrames[0];
+  if (!frame0) return workingFrames;
+
+  const flipped = Boolean(options.isPitchFlipped);
+  const existingIds = new Set<string>(
+    workingFrames.flatMap((fg) => fg.jugadores.map((p) => p.id))
+  );
+
+  for (const team of ['A', 'B'] as const) {
+    const team0 = frame0.jugadores.filter(
+      (p) => p.equipo === team && p.rolEntidad !== 'staff'
+    );
+    const system = team === 'A' ? teamA : teamB;
+    const attackingLeft = team === 'A' ? flipped : !flipped;
+    const xBounds = attackingLeft
+      ? { minX: 52, maxX: 95 }
+      : { minX: 5, maxX: 48 };
+
+    const canonicalSlots = resolveCanonicalNineVsNineDuelLayout(system);
+    const slotByDorsal = new Map<number, CanonicalDuelSlot>(
+      canonicalSlots.map((slot) => [slot.dorsal, slot])
+    );
+
+    const assignedIds = new Set<string>();
+    const usedSlots = new Set<number>();
+    const playerSlotMap = new Map<string, CanonicalDuelSlot>();
+
+    const toTargetCoords = (slot: CanonicalDuelSlot) => ({
+      targetX: clampCoordinate(
+        attackingLeft ? 100 - slot.cx : slot.cx,
+        xBounds.minX,
+        xBounds.maxX
+      ),
+      targetY: clampCoordinate(
+        attackingLeft ? 100 - slot.cy : slot.cy,
+        4,
+        96
+      ),
+    });
+
+    // Pass 1: match exact dorsals present in Frame 0
+    for (const player of team0) {
+      const slot = slotByDorsal.get(player.dorsal);
+      if (slot && !usedSlots.has(slot.dorsal)) {
+        usedSlots.add(slot.dorsal);
+        assignedIds.add(player.id);
+        playerSlotMap.set(player.id, slot);
+      }
+    }
+
+    // Pass 2: reassign remaining existing players (up to 9 total) to remaining slots
+    const remainingSlots = canonicalSlots.filter((s) => !usedSlots.has(s.dorsal));
+    for (const player of team0) {
+      if (assignedIds.has(player.id)) continue;
+      const nextSlot = remainingSlots.shift();
+      if (!nextSlot) break;
+      usedSlots.add(nextSlot.dorsal);
+      assignedIds.add(player.id);
+      playerSlotMap.set(player.id, nextSlot);
+    }
+
+    // Remove excess non-staff players of this team across all frames (strict 9-player cap)
+    for (const fg of workingFrames) {
+      fg.jugadores = fg.jugadores.filter(
+        (p) => p.equipo !== team || p.rolEntidad === 'staff' || assignedIds.has(p.id)
+      );
+    }
+
+    // Apply target coordinates and exact dorsals across all frames
+    for (const player of team0) {
+      const slot = playerSlotMap.get(player.id);
+      if (!slot) continue;
+
+      const { targetX, targetY } = toTargetCoords(slot);
+      const dx = targetX - player.x;
+      const dy = targetY - player.y;
+      const cleanName = sanitizeAiPlayerName(player.nombre, team, slot.dorsal);
+
+      player.dorsal = slot.dorsal;
+      player.nombre = cleanName;
+      player.x = targetX;
+      player.y = targetY;
+
+      for (let i = 1; i < workingFrames.length; i++) {
+        const fp = workingFrames[i].jugadores.find((p) => p.id === player.id);
+        if (fp) {
+          fp.dorsal = slot.dorsal;
+          fp.nombre = cleanName;
+          fp.x = clampCoordinate(fp.x + dx, 4, 96);
+          fp.y = clampCoordinate(fp.y + dy, 4, 96);
+        } else {
+          workingFrames[i].jugadores.push({
+            id: player.id,
+            dorsal: slot.dorsal,
+            nombre: cleanName,
+            equipo: team,
+            x: targetX,
+            y: targetY,
+          });
+        }
+      }
+    }
+
+    // Pass 3: if team had fewer than 9 players, synthesize missing canonical slots in all frames
+    for (const missingSlot of remainingSlots) {
+      let candidateId = `${team}${missingSlot.dorsal}`;
+      let suffix = 1;
+      while (existingIds.has(candidateId)) {
+        candidateId = `${team}-f9-${missingSlot.dorsal}-${suffix++}`;
+      }
+      existingIds.add(candidateId);
+
+      const { targetX, targetY } = toTargetCoords(missingSlot);
+      const cleanName = sanitizeAiPlayerName(undefined, team, missingSlot.dorsal);
+      for (const fg of workingFrames) {
+        fg.jugadores.push({
+          id: candidateId,
+          dorsal: missingSlot.dorsal,
+          nombre: cleanName,
+          equipo: team,
+          x: targetX,
+          y: targetY,
+        });
+      }
+    }
   }
 
   return workingFrames;

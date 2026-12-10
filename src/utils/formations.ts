@@ -181,7 +181,12 @@ function isHalfPitchMode(mode: PitchMode): boolean {
 }
 
 export function isFullPitchMode(mode: PitchMode): boolean {
-  return mode === 'f11' || mode === 'f11_carriles' || mode === 'f9';
+  return (
+    mode === 'f11' ||
+    mode === 'f11_carriles' ||
+    mode === 'f9' ||
+    mode === 'f9_carriles'
+  );
 }
 
 export const FULL_PITCH_TEAM_X_BOUNDS = {
@@ -928,7 +933,7 @@ function getCanonicalPitchEnvelope(modalidad: PitchMode): {
       staggerScale: 0.85,
     };
   }
-  if (modalidad === 'f9') {
+  if (modalidad === 'f9' || modalidad === 'f9_carriles') {
     return {
       gkX: 8.4,
       defBaseX: 20.5,
@@ -948,6 +953,53 @@ function getCanonicalPitchEnvelope(modalidad: PitchMode): {
     staggerScale: 1.0,
   };
 }
+
+const CANONICAL_F9_FORMATIONS: Readonly<Record<string, ReadonlyArray<FormationSlot>>> = {
+  '1-3-3-2': [
+    { dorsal: 1, posicion: 'ARQ', x: 6, y: 50 },
+    { dorsal: 3, posicion: 'LI', x: 22, y: 22 },
+    { dorsal: 2, posicion: 'DFC', x: 22, y: 50 },
+    { dorsal: 4, posicion: 'LD', x: 22, y: 78 },
+    { dorsal: 10, posicion: 'MCO', x: 33, y: 26 },
+    { dorsal: 5, posicion: 'MCD', x: 33, y: 50 },
+    { dorsal: 8, posicion: 'MC', x: 33, y: 74 },
+    { dorsal: 9, posicion: 'DC', x: 43, y: 40 },
+    { dorsal: 7, posicion: 'DEL', x: 43, y: 60 },
+  ],
+  '1-2-4-2': [
+    { dorsal: 1, posicion: 'ARQ', x: 6, y: 50 },
+    { dorsal: 6, posicion: 'DFC', x: 22, y: 43 },
+    { dorsal: 2, posicion: 'DFC', x: 22, y: 57 },
+    { dorsal: 3, posicion: 'MI', x: 33, y: 13 },
+    { dorsal: 5, posicion: 'MCD', x: 33, y: 43 },
+    { dorsal: 8, posicion: 'MC', x: 33, y: 57 },
+    { dorsal: 4, posicion: 'MD', x: 33, y: 87 },
+    { dorsal: 9, posicion: 'DC', x: 43, y: 40 },
+    { dorsal: 7, posicion: 'DEL', x: 43, y: 60 },
+  ],
+  '1-2-3-2-1': [
+    { dorsal: 1, posicion: 'ARQ', x: 6, y: 50 },
+    { dorsal: 6, posicion: 'DFC', x: 21, y: 43 },
+    { dorsal: 2, posicion: 'DFC', x: 21, y: 57 },
+    { dorsal: 5, posicion: 'MCD', x: 27, y: 50 },
+    { dorsal: 10, posicion: 'MCO', x: 34, y: 35 },
+    { dorsal: 8, posicion: 'MC', x: 34, y: 65 },
+    { dorsal: 11, posicion: 'EI', x: 41, y: 29 },
+    { dorsal: 7, posicion: 'ED', x: 41, y: 71 },
+    { dorsal: 9, posicion: 'DC', x: 46, y: 50 },
+  ],
+  '1-3-4-1': [
+    { dorsal: 1, posicion: 'ARQ', x: 6, y: 50 },
+    { dorsal: 3, posicion: 'LI', x: 22, y: 22 },
+    { dorsal: 2, posicion: 'DFC', x: 22, y: 50 },
+    { dorsal: 4, posicion: 'LD', x: 22, y: 78 },
+    { dorsal: 11, posicion: 'MI', x: 33, y: 13 },
+    { dorsal: 5, posicion: 'MCD', x: 32, y: 43 },
+    { dorsal: 8, posicion: 'MC', x: 32, y: 57 },
+    { dorsal: 7, posicion: 'MD', x: 33, y: 87 },
+    { dorsal: 9, posicion: 'DC', x: 45, y: 50 },
+  ],
+};
 
 function applyMirrorToSlot(slot: FormationSlot, mirror: boolean): FormationSlot {
   if (!mirror) return slot;
@@ -981,9 +1033,30 @@ export function parseFormationString(
 
   const numberingStyle = options.numberingStyle ?? DEFAULT_NUMBERING_STYLE;
   const totalPlayers = cleaned.reduce((acc, n) => acc + n, 0);
+  const isF9Pitch = modalidad === 'f9' || modalidad === 'f9_carriles';
   const isF9Like =
     options.systemModalidad === 'f9' ||
-    (options.systemModalidad !== 'f11' && (modalidad === 'f9' || totalPlayers <= 9));
+    (options.systemModalidad !== 'f11' && (isF9Pitch || totalPlayers <= 9));
+
+  const team: TeamId = options.team ?? 'A';
+  const mirror = shouldMirrorFormation(
+    modalidad,
+    team,
+    Boolean(options.isPitchFlipped)
+  );
+
+  const schemeKey = cleaned.join('-');
+  const exactF9Template = CANONICAL_F9_FORMATIONS[schemeKey];
+  if (isF9Like && numberingStyle === 'ARG' && exactF9Template) {
+    const baseSlots = exactF9Template.map((s) => ({ ...s }));
+    const projectedSlots =
+      isHalfPitchMode(modalidad) || modalidad === 'area'
+        ? projectCanonicalSlotsToPitchMode(baseSlots, modalidad)
+        : baseSlots;
+    return projectedSlots
+      .map((slot) => applyMirrorToSlot(slot, mirror))
+      .map((slot) => lockFullPitchSlotToTeamHalf(slot, team, modalidad));
+  }
 
   const rolesByLine = assignRolesAndDorsals(cleaned, isF9Like, numberingStyle);
   const envelope = getCanonicalPitchEnvelope(modalidad);
@@ -1054,12 +1127,6 @@ export function parseFormationString(
     pivotAlignment: options.pivotAlignment ?? intent.pivotAlignment,
   });
 
-  const team: TeamId = options.team ?? 'A';
-  const mirror = shouldMirrorFormation(
-    modalidad,
-    team,
-    Boolean(options.isPitchFlipped)
-  );
   return validatedCanonicalSlots
     .map((slot) => applyMirrorToSlot(slot, mirror))
     .map((slot) => lockFullPitchSlotToTeamHalf(slot, team, modalidad));
@@ -1177,6 +1244,17 @@ export function applySystemToTeam(
   resolvedSlots = resolvedSlots.map((slot) =>
     lockFullPitchSlotToTeamHalf(slot, team, pitchMode)
   );
+
+  if (
+    (pitchMode === 'f9' || pitchMode === 'f9_carriles' || system.modalidad === 'f9') &&
+    resolvedSlots.length > 9
+  ) {
+    const gkSlot = resolvedSlots.find((s) => s.dorsal === 1 || s.posicion === 'ARQ');
+    const outfieldSlots = resolvedSlots.filter((s) => s !== gkSlot);
+    resolvedSlots = gkSlot
+      ? [gkSlot, ...outfieldSlots.slice(0, 8)]
+      : outfieldSlots.slice(0, 9);
+  }
 
   const teamRoster = squad
     .filter((p) => p.equipo === team && p.rolEntidad !== 'staff')

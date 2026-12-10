@@ -2,6 +2,7 @@ export type PitchMode =
   | 'f11'
   | 'f11_carriles'
   | 'f9'
+  | 'f9_carriles'
   | 'media'
   | 'media_carriles'
   | 'area'

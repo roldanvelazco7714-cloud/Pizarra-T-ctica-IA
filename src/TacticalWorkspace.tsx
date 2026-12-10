@@ -1561,6 +1561,7 @@ export function TacticalWorkspace() {
           {/* Top Bar: Titulares / Equipo A */}
           <PlayerDock
             variant="top"
+            pitchMode={boardState.pitchMode}
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}
@@ -1913,6 +1914,7 @@ export function TacticalWorkspace() {
           {/* Bottom Bar: Suplentes / Equipo B / Rival */}
           <PlayerDock
             variant="bottom"
+            pitchMode={boardState.pitchMode}
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}

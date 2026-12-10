@@ -66,6 +66,8 @@ export const QUICK_MATERIAL_LABELS: readonly string[] = Object.keys(
 
 import {
   DuelTeamIntents,
+  F9StructureKind,
+  NineVsNineDuelSystems,
   ResolvedTacticalLaneSpec,
   TACTICAL_FIVE_LANES,
   TacticalFullbackMode,
@@ -77,21 +79,27 @@ import {
   TacticalStructureKind,
   TacticalWingerMode,
   detectDuelTeamIntentsFromPrompt,
+  detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
   getTacticalLaneForY,
   getTacticalLaneNumberForY,
   getTacticalLaneSpec,
   isElevenVsElevenDuelFrames,
+  isNineVsNineDuelFrames,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
+  normalizeNineVsNineDuelFrames,
   resolveExpectedLaneForDorsal,
+  resolveF9StructureKindFromCode,
   sanitizeAiPlayerName,
   validateTacticalFrames,
 } from './tacticalValidationLayer';
 
 export type {
   DuelTeamIntents,
+  F9StructureKind,
+  NineVsNineDuelSystems,
   ResolvedTacticalLaneSpec,
   TacticalFullbackMode,
   TacticalIntentAnalysis,
@@ -106,15 +114,19 @@ export type {
 export {
   TACTICAL_FIVE_LANES,
   detectDuelTeamIntentsFromPrompt,
+  detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
   getTacticalLaneForY,
   getTacticalLaneNumberForY,
   getTacticalLaneSpec,
   isElevenVsElevenDuelFrames,
+  isNineVsNineDuelFrames,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
+  normalizeNineVsNineDuelFrames,
   resolveExpectedLaneForDorsal,
+  resolveF9StructureKindFromCode,
   sanitizeAiPlayerName,
   validateTacticalFrames,
 };
@@ -615,6 +627,9 @@ export function enforceTacticalMatrixOnFrames(
 ): AnimationFrame[] {
   if (isElevenVsElevenDuelFrames(frames, options.pitchMode)) {
     return normalizeElevenVsElevenDuelFrames(frames, options);
+  }
+  if (isNineVsNineDuelFrames(frames, options.pitchMode, options.tacticalPrompt)) {
+    return normalizeNineVsNineDuelFrames(frames, options);
   }
   return validateTacticalFrames(frames, options);
 }

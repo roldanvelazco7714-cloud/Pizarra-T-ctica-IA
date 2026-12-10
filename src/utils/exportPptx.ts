@@ -27,6 +27,7 @@ const PITCH_MODE_LABELS: Record<PitchMode, string> = {
   f11: 'Fútbol 11',
   f11_carriles: 'Fútbol 11 (5 Carriles)',
   f9: 'Fútbol 9',
+  f9_carriles: 'Fútbol 9 (5 Carriles)',
   media: 'Media Cancha',
   media_carriles: 'Media Cancha (5 Carriles)',
   area: 'Área Grande',

@@ -29,7 +29,7 @@ export function isHalfOrAreaMode(mode: PitchMode): boolean {
 }
 
 export function hasFiveLanes(mode: PitchMode): boolean {
-  return mode === 'f11_carriles' || mode === 'media_carriles';
+  return mode === 'f11_carriles' || mode === 'f9_carriles' || mode === 'media_carriles';
 }
 
 /** Backward-compatible alias for `hasFiveLanes`. */
@@ -37,6 +37,7 @@ export const hasFourLanes = hasFiveLanes;
 
 export function getBasePitchMode(mode: PitchMode): BasePitchMode {
   if (mode === 'f11_carriles') return 'f11';
+  if (mode === 'f9_carriles') return 'f9';
   if (mode === 'media_carriles') return 'media';
   return mode;
 }
@@ -90,6 +91,14 @@ export function getPitchOverlayGeometry(
         { x1: 35, y1: 242, x2: 965, y2: 242 },
         { x1: 35, y1: 408, x2: 965, y2: 408 },
         { x1: 35, y1: 500, x2: 965, y2: 500 }
+      );
+    } else if (base === 'f9') {
+      // 4 lines aligned to F9 Área Grande (185, 465) & Área Chica (255, 395) across playable width (55..945) -> 5 clean lanes
+      laneLines.push(
+        { x1: 55, y1: 185, x2: 945, y2: 185 },
+        { x1: 55, y1: 255, x2: 945, y2: 255 },
+        { x1: 55, y1: 395, x2: 945, y2: 395 },
+        { x1: 55, y1: 465, x2: 945, y2: 465 }
       );
     } else if (base === 'media') {
       // Half pitch: outer lines meet penalty box edge (x=680 normal, x=320 flipped); inner lines run full length
