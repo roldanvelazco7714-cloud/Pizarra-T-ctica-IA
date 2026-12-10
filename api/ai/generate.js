@@ -28,7 +28,7 @@ const NON_BALL_EQUIPMENT_TYPES = [
 function isIncrementalEditPrompt(promptText) {
   const normalized = typeof promptText === 'string' ? promptText.trim() : '';
   if (!normalized) return false;
-  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2})/i.test(
+  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2}|#?(?:3\s*(?:y|e)\s*#?4|4\s*(?:y|e)\s*#?3)|#?(?:7\s*(?:y|e)\s*#?11|11\s*(?:y|e)\s*#?7)|laterales?\s+(?:invertid[oa]s?|por\s+dentro|a\s+carril(?:es)?\s*intern[oa]s?|abiert[oa]s?|por\s+(?:fuera|afuera))|\binvertir\s+(?:a\s+los\s+)?laterales?\b|extremos?\s+(?:cerrad[oa]s?|por\s+dentro|abiert[oa]s?|por\s+(?:fuera|afuera))|cierra\s+(?:a\s+los\s+)?extremos?|abre\s+(?:a\s+los\s+)?extremos?)/i.test(
     normalized
   );
 }
@@ -40,7 +40,7 @@ function isDetailedTacticalPrompt(promptText) {
     return true;
   }
   if (
-    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*intern[oa]s?|trivote|doble\s*(?:cinco|5|pivote))/i.test(
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*(?:intern|extern)[oa]s?|juego\s+interior|(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*3(?!\d)|trivote|doble\s*(?:cinco|5|pivote))/i.test(
       normalized
     )
   ) {
@@ -67,12 +67,106 @@ function buildDynamicLaneMatrixBlock(pitchMode, isPitchFlipped) {
 
   return [
     `MATRIZ ACTIVA DE 5 CARRILES PARA ESTE LIENZO (${pitchMode || 'f11'} | ${dirLabel}):`,
-    `- Carril 1 (Exterior Derecho): ${c1} -> Lateral derecho (#4) o Extremo derecho (#7) en amplitud.`,
-    `- Carril 2 (Interior Derecho / Half-space derecho): ${c2} -> Primer central (#2), interior derecho (#8), enganche (#10) o extremo derecho (#7) si se pide "carril interno derecho".`,
-    `- Carril 3 (Central): ${c3} -> Arquero (#1 en área propia), volante central eje (#5 en trivote) o centrodelantero (#9).`,
-    `- Carril 4 (Interior Izquierdo / Half-space izquierdo): ${c4} -> Segundo central (#6), interior izquierdo (#10/#8), #5 en doble cinco o extremo izquierdo (#11) si se pide "carril interno izquierdo".`,
-    `- Carril 5 (Exterior Izquierdo): ${c5} -> Lateral izquierdo (#3) o Extremo izquierdo (#11) en amplitud.`,
+    `- Carril 1 (Exterior Derecho): ${c1} -> Lateral derecho (#4) en línea de 4 o Extremo derecho (#7) en amplitud pura.`,
+    `- Carril 2 (Interior Derecho / Half-space derecho): ${c2} -> Primer central (#2), lateral derecho invertido (#4), extremo derecho cerrado (#7) o interior derecho (#8 en 1-4-3-3).`,
+    `- Carril 3 (Central): ${c3} -> Arquero (#1), doble cinco paralelo (#5 y #8 estrictamente en línea horizontal con misma X en 1-4-2-3-1 / 1-4-4-2 / 1-3-4-3), pivote único (#5 en 1-4-3-3), enganche (#10) y #9.`,
+    `- Carril 4 (Interior Izquierdo / Half-space izquierdo): ${c4} -> Segundo central (#6), lateral izquierdo invertido (#3), extremo izquierdo cerrado (#11) o interior izquierdo (#10 en 1-4-3-3).`,
+    `- Carril 5 (Exterior Izquierdo): ${c5} -> Lateral izquierdo (#3) en línea de 4 o Extremo izquierdo (#11) en amplitud pura.`,
   ].join('\n');
+}
+
+function resolveSystemCodeFromPrompt(promptText) {
+  const text = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!text) return null;
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*3\s*-\s*1(?!\d)/i.test(text)) return '1-4-2-3-1';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*2\s*-\s*2(?!\d)/i.test(text)) return '1-4-2-2-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*1\s*-\s*4\s*-\s*1(?!\d)/i.test(text)) return '1-4-1-4-1';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*2\s*-\s*1(?!\d)/i.test(text)) return '1-3-4-2-1';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*3(?!\d)/i.test(text)) return '1-3-4-3';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*5\s*-\s*2(?!\d)/i.test(text)) return '1-3-5-2';
+  if (/(?<!\d)(?:1\s*-\s*)?5\s*-\s*3\s*-\s*2(?!\d)/i.test(text)) return '1-5-3-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*4\s*-\s*2(?!\d)/i.test(text)) return '1-4-4-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*3\s*-\s*3(?!\d)/i.test(text)) return '1-4-3-3';
+  return null;
+}
+
+function buildDynamicIntentBlock(promptText, isPitchFlipped) {
+  const text = typeof promptText === 'string' ? promptText.trim() : '';
+  const systemCode = resolveSystemCodeFromPrompt(text);
+  const attackingLeft = Boolean(isPitchFlipped);
+  const c1 = attackingLeft ? 'y: 4..18' : 'y: 82..96';
+  const c2 = attackingLeft ? 'y: 21..38' : 'y: 62..79';
+  const c3 = 'y: 41..59';
+  const c4 = attackingLeft ? 'y: 62..79' : 'y: 21..38';
+  const c5 = attackingLeft ? 'y: 82..96' : 'y: 4..18';
+
+  const directives = [];
+  if (systemCode) {
+    directives.push(`- NOMENCLATURA EXACTA RECONOCIDA: "${systemCode}" (prohibido confundirlo o sustituirlo por otra variante).`);
+    if (systemCode === '1-3-4-3') {
+      directives.push(
+        `- ESTRUCTURA 1-3-4-3 OBLIGATORIA: Defensa de 3 (#4 en ${c2}, #2 en ${c3}, #6 en ${c4}), mediocampo con doble cinco paralelo (#5 y #8 en Carril 3 ${c3} con misma X) y carrileros abiertos (#10 en ${c1}, #3 en ${c5}), y ataque con #7 y #11 cerrados a half-spaces (${c2} y ${c4}) acompañando al #9 (${c3}).`
+      );
+    } else if (systemCode === '1-4-2-3-1' || systemCode === '1-4-4-2' || systemCode === '1-4-2-2-2') {
+      directives.push(
+        `- DOBLE CINCO PARALELO EN ${systemCode}: #5 y #8 van ESTRICTAMENTE EN LÍNEA (misma coordenada X) dentro del Carril 3 (${c3}). En 1-4-4-2 / 1-4-2-2-2, #10 sube a la línea ofensiva como segunda punta acompañando al #9.`
+      );
+    } else if (systemCode === '1-4-3-3') {
+      directives.push(
+        `- TRIVOTE Y AMPLITUD 1-4-3-3: #5 pivote central (${c3}), #8 (${c2}) y #10 (${c4}) escalonados, con #7 (${c1}) y #11 (${c5}) abiertos en amplitud salvo orden contraria.`
+      );
+    }
+  }
+
+  const clauses = text
+    .split(
+      /[,.;\n]+|\s+(?:y|e|con)\s+(?=(?:#?3\s*y\s*#?4|#?4\s*y\s*#?3|#?7\s*y\s*#?11|#?11\s*y\s*#?7|laterales?|extremos?)\b)/i
+    )
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  let fbMode = null;
+  let wingerMode = null;
+  for (const clause of clauses) {
+    if (/\b(?:#?(?:3\s*(?:y|e)\s*#?4|4\s*(?:y|e)\s*#?3)|laterales?)\b/i.test(clause)) {
+      if (/(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|intern[oa]s?|cerrad[oa]s?|invertid[oa]s?)/i.test(clause)) {
+        fbMode = 'interno';
+      } else if (/(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera))/i.test(clause)) {
+        fbMode = 'externo';
+      }
+      continue;
+    }
+    if (/\b(?:#?(?:7\s*(?:y|e)\s*#?11|11\s*(?:y|e)\s*#?7)|extremos?)\b/i.test(clause)) {
+      if (/(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|amplitud|banda)/i.test(clause)) {
+        wingerMode = 'amplitud';
+      } else if (/(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|cerrad[oa]s?|half[\s-]*spaces?|juego\s+interior)/i.test(clause)) {
+        wingerMode = 'interno';
+      }
+    }
+  }
+
+  if (fbMode === 'interno') {
+    directives.push(
+      `- INVERSIÓN DE LATERALES ACTIVA (#3 y #4 por dentro): Adelanta y cierra únicamente a #4 (Carril 2: ${c2}) y #3 (Carril 4: ${c4}) por delante de #2/#6. REGLA ANTI-COLISIÓN: #5 y #8 mantienen dominio exclusivo del Carril 3 (${c3}) sin moverse hacia afuera, mientras #4 y #3 se escalonan a distinta altura en sus half-spaces sin superponerse con #5, #8 ni #10 (distancia mínima >= 6.5).`
+    );
+  } else if (fbMode === 'externo') {
+    directives.push(
+      `- LATERALES ABIERTOS: Ubica a #4 en Carril 1 (${c1}) y #3 en Carril 5 (${c5}) sin cambiar el esquema base.`
+    );
+  }
+
+  if (wingerMode === 'interno') {
+    directives.push(
+      `- EXTREMOS CERRADOS (#7 y #11 por dentro): Desplaza únicamente a #7 a Carril 2 (${c2}) y a #11 a Carril 4 (${c4}), manteniendo intacto el resto de la estructura base.`
+    );
+  } else if (wingerMode === 'amplitud') {
+    directives.push(
+      `- EXTREMOS ABIERTOS (#7 y #11 en amplitud): Ubica a #7 en Carril 1 (${c1}) y a #11 en Carril 5 (${c5}) pegados a la banda sin destruir la estructura base.`
+    );
+  }
+
+  if (directives.length === 0) return '';
+  return `ANALIZADOR DE INTENCIÓN TÁCTICA ACTIVA (PRIORIDAD MÁXIMA):\n${directives.join('\n')}`;
 }
 
 function resolveGeminiRouting(input, hasVisualInput) {
@@ -119,11 +213,20 @@ MAPA EXACTO DE COORDENADAS NORMALIZADAS (0..100) Y MATRIZ ESTRICTA DE 5 CARRILES
     - Carril 5 (Exterior Izquierdo / Superior): y: 4..18 -> Lateral izquierdo (#3) o Extremo izquierdo (#11) en amplitud.
   * En orientación INVERTIDA ("Invertir campo" ACTIVO, ejes X/Y invertidos 180°): invierte obligatoriamente ambos ejes (Carril 1 pasa a y: 4..18 y Carril 5 pasa a y: 82..96; consulta siempre la matriz activa adjunta en el prompt).
 
-REGLAS OBLIGATORIAS DE ESTRUCTURA Y SISTEMAS (PROHIBIDO INVENTAR O INVERTIR DORSALES):
-- Línea de 4 defensores: #4 (Carril 1), #2 (Carril 2), #6 (Carril 4), #3 (Carril 5). NUNCA inviertas #2 con #6 ni #4 con #3.
-- Doble Cinco (1-4-2-3-1 / 1-4-4-2): #5 (Carril 4) y #8 (Carril 2) ocupan los carriles interiores formando triángulo junto al enganche (#10) o a los centrales (#2 y #6).
-- Trivote (1-4-3-3): #5 baja como eje único al Carril 3 (Central); los interiores (#8 en Carril 2 y #10 en Carril 4) suben escalonados por los carriles interiores entre líneas.
-- Extremos (#7 y #11): por defecto ocupan carriles externos (Carril 1 para #7, Carril 5 para #11) cuando se pide amplitud; o carriles internos (Carril 2 para #7, Carril 4 para #11) si el prompt indica "carril interno" o juego entre líneas.
+REGLAS OBLIGATORIAS DE ESTRUCTURA Y NOMENCLATURA POR SISTEMA (PROHIBIDO INVENTAR O CONFUNDIR VARIANTES):
+- Nomenclatura Exacta: si el usuario pide un sistema específico (ej. 1-4-3-3, 1-4-2-3-1, 1-4-4-2, 1-3-4-3 / 3-4-3, 1-3-5-2, 1-3-4-2-1), respeta exactamente ese código táctico sin sustituirlo ni confundirlo con otras variantes.
+- Línea de 4 defensores: #4 (Carril 1), #2 (Carril 2), #6 (Carril 4), #3 (Carril 5) salvo orden de inversión lateral. NUNCA inviertas #2 con #6 ni #4 con #3.
+- Línea de 3 defensores (1-3-4-3, 1-3-5-2, 1-3-4-2-1): #4 (Carril 2 / stopper derecho), #2 (Carril 3 / líbero), #6 (Carril 4 / stopper izquierdo).
+- Sistemas con Doble Cinco (1-4-2-3-1, 1-4-4-2, 1-3-4-3):
+  * Mediocentros (#5 y #8): DEBEN ubicarse estrictamente EN LÍNEA (paralelos, misma coordenada X) dentro del Carril 3 (eje central, y: 41..59). Nunca escalonados uno detrás del otro salvo indicación explícita.
+  * Enganche / Segunda Punta (#10): En 1-4-4-2 o variantes ofensivas de 2 delanteros, el #10 sube a la línea del #9 como segunda punta; en 1-4-2-3-1 actúa como enlace por delante de #5/#8. En 1-3-4-3 los carrileros/bandas de la línea de 4 media van abiertos (#10 en Carril 1 y #3 en Carril 5).
+  * Extremos (#7 y #11): en 1-4-3-3 se mantienen abiertos en carriles exteriores (Carril 1 y Carril 5); en 1-3-4-3 se cierran por defecto a carriles internos / half-spaces (Carril 2 y Carril 4) liberando las bandas a los carrileros; en 1-4-2-3-1 o 1-4-4-2 también se cierran a carriles internos si se pide cierre o juego interior.
+- Trivote (1-4-3-3): #5 pivote central en Carril 3; interiores #8 (Carril 2) y #10 (Carril 4) escalonados entre líneas.
+
+CAPA DINÁMICA DE INVERSIÓN TÁCTICA (SIN DESTRUIR EL SISTEMA BASE):
+- Extremos por dentro / por fuera: si el entrenador pide "7 y 11 a carriles internos" (o "extremos cerrados"), desplaza únicamente #7 (Carril 2) y #11 (Carril 4) a los half-spaces; si pide "7 y 11 abiertos" ("carriles externos"), pegados a la banda (Carril 1 y Carril 5).
+- Laterales invertidos ("3 y 4 a carriles internos" o "laterales por dentro"): adelanta y cierra #4 (Carril 2) y #3 (Carril 4) por delante de #2/#6.
+  * REGLA ANTI-COLISIÓN (JERARQUÍA ESPACIAL): #5 y #8 conservan el dominio del Carril 3 (central) sin ser desplazados a bandas; #3 y #4 se escalonan en los half-spaces contiguos a distinta altura para NO superponerse ni chocar con #5, #8 ni #10 (separación >= 6.5).
 - Mapea proporcionalmente todos los elementos detectados (jugadores, conos, platos, picas/estacas, vallas, escaleras, zonas/cuadros delimitados y balones) al rectángulo exacto del campo activo evitando amontonamientos.
 - Mantén coherentes los "id" de los jugadores a través de los fotogramas (ej. "A1", "A4", "B9") para que la interpolación entre pasos sea continua.
 
@@ -654,6 +757,10 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
     input.pitchModeActual || 'f11',
     Boolean(input.isPitchFlipped)
   );
+  const dynamicIntentBlock = buildDynamicIntentBlock(
+    typeof input.prompt === 'string' ? input.prompt : '',
+    Boolean(input.isPitchFlipped)
+  );
 
   let baseBoardBlock = '';
   if (
@@ -688,7 +795,9 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
     hasVideo
       ? 'Misión de Video Multimodal: Se adjunta un video o secuencia cronológica de fotogramas clave. Completa primero "videoInventory" (cantidad exacta de jugadores por equipo, ubicación de conos/platos/pelotas en el fotograma 1 y acciones secuenciales). Luego reproduce entre 12 y 20 fotogramas reales con desplazamientos progresivos sin teletransportaciones, sincronizando "timestampSec" y "duracionMs".\n\n'
       : ''
-  }${dynamicLaneMatrix}\n\n${baseBoardBlock}${
+  }${dynamicLaneMatrix}\n\n${
+    dynamicIntentBlock ? `${dynamicIntentBlock}\n\n` : ''
+  }${baseBoardBlock}${
     coachRules
       ? `REGLAS METODOLÓGICAS PERMANENTES DEL DT (APLICAR SIEMPRE):\n${coachRules}\n\n`
       : ''
@@ -1018,6 +1127,8 @@ handler.VISION_THINKING_BUDGET = VISION_THINKING_BUDGET;
 handler.isIncrementalEditPrompt = isIncrementalEditPrompt;
 handler.isDetailedTacticalPrompt = isDetailedTacticalPrompt;
 handler.buildDynamicLaneMatrixBlock = buildDynamicLaneMatrixBlock;
+handler.buildDynamicIntentBlock = buildDynamicIntentBlock;
+handler.resolveSystemCodeFromPrompt = resolveSystemCodeFromPrompt;
 handler.resolveGeminiRouting = resolveGeminiRouting;
 handler.sanitizeAiPlayerLabel = sanitizeAiPlayerLabel;
 handler.enforceServerConstraints = enforceServerConstraints;

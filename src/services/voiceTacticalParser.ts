@@ -15,11 +15,16 @@ import {
   TacticalLaneNumber,
   TacticalStructureKind,
   TacticalWingerMode,
-  detectTacticalStructureFromPrompt,
   getTacticalLaneSpec,
   isTeamAAttackingLeft,
   sanitizeAiPlayerName,
 } from '../engine/aiScenarioMapper';
+import {
+  TacticalFullbackMode,
+  TacticalIntentAnalysis,
+  detectTacticalIntentFromPrompt,
+  resolveTeamCollisionsOnFrames,
+} from '../engine/tacticalValidationLayer';
 
 export type IncrementalVoiceOperation =
   | {
@@ -39,6 +44,11 @@ export type IncrementalVoiceOperation =
       kind: 'set_wingers_mode';
       team: TeamId;
       mode: TacticalWingerMode;
+    }
+  | {
+      kind: 'set_fullbacks_mode';
+      team: TeamId;
+      mode: TacticalFullbackMode;
     }
   | {
       kind: 'apply_midfield_structure';
@@ -149,7 +159,9 @@ function parseIncrementalOperations(cleanTranscript: string): {
 
   const incrementalOps: IncrementalVoiceOperation[] = [];
   const clauses = cleanTranscript
-    .split(/[,.;\n]+|\s+y\s+(?=(?:mueve|mover|lleva|llevar|ubica|ubicar|pone|poner|coloca|colocar|cambia|cambiar|reemplaza|reemplazar|agrega|agregar|a[ñn]ade|a[ñn]adir|quita|quitar|saca|sacar|elimina|eliminar|extremos?|#))/i)
+    .split(
+      /[,.;\n]+|\s+(?:y|e|con)\s+(?=(?:mueve|mover|lleva|llevar|ubica|ubicar|pone|poner|coloca|colocar|cambia|cambiar|reemplaza|reemplazar|agrega|agregar|a[ñn]ade|a[ñn]adir|quita|quitar|saca|sacar|elimina|eliminar|extremos?|laterales?|#?3\s*(?:y|e)\s*#?4|#?4\s*(?:y|e)\s*#?3|#?7\s*(?:y|e)\s*#?11|#?11\s*(?:y|e)\s*#?7|#\d)\b)/i
+    )
     .map((c) => c.trim())
     .filter(Boolean);
 
@@ -174,16 +186,34 @@ function parseIncrementalOperations(cleanTranscript: string): {
       continue;
     }
 
-    // 2. Extremos por dentro ("carril interno") vs amplitud
+    // 2a. Laterales invertidos ("3 y 4 a carriles internos" / "laterales por dentro" / "laterales abiertos")
     if (
-      /extremos?.*(?:carril\s*interno|por\s+dentro|cerrad[oa]s?|amplitud|por\s+afuera)/i.test(
+      /(?:#?(?:3\s*(?:y|e)\s*#?4|4\s*(?:y|e)\s*#?3)|laterales?)[^.\n]*(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|intern[oa]s?|cerrad[oa]s?|invertid[oa]s?|half[\s-]*spaces?|abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|amplitud|banda)|\binvertir\s+(?:a\s+los\s+)?laterales?\b/i.test(
         clause
-      ) ||
-      (/#?7\b/.test(clause) && /#?11\b/.test(clause) && /carril\s*interno|por\s+dentro|amplitud/i.test(clause))
+      )
     ) {
-      const mode: TacticalWingerMode = /amplitud|por\s+afuera|externos?/i.test(clause)
-        ? 'amplitud'
-        : 'interno';
+      const mode: TacticalFullbackMode =
+        /(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|amplitud|banda)/i.test(
+          clause
+        )
+          ? 'externo'
+          : 'interno';
+      incrementalOps.push({ kind: 'set_fullbacks_mode', team, mode });
+      continue;
+    }
+
+    // 2b. Extremos por dentro ("7 y 11 a carriles internos" / "extremos cerrados") vs por fuera ("7 y 11 abiertos")
+    if (
+      /(?:extremos?|#?(?:7\s*(?:y|e)\s*#?11|11\s*(?:y|e)\s*#?7))[^.\n]*(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|cerrad[oa]s?|half[\s-]*spaces?|amplitud|abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|banda|pegad[oa]s?\s+a\s+(?:la\s+)?banda)/i.test(
+        clause
+      )
+    ) {
+      const mode: TacticalWingerMode =
+        /(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|amplitud|banda|pegad[oa]s?\s+a\s+(?:la\s+)?banda)/i.test(
+          clause
+        )
+          ? 'amplitud'
+          : 'interno';
       incrementalOps.push({ kind: 'set_wingers_mode', team, mode });
       continue;
     }
@@ -229,21 +259,28 @@ function parseIncrementalOperations(cleanTranscript: string): {
     }
   }
 
-  // 5. Ajuste incremental de estructura de mediocampo sobre base existente
+  // 5. Ajuste incremental de estructura sobre base existente
   if (hasKeepBaseDirective && incrementalOps.length === 0) {
-    const { structure, wingerMode } = detectTacticalStructureFromPrompt(cleanTranscript);
-    if (structure !== 'generic') {
+    const intent = detectTacticalIntentFromPrompt(cleanTranscript);
+    if (intent.structure !== 'generic') {
       incrementalOps.push({
         kind: 'apply_midfield_structure',
         team: 'A',
-        structure,
+        structure: intent.structure,
       });
     }
-    if (wingerMode === 'interno') {
+    if (intent.fullbackModeExplicit) {
+      incrementalOps.push({
+        kind: 'set_fullbacks_mode',
+        team: 'A',
+        mode: intent.fullbackMode,
+      });
+    }
+    if (intent.wingerModeExplicit || intent.wingerMode === 'interno') {
       incrementalOps.push({
         kind: 'set_wingers_mode',
         team: 'A',
-        mode: 'interno',
+        mode: intent.wingerMode,
       });
     }
   }
@@ -465,9 +502,44 @@ function resolveIncrementalTeamAttackingLeft(
   return !isTeamAAttackingLeft(baseState.pitchMode, flipped);
 }
 
+function alignDoublePivotParallelOnFrames(
+  workingFrames: AnimationFrame[],
+  team: TeamId,
+  attackingLeft: boolean,
+  xBounds: { minX: number; maxX: number }
+): void {
+  const frame0 = workingFrames[0];
+  if (!frame0) return;
+  const p5 = frame0.jugadores.find((p) => p.equipo === team && p.dorsal === 5);
+  const p8 = frame0.jugadores.find((p) => p.equipo === team && p.dorsal === 8);
+  const targetY5 = attackingLeft ? 43.5 : 56.5;
+  const targetY8 = attackingLeft ? 56.5 : 43.5;
+
+  if (p5 && p8) {
+    const avgX = Math.max(xBounds.minX, Math.min(xBounds.maxX, (p5.x + p8.x) / 2));
+    const dx5 = avgX - p5.x;
+    const dx8 = avgX - p8.x;
+    const dy5 = targetY5 - p5.y;
+    const dy8 = targetY8 - p8.y;
+    for (const fg of workingFrames) {
+      const fp5 = fg.jugadores.find((p) => p.id === p5.id);
+      const fp8 = fg.jugadores.find((p) => p.id === p8.id);
+      if (fp5) {
+        fp5.x = clampNormX(Math.max(xBounds.minX, Math.min(xBounds.maxX, fp5.x + dx5)));
+        fp5.y = clampNormY(fp5.y + dy5);
+      }
+      if (fp8) {
+        fp8.x = clampNormX(Math.max(xBounds.minX, Math.min(xBounds.maxX, fp8.x + dx8)));
+        fp8.y = clampNormY(fp8.y + dy8);
+      }
+    }
+  }
+}
+
 function applyIncrementalOperationsToBoard(
   ops: ReadonlyArray<IncrementalVoiceOperation>,
-  baseState: BoardState
+  baseState: BoardState,
+  intent: TacticalIntentAnalysis = detectTacticalIntentFromPrompt('')
 ): BoardState {
   const nextEquipment: PitchEquipment[] = baseState.equipment.map((eq) => ({ ...eq }));
   const nextFrames: AnimationFrame[] = baseState.frames.map((fg) => ({
@@ -481,6 +553,28 @@ function applyIncrementalOperationsToBoard(
     })),
     ...(fg.textos ? { textos: fg.textos.map((t) => ({ ...t })) } : {}),
   }));
+
+  const resolveTeamXBounds = (team: TeamId): { minX: number; maxX: number } => {
+    if (isHalfOrAreaMode(baseState.pitchMode)) {
+      const attackingL = resolveIncrementalTeamAttackingLeft(team, {
+        ...baseState,
+        frames: nextFrames,
+      });
+      return attackingL ? { minX: 50, maxX: 90 } : { minX: 10, maxX: 50 };
+    }
+    const teamPlayers =
+      nextFrames[0]?.jugadores.filter(
+        (p) => p.equipo === team && p.rolEntidad !== 'staff'
+      ) || [];
+    const hasGk = teamPlayers.some((p) => p.dorsal === 1);
+    if (hasGk && teamPlayers.every((p) => p.x <= 49)) {
+      return { minX: 5, maxX: 48 };
+    }
+    if (hasGk && teamPlayers.every((p) => p.x >= 51)) {
+      return { minX: 52, maxX: 95 };
+    }
+    return { minX: 4, maxX: 96 };
+  };
 
   const shiftPlayerToLane = (
     team: TeamId,
@@ -504,6 +598,7 @@ function applyIncrementalOperationsToBoard(
       );
     if (!refPlayer) return;
 
+    const bounds = resolveTeamXBounds(team);
     const deltaY = laneSpec.yCenter - refPlayer.y;
     let deltaX = 0;
     if (zoneX) {
@@ -517,7 +612,9 @@ function applyIncrementalOperationsToBoard(
         if (p.id === refPlayer.id || (p.equipo === team && p.dorsal === dorsal)) {
           p.y = clampNormY(p.y + deltaY);
           if (zoneX) {
-            p.x = clampNormX(p.x + deltaX);
+            p.x = clampNormX(
+              Math.max(bounds.minX, Math.min(bounds.maxX, p.x + deltaX))
+            );
           }
         }
       }
@@ -563,18 +660,158 @@ function applyIncrementalOperationsToBoard(
     if (op.kind === 'set_wingers_mode') {
       shiftPlayerToLane(op.team, 7, op.mode === 'interno' ? 2 : 1);
       shiftPlayerToLane(op.team, 11, op.mode === 'interno' ? 4 : 5);
+      const attackingLeft = resolveIncrementalTeamAttackingLeft(op.team, {
+        ...baseState,
+        frames: nextFrames,
+      });
+      resolveTeamCollisionsOnFrames(
+        nextFrames,
+        op.team,
+        attackingLeft,
+        resolveTeamXBounds(op.team),
+        { ...intent, wingerMode: op.mode }
+      );
+      return;
+    }
+
+    if (op.kind === 'set_fullbacks_mode') {
+      const attackingLeft = resolveIncrementalTeamAttackingLeft(op.team, {
+        ...baseState,
+        frames: nextFrames,
+      });
+      if (op.mode === 'externo') {
+        shiftPlayerToLane(op.team, 4, 1);
+        shiftPlayerToLane(op.team, 3, 5);
+        return;
+      }
+
+      const bounds = resolveTeamXBounds(op.team);
+      const attackDir = attackingLeft ? -1 : 1;
+      const frame0Team =
+        nextFrames[0]?.jugadores.filter(
+          (p) => p.equipo === op.team && p.rolEntidad !== 'staff'
+        ) || [];
+      const findRef = (dorsal: number) =>
+        frame0Team.find((p) => p.dorsal === dorsal);
+      const p2 = findRef(2);
+      const p6 = findRef(6);
+      const p4 = findRef(4);
+      const p3 = findRef(3);
+      const p5 = findRef(5);
+      const p8 = findRef(8);
+
+      const cbAvgX =
+        p2 && p6
+          ? (p2.x + p6.x) / 2
+          : p2
+            ? p2.x
+            : p6
+              ? p6.x
+              : bounds.minX;
+
+      // #5 y #8 mantienen dominio estricto del carril central (Carril 3)
+      if (p5 && p8) {
+        if (intent.structure === '4-3-3') {
+          shiftPlayerToLane(op.team, 5, 3);
+          const p5Ref = findRef(5);
+          const p8Ref = findRef(8);
+          if (p8Ref) {
+            const targetY8 = 50;
+            const minX8 = (p5Ref?.x ?? cbAvgX) + attackDir * 7.5;
+            const dx8 =
+              p5Ref && Math.abs(p8Ref.x - p5Ref.x) < 6.5
+                ? Math.max(bounds.minX, Math.min(bounds.maxX, minX8)) - p8Ref.x
+                : 0;
+            const dy8 = targetY8 - p8Ref.y;
+            for (const fg of nextFrames) {
+              const fp8 = fg.jugadores.find((p) => p.id === p8Ref.id);
+              if (fp8) {
+                fp8.x = clampNormX(
+                  Math.max(bounds.minX, Math.min(bounds.maxX, fp8.x + dx8))
+                );
+                fp8.y = clampNormY(fp8.y + dy8);
+              }
+            }
+          }
+        } else {
+          const targetY5 = attackingLeft ? 43.5 : 56.5;
+          const targetY8 = attackingLeft ? 56.5 : 43.5;
+          const needCentering5 = p5.y < 41 || p5.y > 59 || Math.abs(p5.y - p8.y) < 10;
+          const needCentering8 = p8.y < 41 || p8.y > 59 || Math.abs(p5.y - p8.y) < 10;
+          if (needCentering5 || needCentering8) {
+            for (const fg of nextFrames) {
+              const fp5 = fg.jugadores.find((p) => p.id === p5.id);
+              const fp8 = fg.jugadores.find((p) => p.id === p8.id);
+              if (fp5 && needCentering5) fp5.y = clampNormY(targetY5);
+              if (fp8 && needCentering8) fp8.y = clampNormY(targetY8);
+            }
+          }
+        }
+      } else if (p5 && (p5.y < 41 || p5.y > 59)) {
+        shiftPlayerToLane(op.team, 5, 3);
+      }
+
+      // Laterales #4 y #3 se adelantan y cierran hacia half-spaces (Carriles 2 y 4)
+      const moveFullback = (
+        fb: PitchPlayer | undefined,
+        targetLane: TacticalLaneNumber
+      ) => {
+        if (!fb) return;
+        const targetY = getTacticalLaneSpec(targetLane, attackingLeft).yCenter;
+        const minAdvancedX = cbAvgX + attackDir * 7.5;
+        const needsAdvanceX = (fb.x - cbAvgX) * attackDir < 6.5;
+        const targetX = needsAdvanceX
+          ? Math.max(bounds.minX, Math.min(bounds.maxX, minAdvancedX))
+          : fb.x;
+        const deltaX = targetX - fb.x;
+        const deltaY = targetY - fb.y;
+        for (const fg of nextFrames) {
+          const fp = fg.jugadores.find(
+            (p) => p.id === fb.id || (p.equipo === op.team && p.dorsal === fb.dorsal)
+          );
+          if (fp) {
+            fp.x = clampNormX(
+              Math.max(bounds.minX, Math.min(bounds.maxX, fp.x + deltaX))
+            );
+            fp.y = clampNormY(fp.y + deltaY);
+          }
+        }
+      };
+
+      moveFullback(p4, 2);
+      moveFullback(p3, 4);
+
+      resolveTeamCollisionsOnFrames(nextFrames, op.team, attackingLeft, bounds, {
+        ...intent,
+        fullbackMode: 'interno',
+      });
       return;
     }
 
     if (op.kind === 'apply_midfield_structure') {
+      const attackingLeft = resolveIncrementalTeamAttackingLeft(op.team, {
+        ...baseState,
+        frames: nextFrames,
+      });
+      const bounds = resolveTeamXBounds(op.team);
       if (op.structure === '4-3-3') {
         shiftPlayerToLane(op.team, 5, 3);
-        shiftPlayerToLane(op.team, 8, 2);
+        shiftPlayerToLane(op.team, 8, intent.fullbackMode === 'interno' ? 3 : 2);
         shiftPlayerToLane(op.team, 10, 4);
-      } else if (op.structure === '4-2-3-1' || op.structure === '4-4-2') {
-        shiftPlayerToLane(op.team, 5, 4);
-        shiftPlayerToLane(op.team, 8, 2);
+      } else if (
+        op.structure === '4-2-3-1' ||
+        op.structure === '4-4-2' ||
+        op.structure === '3-4-3' ||
+        op.structure === '4-2-2-2' ||
+        op.structure === '3-4-2-1'
+      ) {
+        alignDoublePivotParallelOnFrames(nextFrames, op.team, attackingLeft, bounds);
+        if (op.structure === '3-4-3') {
+          shiftPlayerToLane(op.team, 7, 2);
+          shiftPlayerToLane(op.team, 11, 4);
+        }
       }
+      resolveTeamCollisionsOnFrames(nextFrames, op.team, attackingLeft, bounds, intent);
       return;
     }
 
@@ -650,7 +887,8 @@ export function synthesizeBoardFromVoiceTokens(
   baseState: BoardState
 ): BoardState {
   if (parsed.isIncrementalEdit && baseState.frames.length > 0) {
-    return applyIncrementalOperationsToBoard(parsed.incrementalOps, baseState);
+    const intent = detectTacticalIntentFromPrompt(parsed.rawTranscript);
+    return applyIncrementalOperationsToBoard(parsed.incrementalOps, baseState, intent);
   }
 
   const jugadores: PitchPlayer[] = [];

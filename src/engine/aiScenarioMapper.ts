@@ -64,239 +64,52 @@ export const QUICK_MATERIAL_LABELS: readonly string[] = Object.keys(
   MATERIAL_LABEL_TO_TYPE
 );
 
-export type TacticalLaneId =
-  | 'exterior_izq'
-  | 'interior_izq'
-  | 'central'
-  | 'interior_der'
-  | 'exterior_der';
+import {
+  ResolvedTacticalLaneSpec,
+  TACTICAL_FIVE_LANES,
+  TacticalFullbackMode,
+  TacticalIntentAnalysis,
+  TacticalLaneBand,
+  TacticalLaneId,
+  TacticalLaneNumber,
+  TacticalPivotAlignment,
+  TacticalStructureKind,
+  TacticalWingerMode,
+  detectTacticalIntentFromPrompt,
+  detectTacticalStructureFromPrompt,
+  getTacticalLaneForY,
+  getTacticalLaneNumberForY,
+  getTacticalLaneSpec,
+  isTeamAAttackingLeft,
+  resolveExpectedLaneForDorsal,
+  sanitizeAiPlayerName,
+  validateTacticalFrames,
+} from './tacticalValidationLayer';
 
-export interface TacticalLaneBand {
-  id: TacticalLaneId;
-  label: string;
-  yMin: number;
-  yMax: number;
-}
+export type {
+  ResolvedTacticalLaneSpec,
+  TacticalFullbackMode,
+  TacticalIntentAnalysis,
+  TacticalLaneBand,
+  TacticalLaneId,
+  TacticalLaneNumber,
+  TacticalPivotAlignment,
+  TacticalStructureKind,
+  TacticalWingerMode,
+};
 
-export const TACTICAL_FIVE_LANES: readonly TacticalLaneBand[] = [
-  { id: 'exterior_izq', label: 'Carril Exterior Izquierdo (Superior)', yMin: 4, yMax: 18 },
-  { id: 'interior_izq', label: 'Carril Interior Izquierdo (Half-space)', yMin: 21, yMax: 38 },
-  { id: 'central', label: 'Carril Central', yMin: 41, yMax: 59 },
-  { id: 'interior_der', label: 'Carril Interior Derecho (Half-space)', yMin: 62, yMax: 79 },
-  { id: 'exterior_der', label: 'Carril Exterior Derecho (Inferior)', yMin: 82, yMax: 96 },
-] as const;
-
-/**
- * Resolves a normalized Y coordinate (0..100) to one of the 5 longitudinal tactical corridors.
- */
-export function getTacticalLaneForY(y: number): TacticalLaneBand {
-  const ny = Number.isFinite(y) ? Math.max(0, Math.min(100, y)) : 50;
-  for (const lane of TACTICAL_FIVE_LANES) {
-    if (ny >= lane.yMin && ny <= lane.yMax) {
-      return lane;
-    }
-  }
-  if (ny < 19.5) return TACTICAL_FIVE_LANES[0];
-  if (ny < 39.5) return TACTICAL_FIVE_LANES[1];
-  if (ny < 60.5) return TACTICAL_FIVE_LANES[2];
-  if (ny < 80.5) return TACTICAL_FIVE_LANES[3];
-  return TACTICAL_FIVE_LANES[4];
-}
-
-/**
- * Enforces clean generic player labels ("Jugador <dorsal>" / "Rival <dorsal>")
- * and prohibits tactical role titles on AI-generated players.
- */
-export function sanitizeAiPlayerName(
-  _rawName: unknown,
-  equipo: TeamId,
-  dorsal: number
-): string {
-  const safeDorsal =
-    typeof dorsal === 'number' && Number.isFinite(dorsal)
-      ? Math.max(1, Math.min(99, Math.round(dorsal)))
-      : 1;
-  return equipo === 'B' ? `Rival ${safeDorsal}` : `Jugador ${safeDorsal}`;
-}
-
-export type TacticalLaneNumber = 1 | 2 | 3 | 4 | 5;
-export type TacticalStructureKind = '4-3-3' | '4-2-3-1' | '4-4-2' | 'generic';
-export type TacticalWingerMode = 'amplitud' | 'interno';
-
-export interface ResolvedTacticalLaneSpec {
-  laneNumber: TacticalLaneNumber;
-  id: TacticalLaneId;
-  label: string;
-  yMin: number;
-  yMax: number;
-  yCenter: number;
-}
-
-const LANE_SPECS_LEFT_TO_RIGHT: readonly ResolvedTacticalLaneSpec[] = [
-  {
-    laneNumber: 1,
-    id: 'exterior_der',
-    label: 'Carril 1 (Exterior Derecho)',
-    yMin: 82,
-    yMax: 96,
-    yCenter: 89,
-  },
-  {
-    laneNumber: 2,
-    id: 'interior_der',
-    label: 'Carril 2 (Interior Derecho / Half-space derecho)',
-    yMin: 62,
-    yMax: 79,
-    yCenter: 70.5,
-  },
-  {
-    laneNumber: 3,
-    id: 'central',
-    label: 'Carril 3 (Central)',
-    yMin: 41,
-    yMax: 59,
-    yCenter: 50,
-  },
-  {
-    laneNumber: 4,
-    id: 'interior_izq',
-    label: 'Carril 4 (Interior Izquierdo / Half-space izquierdo)',
-    yMin: 21,
-    yMax: 38,
-    yCenter: 29.5,
-  },
-  {
-    laneNumber: 5,
-    id: 'exterior_izq',
-    label: 'Carril 5 (Exterior Izquierdo)',
-    yMin: 4,
-    yMax: 18,
-    yCenter: 11,
-  },
-] as const;
-
-export function isTeamAAttackingLeft(
-  _pitchMode: PitchMode,
-  isPitchFlipped = false
-): boolean {
-  return Boolean(isPitchFlipped);
-}
-
-/**
- * Returns normalized Y corridor specs for Tactical Lanes 1..5 (Right-to-Left
- * relative to Team A's attack direction, inverting automatically when `attackingLeft=true`).
- */
-export function getTacticalLaneSpec(
-  laneNumber: TacticalLaneNumber,
-  attackingLeft = false
-): ResolvedTacticalLaneSpec {
-  const base =
-    LANE_SPECS_LEFT_TO_RIGHT[laneNumber - 1] ?? LANE_SPECS_LEFT_TO_RIGHT[2];
-  if (!attackingLeft) {
-    return base;
-  }
-  const invertedId: TacticalLaneId =
-    base.id === 'exterior_der'
-      ? 'exterior_izq'
-      : base.id === 'interior_der'
-        ? 'interior_izq'
-        : base.id === 'central'
-          ? 'central'
-          : base.id === 'interior_izq'
-            ? 'interior_der'
-            : 'exterior_der';
-
-  return {
-    laneNumber: base.laneNumber,
-    id: invertedId,
-    label: base.label,
-    yMin: Number((100 - base.yMax).toFixed(1)),
-    yMax: Number((100 - base.yMin).toFixed(1)),
-    yCenter: Number((100 - base.yCenter).toFixed(1)),
-  };
-}
-
-export function getTacticalLaneNumberForY(
-  y: number,
-  attackingLeft = false
-): TacticalLaneNumber {
-  const ny = Number.isFinite(y) ? Math.max(0, Math.min(100, y)) : 50;
-  const canonicalY = attackingLeft ? 100 - ny : ny;
-  const band = getTacticalLaneForY(canonicalY);
-  switch (band.id) {
-    case 'exterior_der':
-      return 1;
-    case 'interior_der':
-      return 2;
-    case 'central':
-      return 3;
-    case 'interior_izq':
-      return 4;
-    case 'exterior_izq':
-      return 5;
-  }
-}
-
-export function detectTacticalStructureFromPrompt(promptText?: string): {
-  structure: TacticalStructureKind;
-  wingerMode: TacticalWingerMode;
-} {
-  const text = (promptText || '').trim();
-  let structure: TacticalStructureKind = 'generic';
-  if (/1?\s*-?\s*4\s*-?\s*2\s*-?\s*3\s*-?\s*1|4-2-3-1/i.test(text)) {
-    structure = '4-2-3-1';
-  } else if (
-    /1?\s*-?\s*4\s*-?\s*4\s*-?\s*2|4-4-2|doble\s*(?:cinco|5|pivote)/i.test(text)
-  ) {
-    structure = '4-4-2';
-  } else if (
-    /1?\s*-?\s*4\s*-?\s*3\s*-?\s*3|4-3-3|trivote|\binteriores\b/i.test(text)
-  ) {
-    structure = '4-3-3';
-  }
-
-  const wingerMode: TacticalWingerMode =
-    /carril(?:es)?\s*intern[oa]s?|por\s+dentro|extremos?\s+(?:cerrad[oa]s?|por\s+dentro|entre\s+l[ií]neas)|juego\s+entre\s+l[ií]neas|interiorizar/i.test(
-      text
-    )
-      ? 'interno'
-      : 'amplitud';
-
-  return { structure, wingerMode };
-}
-
-export function resolveExpectedLaneForDorsal(
-  dorsal: number,
-  structure: TacticalStructureKind = 'generic',
-  wingerMode: TacticalWingerMode = 'amplitud'
-): TacticalLaneNumber | null {
-  switch (dorsal) {
-    case 1:
-      return 3;
-    case 4:
-      return 1;
-    case 2:
-      return 2;
-    case 6:
-      return 4;
-    case 3:
-      return 5;
-    case 5:
-      return structure === '4-2-3-1' || structure === '4-4-2' ? 4 : 3;
-    case 8:
-      return 2;
-    case 10:
-      return structure === '4-3-3' ? 4 : 2;
-    case 7:
-      return wingerMode === 'interno' ? 2 : 1;
-    case 11:
-      return wingerMode === 'interno' ? 4 : 5;
-    case 9:
-      return 3;
-    default:
-      return null;
-  }
-}
+export {
+  TACTICAL_FIVE_LANES,
+  detectTacticalIntentFromPrompt,
+  detectTacticalStructureFromPrompt,
+  getTacticalLaneForY,
+  getTacticalLaneNumberForY,
+  getTacticalLaneSpec,
+  isTeamAAttackingLeft,
+  resolveExpectedLaneForDorsal,
+  sanitizeAiPlayerName,
+  validateTacticalFrames,
+};
 
 const DEFAULT_TEAM_APPEARANCE: TeamAppearance = {
   nombreA: 'Equipo A',
@@ -783,213 +596,16 @@ export interface EnforceTacticalMatrixOptions {
   tacticalPrompt?: string;
 }
 
-function resolveFrameTeamAttackingLeft(
-  team: TeamId,
-  teamPlayers: ReadonlyArray<PitchPlayer>,
-  pitchMode: PitchMode,
-  isPitchFlipped: boolean
-): boolean {
-  const flipped = Boolean(isPitchFlipped);
-  if (team === 'A') {
-    const gk = teamPlayers.find((p) => p.dorsal === 1);
-    const out = teamPlayers.filter((p) => p.dorsal !== 1);
-    if (isHalfOrAreaMode(pitchMode) && !flipped && gk && out.length > 0) {
-      const avgOutX = out.reduce((acc, p) => acc + p.x, 0) / out.length;
-      if (gk.x > avgOutX + 15) {
-        return true;
-      }
-    }
-    return isTeamAAttackingLeft(pitchMode, flipped);
-  }
-
-  const gkB = teamPlayers.find((p) => p.dorsal === 1);
-  const outB = teamPlayers.filter((p) => p.dorsal !== 1);
-  if (gkB && outB.length > 0) {
-    const avgOutX = outB.reduce((acc, p) => acc + p.x, 0) / outB.length;
-    if (gkB.x > avgOutX + 12) return true;
-    if (gkB.x < avgOutX - 12) return false;
-  }
-  return !isTeamAAttackingLeft(pitchMode, flipped);
-}
-
 /**
- * Post-processes AI-generated keyframes so player dorsals and the 5 transverse
- * lanes (Carril 1..5 Right->Left relative to team attack direction) strictly obey
- * the tactical positioning matrix across all frames without breaking animations.
+ * Post-processes AI-generated keyframes so player dorsals, tactical structures,
+ * double-pivot central parallelism, winger/fullback inversions and anti-collision
+ * guarantees strictly obey the tactical validation layer across all frames.
  */
 export function enforceTacticalMatrixOnFrames(
   frames: ReadonlyArray<AnimationFrame>,
   options: EnforceTacticalMatrixOptions
 ): AnimationFrame[] {
-  if (frames.length === 0) return [];
-
-  const { structure, wingerMode } = detectTacticalStructureFromPrompt(
-    options.tacticalPrompt
-  );
-  const workingFrames: AnimationFrame[] = frames.map((fg) => ({
-    ...fg,
-    jugadores: fg.jugadores.map((p) => ({ ...p })),
-  }));
-
-  const frame0 = workingFrames[0];
-  for (const team of ['A', 'B'] as const) {
-    const team0 = frame0.jugadores.filter(
-      (p) => p.equipo === team && p.rolEntidad !== 'staff'
-    );
-    if (team0.length === 0) continue;
-
-    const attackingLeft = resolveFrameTeamAttackingLeft(
-      team,
-      team0,
-      options.pitchMode,
-      Boolean(options.isPitchFlipped)
-    );
-
-    const findByDorsal = (dorsal: number): PitchPlayer | undefined =>
-      team0.find((p) => p.dorsal === dorsal);
-
-    const swapDorsals = (p1: PitchPlayer, p2: PitchPlayer) => {
-      const d1 = p1.dorsal;
-      const d2 = p2.dorsal;
-      const n1 = sanitizeAiPlayerName(p2.nombre, team, d2);
-      const n2 = sanitizeAiPlayerName(p1.nombre, team, d1);
-
-      for (const fg of workingFrames) {
-        const fp1 = fg.jugadores.find((p) => p.id === p1.id);
-        const fp2 = fg.jugadores.find((p) => p.id === p2.id);
-        if (fp1) {
-          fp1.dorsal = d2;
-          fp1.nombre = n1;
-        }
-        if (fp2) {
-          fp2.dorsal = d1;
-          fp2.nombre = n2;
-        }
-      }
-    };
-
-    const shiftToLane = (
-      player: PitchPlayer,
-      targetLane: TacticalLaneNumber,
-      allowedLanes: ReadonlyArray<TacticalLaneNumber> = [targetLane]
-    ) => {
-      const currentLane = getTacticalLaneNumberForY(player.y, attackingLeft);
-      if (allowedLanes.includes(currentLane)) return;
-
-      const targetSpec = getTacticalLaneSpec(targetLane, attackingLeft);
-      const deltaY = targetSpec.yCenter - player.y;
-
-      for (const fg of workingFrames) {
-        const fp = fg.jugadores.find((p) => p.id === player.id);
-        if (fp) {
-          fp.y = Number(Math.max(4, Math.min(96, fp.y + deltaY)).toFixed(2));
-        }
-      }
-    };
-
-    // 1. Línea de 4: Laterales #4 (Carril 1) y #3 (Carril 5) nunca invertidos
-    const p4 = findByDorsal(4);
-    const p3 = findByDorsal(3);
-    if (p4 && p3) {
-      const l4 = getTacticalLaneNumberForY(p4.y, attackingLeft);
-      const l3 = getTacticalLaneNumberForY(p3.y, attackingLeft);
-      if (l4 > l3) {
-        swapDorsals(p4, p3);
-      }
-    }
-    const p4After = findByDorsal(4);
-    const p3After = findByDorsal(3);
-    if (p4After && structure !== 'generic') {
-      shiftToLane(p4After, 1);
-    }
-    if (p3After && structure !== 'generic') {
-      shiftToLane(p3After, 5);
-    }
-
-    // 2. Centrales: #2 (Carril 2) y #6 (Carril 4) nunca invertidos
-    const p2 = findByDorsal(2);
-    const p6 = findByDorsal(6);
-    if (p2 && p6) {
-      const l2 = getTacticalLaneNumberForY(p2.y, attackingLeft);
-      const l6 = getTacticalLaneNumberForY(p6.y, attackingLeft);
-      if (l2 > l6) {
-        swapDorsals(p2, p6);
-      }
-    }
-    const p2After = findByDorsal(2);
-    const p6After = findByDorsal(6);
-    if (p2After && structure !== 'generic') {
-      shiftToLane(p2After, 2);
-    }
-    if (p6After && structure !== 'generic') {
-      shiftToLane(p6After, 4);
-    }
-
-    // 3. Extremos #7 y #11: amplitud (1, 5) vs carril interno (2, 4)
-    const p7 = findByDorsal(7);
-    const p11 = findByDorsal(11);
-    if (p7 && p11) {
-      const l7 = getTacticalLaneNumberForY(p7.y, attackingLeft);
-      const l11 = getTacticalLaneNumberForY(p11.y, attackingLeft);
-      if (l7 > l11) {
-        swapDorsals(p7, p11);
-      }
-    }
-    const p7After = findByDorsal(7);
-    const p11After = findByDorsal(11);
-    if (wingerMode === 'interno') {
-      if (p7After) shiftToLane(p7After, 2);
-      if (p11After) shiftToLane(p11After, 4);
-    } else if (structure !== 'generic') {
-      if (p7After) shiftToLane(p7After, 1);
-      if (p11After) shiftToLane(p11After, 5);
-    }
-
-    // 4. Doble Cinco (4-2-3-1 / 4-4-2) vs Trivote (4-3-3)
-    const p5 = findByDorsal(5);
-    const p8 = findByDorsal(8);
-    const p10 = findByDorsal(10);
-
-    if (structure === '4-2-3-1' || structure === '4-4-2') {
-      if (p8 && p5) {
-        const l8 = getTacticalLaneNumberForY(p8.y, attackingLeft);
-        const l5 = getTacticalLaneNumberForY(p5.y, attackingLeft);
-        if (l8 > l5) {
-          swapDorsals(p8, p5);
-        }
-      }
-      const p8Fixed = findByDorsal(8);
-      const p5Fixed = findByDorsal(5);
-      const p10Fixed = findByDorsal(10);
-      if (p8Fixed) shiftToLane(p8Fixed, 2);
-      if (p5Fixed) shiftToLane(p5Fixed, 4);
-      if (p10Fixed) shiftToLane(p10Fixed, 2, [2, 3, 4]);
-    } else if (structure === '4-3-3') {
-      if (p8 && p10) {
-        const l8 = getTacticalLaneNumberForY(p8.y, attackingLeft);
-        const l10 = getTacticalLaneNumberForY(p10.y, attackingLeft);
-        if (l8 > l10) {
-          swapDorsals(p8, p10);
-        }
-      }
-      const p5Fixed = findByDorsal(5);
-      const p8Fixed = findByDorsal(8);
-      const p10Fixed = findByDorsal(10);
-      if (p5Fixed) shiftToLane(p5Fixed, 3);
-      if (p8Fixed) shiftToLane(p8Fixed, 2);
-      if (p10Fixed) shiftToLane(p10Fixed, 4);
-    }
-
-    // 5. Eje GK #1 y DC #9 cuando se especifica estructura completa
-    if (structure !== 'generic') {
-      const p1 = findByDorsal(1);
-      const p9 = findByDorsal(9);
-      if (p1) shiftToLane(p1, 3);
-      if (p9) shiftToLane(p9, 3, [2, 3, 4]);
-    }
-  }
-
-  return workingFrames;
+  return validateTacticalFrames(frames, options);
 }
 
 const VALID_ARROW_STYLES = new Set<ArrowStyleType>([

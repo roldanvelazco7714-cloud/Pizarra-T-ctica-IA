@@ -1,0 +1,1128 @@
+import {
+  AnimationFrame,
+  PitchMode,
+  PitchPlayer,
+  TeamId,
+} from '../types/tactical';
+
+export type TacticalLaneId =
+  | 'exterior_izq'
+  | 'interior_izq'
+  | 'central'
+  | 'interior_der'
+  | 'exterior_der';
+
+export type TacticalLaneNumber = 1 | 2 | 3 | 4 | 5;
+
+export type TacticalStructureKind =
+  | 'generic'
+  | '4-3-3'
+  | '4-2-3-1'
+  | '4-4-2'
+  | '3-4-3'
+  | '3-5-2'
+  | '3-4-2-1'
+  | '5-3-2'
+  | '4-1-4-1'
+  | '4-2-2-2';
+
+export type TacticalWingerMode = 'amplitud' | 'interno';
+export type TacticalFullbackMode = 'externo' | 'interno';
+export type TacticalPivotAlignment = 'paralelo' | 'escalonado';
+
+export interface TacticalIntentAnalysis {
+  structure: TacticalStructureKind;
+  wingerMode: TacticalWingerMode;
+  wingerModeExplicit: boolean;
+  fullbackMode: TacticalFullbackMode;
+  fullbackModeExplicit: boolean;
+  pivotAlignment: TacticalPivotAlignment;
+  isThreeBack: boolean;
+  isDoublePivot: boolean;
+}
+
+export interface TacticalLaneBand {
+  id: TacticalLaneId;
+  label: string;
+  yMin: number;
+  yMax: number;
+}
+
+export interface ResolvedTacticalLaneSpec {
+  laneNumber: TacticalLaneNumber;
+  id: TacticalLaneId;
+  label: string;
+  yMin: number;
+  yMax: number;
+  yCenter: number;
+}
+
+export const MIN_PLAYER_SEPARATION = 6.5;
+
+export const TACTICAL_FIVE_LANES: readonly TacticalLaneBand[] = [
+  { id: 'exterior_izq', label: 'Carril Exterior Izquierdo (Superior)', yMin: 4, yMax: 18 },
+  { id: 'interior_izq', label: 'Carril Interior Izquierdo (Half-space)', yMin: 21, yMax: 38 },
+  { id: 'central', label: 'Carril Central', yMin: 41, yMax: 59 },
+  { id: 'interior_der', label: 'Carril Interior Derecho (Half-space)', yMin: 62, yMax: 79 },
+  { id: 'exterior_der', label: 'Carril Exterior Derecho (Inferior)', yMin: 82, yMax: 96 },
+] as const;
+
+const LANE_SPECS_LEFT_TO_RIGHT: readonly ResolvedTacticalLaneSpec[] = [
+  {
+    laneNumber: 1,
+    id: 'exterior_der',
+    label: 'Carril 1 (Exterior Derecho)',
+    yMin: 82,
+    yMax: 96,
+    yCenter: 89,
+  },
+  {
+    laneNumber: 2,
+    id: 'interior_der',
+    label: 'Carril 2 (Interior Derecho / Half-space derecho)',
+    yMin: 62,
+    yMax: 79,
+    yCenter: 70.5,
+  },
+  {
+    laneNumber: 3,
+    id: 'central',
+    label: 'Carril 3 (Central)',
+    yMin: 41,
+    yMax: 59,
+    yCenter: 50,
+  },
+  {
+    laneNumber: 4,
+    id: 'interior_izq',
+    label: 'Carril 4 (Interior Izquierdo / Half-space izquierdo)',
+    yMin: 21,
+    yMax: 38,
+    yCenter: 29.5,
+  },
+  {
+    laneNumber: 5,
+    id: 'exterior_izq',
+    label: 'Carril 5 (Exterior Izquierdo)',
+    yMin: 4,
+    yMax: 18,
+    yCenter: 11,
+  },
+] as const;
+
+function isHalfOrAreaPitchMode(mode: PitchMode): boolean {
+  return mode === 'media' || mode === 'media_carriles' || mode === 'area';
+}
+
+function clampCoordinate(value: number, min: number, max: number): number {
+  const safe = Number.isFinite(value) ? value : (min + max) / 2;
+  return Number(Math.max(min, Math.min(max, safe)).toFixed(2));
+}
+
+/**
+ * Resolves a normalized Y coordinate (0..100) to one of the 5 longitudinal tactical corridors.
+ */
+export function getTacticalLaneForY(y: number): TacticalLaneBand {
+  const ny = Number.isFinite(y) ? Math.max(0, Math.min(100, y)) : 50;
+  for (const lane of TACTICAL_FIVE_LANES) {
+    if (ny >= lane.yMin && ny <= lane.yMax) {
+      return lane;
+    }
+  }
+  if (ny < 19.5) return TACTICAL_FIVE_LANES[0];
+  if (ny < 39.5) return TACTICAL_FIVE_LANES[1];
+  if (ny < 60.5) return TACTICAL_FIVE_LANES[2];
+  if (ny < 80.5) return TACTICAL_FIVE_LANES[3];
+  return TACTICAL_FIVE_LANES[4];
+}
+
+/**
+ * Enforces clean generic player labels ("Jugador <dorsal>" / "Rival <dorsal>")
+ * and prohibits tactical role titles on AI-generated players.
+ */
+export function sanitizeAiPlayerName(
+  _rawName: unknown,
+  equipo: TeamId,
+  dorsal: number
+): string {
+  const safeDorsal =
+    typeof dorsal === 'number' && Number.isFinite(dorsal)
+      ? Math.max(1, Math.min(99, Math.round(dorsal)))
+      : 1;
+  return equipo === 'B' ? `Rival ${safeDorsal}` : `Jugador ${safeDorsal}`;
+}
+
+export function isTeamAAttackingLeft(
+  _pitchMode: PitchMode,
+  isPitchFlipped = false
+): boolean {
+  return Boolean(isPitchFlipped);
+}
+
+/**
+ * Returns normalized Y corridor specs for Tactical Lanes 1..5 (Right-to-Left
+ * relative to Team A's attack direction, inverting automatically when `attackingLeft=true`).
+ */
+export function getTacticalLaneSpec(
+  laneNumber: TacticalLaneNumber,
+  attackingLeft = false
+): ResolvedTacticalLaneSpec {
+  const base =
+    LANE_SPECS_LEFT_TO_RIGHT[laneNumber - 1] ?? LANE_SPECS_LEFT_TO_RIGHT[2];
+  if (!attackingLeft) {
+    return base;
+  }
+  const invertedId: TacticalLaneId =
+    base.id === 'exterior_der'
+      ? 'exterior_izq'
+      : base.id === 'interior_der'
+        ? 'interior_izq'
+        : base.id === 'central'
+          ? 'central'
+          : base.id === 'interior_izq'
+            ? 'interior_der'
+            : 'exterior_der';
+
+  return {
+    laneNumber: base.laneNumber,
+    id: invertedId,
+    label: base.label,
+    yMin: Number((100 - base.yMax).toFixed(1)),
+    yMax: Number((100 - base.yMin).toFixed(1)),
+    yCenter: Number((100 - base.yCenter).toFixed(1)),
+  };
+}
+
+export function getTacticalLaneNumberForY(
+  y: number,
+  attackingLeft = false
+): TacticalLaneNumber {
+  const ny = Number.isFinite(y) ? Math.max(0, Math.min(100, y)) : 50;
+  const canonicalY = attackingLeft ? 100 - ny : ny;
+  const band = getTacticalLaneForY(canonicalY);
+  switch (band.id) {
+    case 'exterior_der':
+      return 1;
+    case 'interior_der':
+      return 2;
+    case 'central':
+      return 3;
+    case 'interior_izq':
+      return 4;
+    case 'exterior_izq':
+      return 5;
+  }
+}
+
+export function isDoublePivotStructure(structure: TacticalStructureKind): boolean {
+  return (
+    structure === '4-2-3-1' ||
+    structure === '4-4-2' ||
+    structure === '3-4-3' ||
+    structure === '3-4-2-1' ||
+    structure === '4-2-2-2'
+  );
+}
+
+export function isThreeBackStructure(structure: TacticalStructureKind): boolean {
+  return (
+    structure === '3-4-3' ||
+    structure === '3-5-2' ||
+    structure === '3-4-2-1'
+  );
+}
+
+export function resolveStructureKindFromCode(codeText?: string): TacticalStructureKind {
+  const text = (codeText || '').trim();
+  if (!text) return 'generic';
+
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*3\s*-\s*1(?!\d)/i.test(text)) return '4-2-3-1';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*2\s*-\s*2\s*-\s*2(?!\d)/i.test(text)) return '4-2-2-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*1\s*-\s*4\s*-\s*1(?!\d)/i.test(text)) return '4-1-4-1';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*2\s*-\s*1(?!\d)/i.test(text)) return '3-4-2-1';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*3(?!\d)/i.test(text)) return '3-4-3';
+  if (/(?<!\d)(?:1\s*-\s*)?3\s*-\s*5\s*-\s*2(?!\d)/i.test(text)) return '3-5-2';
+  if (/(?<!\d)(?:1\s*-\s*)?5\s*-\s*3\s*-\s*2(?!\d)/i.test(text)) return '5-3-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*4\s*-\s*2(?!\d)/i.test(text)) return '4-4-2';
+  if (/(?<!\d)(?:1\s*-\s*)?4\s*-\s*3\s*-\s*3(?!\d)/i.test(text)) return '4-3-3';
+  return 'generic';
+}
+
+const FULLBACK_CLAUSE_HINT_REGEX =
+  /\b(?:#?(?:3\s*(?:y|e)\s*#?4|4\s*(?:y|e)\s*#?3)|laterales?)\b/i;
+
+/**
+ * Parses exact tactical nomenclature and dynamic lane inversion commands
+ * ("7 y 11 a carriles internos/abiertos", "3 y 4 a carriles internos", etc.)
+ * without conflating fullback directives with winger directives.
+ */
+export function detectTacticalIntentFromPrompt(
+  promptText?: string
+): TacticalIntentAnalysis {
+  const text = (promptText || '').trim();
+  let structure = resolveStructureKindFromCode(text);
+
+  if (structure === 'generic') {
+    if (/\bdoble\s*(?:cinco|5|pivote)\b/i.test(text)) {
+      structure = '4-2-3-1';
+    } else if (/\btrivote\b|\binteriores\b/i.test(text)) {
+      structure = '4-3-3';
+    }
+  }
+
+  // Split cautiously around player-group connectors so "3 y 4 a carriles internos y 7 y 11 abiertos" stay independent
+  const clauses = text
+    .split(
+      /[,.;\n]+|\s+(?:y|e|con)\s+(?=(?:#?3\s*y\s*#?4|#?4\s*y\s*#?3|#?7\s*y\s*#?11|#?11\s*y\s*#?7|laterales?|extremos?)\b)/i
+    )
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  let fullbackMode: TacticalFullbackMode = 'externo';
+  let fullbackModeExplicit = false;
+
+  for (const clause of clauses) {
+    if (!FULLBACK_CLAUSE_HINT_REGEX.test(clause)) continue;
+    if (
+      /(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|intern[oa]s?|cerrad[oa]s?|invertid[oa]s?|half[\s-]*spaces?|interior(?:es|izar)?)/i.test(
+        clause
+      ) ||
+      /\binvertir\s+(?:a\s+los\s+)?laterales?\b/i.test(clause)
+    ) {
+      fullbackMode = 'interno';
+      fullbackModeExplicit = true;
+    } else if (
+      /(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|amplitud|banda)/i.test(
+        clause
+      )
+    ) {
+      fullbackMode = 'externo';
+      fullbackModeExplicit = true;
+    }
+  }
+
+  let wingerModeExplicit = false;
+  let explicitWingerValue: TacticalWingerMode | null = null;
+
+  for (const clause of clauses) {
+    const isExplicitWingerClause =
+      /\b(?:#?(?:7\s*(?:y|e)\s*#?11|11\s*(?:y|e)\s*#?7)|extremos?)\b/i.test(clause);
+    const hasFullbackAndNotWinger =
+      FULLBACK_CLAUSE_HINT_REGEX.test(clause) && !isExplicitWingerClause;
+
+    if (hasFullbackAndNotWinger) continue;
+
+    if (
+      isExplicitWingerClause &&
+      /(?:abiert[oa]s?|carril(?:es)?\s*extern[oa]s?|por\s+(?:fuera|afuera)|pegad[oa]s?\s+a\s+(?:la\s+)?banda|amplitud)/i.test(
+        clause
+      )
+    ) {
+      explicitWingerValue = 'amplitud';
+      wingerModeExplicit = true;
+    } else if (
+      isExplicitWingerClause &&
+      /(?:carril(?:es)?\s*intern[oa]s?|por\s+dentro|cerrad[oa]s?|entre\s+l[ií]neas|half[\s-]*spaces?|interior(?:es|izar)?)/i.test(
+        clause
+      )
+    ) {
+      explicitWingerValue = 'interno';
+      wingerModeExplicit = true;
+    }
+  }
+
+  if (!wingerModeExplicit) {
+    const nonFullbackText = clauses
+      .filter((c) => !FULLBACK_CLAUSE_HINT_REGEX.test(c))
+      .join(' ');
+    if (
+      /\b(?:juego\s+interior|cierre\s+de\s+extremos?|extremos?\s+cerrad[oa]s?|half[\s-]*spaces?|carril(?:es)?\s*intern[oa]s?)\b/i.test(
+        nonFullbackText
+      ) ||
+      (/\bcierre\b/i.test(nonFullbackText) &&
+        /\b(?:extremos?|#?7|#?11|carril|banda)\b/i.test(nonFullbackText))
+    ) {
+      explicitWingerValue = 'interno';
+      wingerModeExplicit = true;
+    } else if (
+      /\b(?:pegad[oa]s?\s+a\s+(?:la\s+)?banda|carriles?\s+extern[oa]s?\s+para\s+extremos?)\b/i.test(
+        nonFullbackText
+      )
+    ) {
+      explicitWingerValue = 'amplitud';
+      wingerModeExplicit = true;
+    }
+  }
+
+  const defaultWingerMode: TacticalWingerMode =
+    structure === '3-4-3' ? 'interno' : 'amplitud';
+  const wingerMode: TacticalWingerMode = explicitWingerValue ?? defaultWingerMode;
+
+  const pivotAlignment: TacticalPivotAlignment =
+    /escalon[ae]r\s+(?:a\s+)?(?:(?:el\s+)?#?5|#?8|doble\s*(?:cinco|pivote)|mediocentros?)|#?(?:5\s*(?:y|e)\s*#?8|8\s*(?:y|e)\s*#?5)\s*(?:escalonad[oa]s?|en\s+escal[oó]n)|(?:5|cinco)\s+(?:por\s+)?detr[aá]s\s+de(?:l)?\s+(?:8|ocho)|(?:8|ocho)\s+(?:por\s+)?detr[aá]s\s+de(?:l)?\s+(?:5|cinco)|mediocentros?\s+escalonados?|doble\s*(?:cinco|pivote)\s+escalonad[oa]s?/i.test(
+      text
+    )
+      ? 'escalonado'
+      : 'paralelo';
+
+  return {
+    structure,
+    wingerMode,
+    wingerModeExplicit,
+    fullbackMode,
+    fullbackModeExplicit,
+    pivotAlignment,
+    isThreeBack: isThreeBackStructure(structure),
+    isDoublePivot: isDoublePivotStructure(structure),
+  };
+}
+
+export function detectTacticalStructureFromPrompt(promptText?: string): {
+  structure: TacticalStructureKind;
+  wingerMode: TacticalWingerMode;
+} {
+  const intent = detectTacticalIntentFromPrompt(promptText);
+  return {
+    structure: intent.structure,
+    wingerMode: intent.wingerMode,
+  };
+}
+
+export function resolveExpectedLaneForDorsal(
+  dorsal: number,
+  structure: TacticalStructureKind = 'generic',
+  wingerMode: TacticalWingerMode = 'amplitud',
+  fullbackMode: TacticalFullbackMode = 'externo'
+): TacticalLaneNumber | null {
+  const threeBack = isThreeBackStructure(structure);
+  const doublePivot = isDoublePivotStructure(structure);
+
+  switch (dorsal) {
+    case 1:
+    case 9:
+      return 3;
+    case 4:
+      if (threeBack) return 2;
+      return fullbackMode === 'interno' ? 2 : 1;
+    case 2:
+      return threeBack ? 3 : 2;
+    case 6:
+      return 4;
+    case 3:
+      if (threeBack) return 5;
+      return fullbackMode === 'interno' ? 4 : 5;
+    case 5:
+      return 3;
+    case 8:
+      if (doublePivot) return 3;
+      if (structure === '4-3-3') {
+        return fullbackMode === 'interno' ? 3 : 2;
+      }
+      return 2;
+    case 10:
+      if (structure === '4-3-3') return 4;
+      if (structure === '3-4-3') return 1;
+      if (structure === '4-4-2' || structure === '4-2-2-2' || structure === '4-2-3-1') {
+        return 3;
+      }
+      return 3;
+    case 7:
+      return wingerMode === 'interno' ? 2 : 1;
+    case 11:
+      return wingerMode === 'interno' ? 4 : 5;
+    default:
+      return null;
+  }
+}
+
+interface CollisionParticipant {
+  dorsal: number;
+  x: number;
+  y: number;
+}
+
+function getAnchorPriority(
+  dorsal: number,
+  fullbackMode: TacticalFullbackMode
+): number {
+  if (dorsal === 1) return 0; // GK immutable
+  if (dorsal === 5 || dorsal === 8 || dorsal === 9) return 1; // Central axis priority
+  if (dorsal === 2 || dorsal === 6 || dorsal === 10) return 2; // Spine priority
+  if ((dorsal === 3 || dorsal === 4) && fullbackMode === 'interno') return 4; // Yield to #5/#8/#10/#2/#6
+  return 3;
+}
+
+function resolvePairCollisionPositions<T extends CollisionParticipant>(
+  players: T[],
+  attackingLeft: boolean,
+  xBounds: { minX: number; maxX: number },
+  structure: TacticalStructureKind,
+  wingerMode: TacticalWingerMode,
+  fullbackMode: TacticalFullbackMode,
+  pivotAlignment: TacticalPivotAlignment
+): Map<T, { dx: number; dy: number }> {
+  const deltas = new Map<T, { dx: number; dy: number }>();
+  const outfield = players.filter((p) => p.dorsal !== 1);
+  if (outfield.length < 2) return deltas;
+
+  const sorted = outfield.slice().sort((a, b) => {
+    const prioDiff =
+      getAnchorPriority(a.dorsal, fullbackMode) -
+      getAnchorPriority(b.dorsal, fullbackMode);
+    if (prioDiff !== 0) return prioDiff;
+    return a.dorsal - b.dorsal;
+  });
+
+  const placed: Array<{ item: T; x: number; y: number }> = [];
+  const doublePivot = isDoublePivotStructure(structure);
+
+  for (const player of sorted) {
+    const origX = player.x;
+    const origY = player.y;
+
+    const collides = (cx: number, cy: number): boolean =>
+      placed.some(
+        (other) => Math.hypot(cx - other.x, cy - other.y) < MIN_PLAYER_SEPARATION
+      );
+
+    let finalX = origX;
+    let finalY = origY;
+
+    if (collides(origX, origY)) {
+      const expectedLane =
+        resolveExpectedLaneForDorsal(
+          player.dorsal,
+          structure,
+          wingerMode,
+          fullbackMode
+        ) ?? getTacticalLaneNumberForY(origY, attackingLeft);
+      const laneSpec = getTacticalLaneSpec(expectedLane, attackingLeft);
+
+      const xOffsets =
+        doublePivot &&
+        pivotAlignment === 'paralelo' &&
+        (player.dorsal === 5 || player.dorsal === 8)
+          ? [0]
+          : [0, 6.8, -6.8, 9.5, -9.5, 13.0, -13.0, 16.5, -16.5];
+
+      const yOffsets =
+        player.dorsal === 5 || player.dorsal === 8
+          ? [0, 4.5, -4.5, 7.0, -7.0]
+          : [0, 4.0, -4.0, 7.5, -7.5, 11.0, -11.0];
+
+      const candidates: Array<{ x: number; y: number; distCost: number }> = [];
+      for (const ox of xOffsets) {
+        const directedOx = attackingLeft ? -ox : ox;
+        const cx = clampCoordinate(origX + directedOx, xBounds.minX, xBounds.maxX);
+        for (const oy of yOffsets) {
+          const cy = clampCoordinate(
+            origY + oy,
+            Math.max(4, laneSpec.yMin),
+            Math.min(96, laneSpec.yMax)
+          );
+          if (!collides(cx, cy)) {
+            candidates.push({
+              x: cx,
+              y: cy,
+              distCost: Math.hypot(cx - origX, (cy - origY) * 1.35),
+            });
+          }
+        }
+      }
+
+      if (candidates.length > 0) {
+        candidates.sort((a, b) => a.distCost - b.distCost);
+        finalX = candidates[0].x;
+        finalY = candidates[0].y;
+      } else {
+        // Fallback radial scan inside safe outfield bounds
+        const fallbackScans: Array<{ x: number; y: number; distCost: number }> = [];
+        for (let ox = -18; ox <= 18; ox += 4.5) {
+          const cx = clampCoordinate(origX + ox, xBounds.minX, xBounds.maxX);
+          for (let oy = -14; oy <= 14; oy += 4.5) {
+            const cy = clampCoordinate(origY + oy, 4, 96);
+            if (!collides(cx, cy)) {
+              fallbackScans.push({
+                x: cx,
+                y: cy,
+                distCost: Math.hypot(cx - origX, cy - origY),
+              });
+            }
+          }
+        }
+        if (fallbackScans.length > 0) {
+          fallbackScans.sort((a, b) => a.distCost - b.distCost);
+          finalX = fallbackScans[0].x;
+          finalY = fallbackScans[0].y;
+        }
+      }
+    }
+
+    const dx = Number((finalX - origX).toFixed(2));
+    const dy = Number((finalY - origY).toFixed(2));
+    if (dx !== 0 || dy !== 0) {
+      deltas.set(player, { dx, dy });
+    }
+    placed.push({ item: player, x: finalX, y: finalY });
+  }
+
+  return deltas;
+}
+
+export interface ValidateFormationCoordinatesOptions {
+  esquema: string;
+  attackingLeft?: boolean;
+  xBounds: { minX: number; maxX: number };
+  wingerMode?: TacticalWingerMode;
+  fullbackMode?: TacticalFullbackMode;
+  pivotAlignment?: TacticalPivotAlignment;
+}
+
+/**
+ * Validates and normalizes quick-template / custom-creator formation coordinates
+ * prior to rendering: enforces double-pivot X parallelism, central-axis ownership,
+ * winger closure in 1-3-4-3, optional fullback inversion, and anti-collision separation.
+ */
+export function validateFormationCoordinates<
+  T extends { dorsal: number; posicion: string; x: number; y: number }
+>(
+  slots: ReadonlyArray<T>,
+  options: ValidateFormationCoordinatesOptions
+): T[] {
+  const attackingLeft = Boolean(options.attackingLeft);
+  const structure = resolveStructureKindFromCode(options.esquema);
+  const defaultWingerMode: TacticalWingerMode =
+    structure === '3-4-3' ? 'interno' : 'amplitud';
+  const wingerMode = options.wingerMode ?? defaultWingerMode;
+  const fullbackMode = options.fullbackMode ?? 'externo';
+  const pivotAlignment = options.pivotAlignment ?? 'paralelo';
+
+  const nextSlots = slots.map((s) => ({ ...s }));
+  const findSlot = (dorsal: number): T | undefined =>
+    nextSlots.find((s) => s.dorsal === dorsal);
+
+  const p5 = findSlot(5);
+  const p8 = findSlot(8);
+  const doublePivot = isDoublePivotStructure(structure);
+
+  if (doublePivot && p5 && p8) {
+    const rightCenterY = attackingLeft ? 42.5 : 57.5;
+    const leftCenterY = attackingLeft ? 57.5 : 42.5;
+    if (
+      getTacticalLaneNumberForY(p5.y, attackingLeft) !== 3 ||
+      getTacticalLaneNumberForY(p8.y, attackingLeft) !== 3 ||
+      Math.abs(p5.y - p8.y) < 10
+    ) {
+      p5.y = rightCenterY;
+      p8.y = leftCenterY;
+    }
+    if (pivotAlignment === 'paralelo' && p5.x !== p8.x) {
+      const alignedX = clampCoordinate(
+        (p5.x + p8.x) / 2,
+        options.xBounds.minX,
+        options.xBounds.maxX
+      );
+      p5.x = alignedX;
+      p8.x = alignedX;
+    }
+  }
+
+  // Winger half-space closure or full width
+  const p7 = findSlot(7);
+  const p11 = findSlot(11);
+  if (wingerMode === 'interno') {
+    if (p7 && getTacticalLaneNumberForY(p7.y, attackingLeft) !== 2) {
+      p7.y = getTacticalLaneSpec(2, attackingLeft).yCenter;
+    }
+    if (p11 && getTacticalLaneNumberForY(p11.y, attackingLeft) !== 4) {
+      p11.y = getTacticalLaneSpec(4, attackingLeft).yCenter;
+    }
+  } else if (options.wingerMode === 'amplitud') {
+    if (p7 && getTacticalLaneNumberForY(p7.y, attackingLeft) !== 1) {
+      p7.y = getTacticalLaneSpec(1, attackingLeft).yCenter;
+    }
+    if (p11 && getTacticalLaneNumberForY(p11.y, attackingLeft) !== 5) {
+      p11.y = getTacticalLaneSpec(5, attackingLeft).yCenter;
+    }
+  }
+
+  // Inverted fullbacks (#3 and #4 move inside to half-spaces without colliding with #5/#8)
+  if (fullbackMode === 'interno' && !isThreeBackStructure(structure)) {
+    const p4 = findSlot(4);
+    const p3 = findSlot(3);
+    const p2 = findSlot(2);
+    const p6 = findSlot(6);
+    const dir = attackingLeft ? -1 : 1;
+    const cbAvgX =
+      p2 && p6 ? (p2.x + p6.x) / 2 : p2 ? p2.x : p6 ? p6.x : options.xBounds.minX;
+    if (p4) {
+      p4.y = getTacticalLaneSpec(2, attackingLeft).yCenter;
+      p4.x = clampCoordinate(
+        Math.max(p4.x * dir, (cbAvgX + dir * 7.5) * dir) * dir,
+        options.xBounds.minX,
+        options.xBounds.maxX
+      );
+    }
+    if (p3) {
+      p3.y = getTacticalLaneSpec(4, attackingLeft).yCenter;
+      p3.x = clampCoordinate(
+        Math.max(p3.x * dir, (cbAvgX + dir * 7.5) * dir) * dir,
+        options.xBounds.minX,
+        options.xBounds.maxX
+      );
+    }
+  }
+
+  const collisionDeltas = resolvePairCollisionPositions(
+    nextSlots,
+    attackingLeft,
+    options.xBounds,
+    structure,
+    wingerMode,
+    fullbackMode,
+    pivotAlignment
+  );
+  collisionDeltas.forEach((delta, slot) => {
+    slot.x = Number(
+      clampCoordinate(slot.x + delta.dx, options.xBounds.minX, options.xBounds.maxX).toFixed(1)
+    );
+    slot.y = Number(clampCoordinate(slot.y + delta.dy, 4, 96).toFixed(1));
+  });
+
+  // Final lock ensuring parallel double-pivot equality after any clamping
+  if (doublePivot && pivotAlignment === 'paralelo' && p5 && p8 && p5.x !== p8.x) {
+    const avgX = Number(
+      clampCoordinate((p5.x + p8.x) / 2, options.xBounds.minX, options.xBounds.maxX).toFixed(1)
+    );
+    p5.x = avgX;
+    p8.x = avgX;
+  }
+
+  return nextSlots;
+}
+
+export interface ValidateTacticalFramesOptions {
+  pitchMode: PitchMode;
+  isPitchFlipped?: boolean;
+  tacticalPrompt?: string;
+}
+
+function resolveFrameTeamAttackingLeft(
+  team: TeamId,
+  teamPlayers: ReadonlyArray<PitchPlayer>,
+  pitchMode: PitchMode,
+  isPitchFlipped: boolean
+): boolean {
+  const flipped = Boolean(isPitchFlipped);
+  if (team === 'A') {
+    const gk = teamPlayers.find((p) => p.dorsal === 1);
+    const out = teamPlayers.filter((p) => p.dorsal !== 1);
+    if (isHalfOrAreaPitchMode(pitchMode) && !flipped && gk && out.length > 0) {
+      const avgOutX = out.reduce((acc, p) => acc + p.x, 0) / out.length;
+      if (gk.x > avgOutX + 15) {
+        return true;
+      }
+    }
+    return isTeamAAttackingLeft(pitchMode, flipped);
+  }
+
+  const gkB = teamPlayers.find((p) => p.dorsal === 1);
+  const outB = teamPlayers.filter((p) => p.dorsal !== 1);
+  if (gkB && outB.length > 0) {
+    const avgOutX = outB.reduce((acc, p) => acc + p.x, 0) / outB.length;
+    if (gkB.x > avgOutX + 12) return true;
+    if (gkB.x < avgOutX - 12) return false;
+  }
+  return !isTeamAAttackingLeft(pitchMode, flipped);
+}
+
+/**
+ * Resolves positional collisions for a single team's players across all animation frames,
+ * keeping central-axis anchors (#5, #8, #9) stable and stepping lower-priority players
+ * (#3, #4 inverted, etc.) without destroying keyframe trajectories.
+ */
+export function resolveTeamCollisionsOnFrames(
+  workingFrames: AnimationFrame[],
+  team: TeamId,
+  attackingLeft: boolean,
+  xBounds: { minX: number; maxX: number },
+  intent: Pick<
+    TacticalIntentAnalysis,
+    'structure' | 'wingerMode' | 'fullbackMode' | 'pivotAlignment'
+  >
+): void {
+  const frame0 = workingFrames[0];
+  if (!frame0) return;
+
+  const team0 = frame0.jugadores.filter(
+    (p) => p.equipo === team && p.rolEntidad !== 'staff'
+  );
+  if (team0.length < 2) return;
+
+  const frame0Deltas = resolvePairCollisionPositions(
+    team0,
+    attackingLeft,
+    xBounds,
+    intent.structure,
+    intent.wingerMode,
+    intent.fullbackMode,
+    intent.pivotAlignment
+  );
+
+  frame0Deltas.forEach((delta, refPlayer) => {
+    for (const fg of workingFrames) {
+      const fp = fg.jugadores.find((p) => p.id === refPlayer.id);
+      if (fp) {
+        fp.x = clampCoordinate(fp.x + delta.dx, xBounds.minX, xBounds.maxX);
+        fp.y = clampCoordinate(fp.y + delta.dy, 4, 96);
+      }
+    }
+  });
+
+  // Guard subsequent frames in case frame-specific movements introduced an overlap
+  for (let i = 1; i < workingFrames.length; i++) {
+    const teamK = workingFrames[i].jugadores.filter(
+      (p) => p.equipo === team && p.rolEntidad !== 'staff'
+    );
+    const deltasK = resolvePairCollisionPositions(
+      teamK,
+      attackingLeft,
+      xBounds,
+      intent.structure,
+      intent.wingerMode,
+      intent.fullbackMode,
+      intent.pivotAlignment
+    );
+    deltasK.forEach((delta, playerK) => {
+      playerK.x = clampCoordinate(playerK.x + delta.dx, xBounds.minX, xBounds.maxX);
+      playerK.y = clampCoordinate(playerK.y + delta.dy, 4, 96);
+    });
+  }
+}
+
+/**
+ * Post-processes AI-generated keyframes so system nomenclature, double-pivot
+ * central parallelism, winger placement, inverted fullback anti-collision,
+ * and 5-lane symmetry hold across all frames without breaking animations.
+ */
+export function validateTacticalFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  options: ValidateTacticalFramesOptions
+): AnimationFrame[] {
+  if (frames.length === 0) return [];
+
+  const intent = detectTacticalIntentFromPrompt(options.tacticalPrompt);
+  const {
+    structure,
+    wingerMode,
+    wingerModeExplicit,
+    fullbackMode,
+    pivotAlignment,
+    isThreeBack,
+    isDoublePivot,
+  } = intent;
+
+  const workingFrames: AnimationFrame[] = frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+  }));
+
+  const frame0 = workingFrames[0];
+  for (const team of ['A', 'B'] as const) {
+    const team0 = frame0.jugadores.filter(
+      (p) => p.equipo === team && p.rolEntidad !== 'staff'
+    );
+    if (team0.length === 0) continue;
+
+    const attackingLeft = resolveFrameTeamAttackingLeft(
+      team,
+      team0,
+      options.pitchMode,
+      Boolean(options.isPitchFlipped)
+    );
+    const attackDir = attackingLeft ? -1 : 1;
+
+    const isFullPitch = !isHalfOrAreaPitchMode(options.pitchMode);
+    const hasGk = team0.some((p) => p.dorsal === 1);
+    const allLeftHalf = isFullPitch && hasGk && team0.every((p) => p.x <= 49);
+    const allRightHalf = isFullPitch && hasGk && team0.every((p) => p.x >= 51);
+    const minX = allRightHalf ? 52 : allLeftHalf ? 5 : 4;
+    const maxX = allRightHalf ? 95 : allLeftHalf ? 48 : 96;
+    const xBounds = { minX, maxX };
+
+    const findByDorsal = (dorsal: number): PitchPlayer | undefined =>
+      team0.find((p) => p.dorsal === dorsal);
+
+    const swapDorsals = (p1: PitchPlayer, p2: PitchPlayer) => {
+      const d1 = p1.dorsal;
+      const d2 = p2.dorsal;
+      const n1 = sanitizeAiPlayerName(p2.nombre, team, d2);
+      const n2 = sanitizeAiPlayerName(p1.nombre, team, d1);
+
+      for (const fg of workingFrames) {
+        const fp1 = fg.jugadores.find((p) => p.id === p1.id);
+        const fp2 = fg.jugadores.find((p) => p.id === p2.id);
+        if (fp1) {
+          fp1.dorsal = d2;
+          fp1.nombre = n1;
+        }
+        if (fp2) {
+          fp2.dorsal = d1;
+          fp2.nombre = n2;
+        }
+      }
+    };
+
+    const shiftPlayerByDelta = (
+      player: PitchPlayer,
+      deltaX: number,
+      deltaY: number
+    ) => {
+      if (Math.abs(deltaX) < 0.01 && Math.abs(deltaY) < 0.01) return;
+      for (const fg of workingFrames) {
+        const fp = fg.jugadores.find((p) => p.id === player.id);
+        if (fp) {
+          if (deltaX !== 0) {
+            fp.x = clampCoordinate(fp.x + deltaX, xBounds.minX, xBounds.maxX);
+          }
+          if (deltaY !== 0) {
+            fp.y = clampCoordinate(fp.y + deltaY, 4, 96);
+          }
+        }
+      }
+    };
+
+    const shiftToLane = (
+      player: PitchPlayer,
+      targetLane: TacticalLaneNumber,
+      allowedLanes: ReadonlyArray<TacticalLaneNumber> = [targetLane]
+    ) => {
+      const currentLane = getTacticalLaneNumberForY(player.y, attackingLeft);
+      if (allowedLanes.includes(currentLane)) return;
+      const targetSpec = getTacticalLaneSpec(targetLane, attackingLeft);
+      shiftPlayerByDelta(player, 0, targetSpec.yCenter - player.y);
+    };
+
+    // 1. Defensores: Línea de 3 vs Línea de 4
+    const p4 = findByDorsal(4);
+    const p2 = findByDorsal(2);
+    const p6 = findByDorsal(6);
+    const p3 = findByDorsal(3);
+
+    if (isThreeBack) {
+      if (p4 && p6) {
+        const l4 = getTacticalLaneNumberForY(p4.y, attackingLeft);
+        const l6 = getTacticalLaneNumberForY(p6.y, attackingLeft);
+        if (l4 > l6) swapDorsals(p4, p6);
+      }
+      const p4T = findByDorsal(4);
+      const p2T = findByDorsal(2);
+      const p6T = findByDorsal(6);
+      const p3T = findByDorsal(3);
+      if (p4T) shiftToLane(p4T, 2);
+      if (p2T) shiftToLane(p2T, 3);
+      if (p6T) shiftToLane(p6T, 4);
+      if (p3T) shiftToLane(p3T, 5);
+    } else {
+      if (p4 && p3) {
+        const l4 = getTacticalLaneNumberForY(p4.y, attackingLeft);
+        const l3 = getTacticalLaneNumberForY(p3.y, attackingLeft);
+        if (l4 > l3) swapDorsals(p4, p3);
+      }
+      if (p2 && p6) {
+        const l2 = getTacticalLaneNumberForY(p2.y, attackingLeft);
+        const l6 = getTacticalLaneNumberForY(p6.y, attackingLeft);
+        if (l2 > l6) swapDorsals(p2, p6);
+      }
+
+      const p4After = findByDorsal(4);
+      const p2After = findByDorsal(2);
+      const p6After = findByDorsal(6);
+      const p3After = findByDorsal(3);
+
+      if (p2After && (structure !== 'generic' || fullbackMode === 'interno')) {
+        shiftToLane(p2After, 2);
+      }
+      if (p6After && (structure !== 'generic' || fullbackMode === 'interno')) {
+        shiftToLane(p6After, 4);
+      }
+
+      if (fullbackMode === 'interno') {
+        const cbAnchorX =
+          p2After && p6After
+            ? (p2After.x + p6After.x) / 2
+            : p2After
+              ? p2After.x
+              : p6After
+                ? p6After.x
+                : xBounds.minX;
+        if (p4After) {
+          const targetY4 = getTacticalLaneSpec(2, attackingLeft).yCenter;
+          const desiredX4 = clampCoordinate(
+            cbAnchorX + attackDir * 8.0,
+            xBounds.minX,
+            xBounds.maxX
+          );
+          const dx4 =
+            (p4After.x - cbAnchorX) * attackDir < 6.5 ? desiredX4 - p4After.x : 0;
+          shiftPlayerByDelta(p4After, dx4, targetY4 - p4After.y);
+        }
+        if (p3After) {
+          const targetY3 = getTacticalLaneSpec(4, attackingLeft).yCenter;
+          const desiredX3 = clampCoordinate(
+            cbAnchorX + attackDir * 8.0,
+            xBounds.minX,
+            xBounds.maxX
+          );
+          const dx3 =
+            (p3After.x - cbAnchorX) * attackDir < 6.5 ? desiredX3 - p3After.x : 0;
+          shiftPlayerByDelta(p3After, dx3, targetY3 - p3After.y);
+        }
+      } else if (structure !== 'generic') {
+        if (p4After) shiftToLane(p4After, 1);
+        if (p3After) shiftToLane(p3After, 5);
+      }
+    }
+
+    // 2. Extremos #7 y #11: amplitud (1, 5) vs carril interno (2, 4)
+    const p7 = findByDorsal(7);
+    const p11 = findByDorsal(11);
+    if (p7 && p11) {
+      const l7 = getTacticalLaneNumberForY(p7.y, attackingLeft);
+      const l11 = getTacticalLaneNumberForY(p11.y, attackingLeft);
+      if (l7 > l11) swapDorsals(p7, p11);
+    }
+    const p7After = findByDorsal(7);
+    const p11After = findByDorsal(11);
+    if (wingerMode === 'interno' && (wingerModeExplicit || structure === '3-4-3')) {
+      if (p7After) shiftToLane(p7After, 2);
+      if (p11After) shiftToLane(p11After, 4);
+    } else if (wingerModeExplicit || structure !== 'generic') {
+      if (p7After) shiftToLane(p7After, 1);
+      if (p11After) shiftToLane(p11After, 5);
+    }
+
+    // 3. Doble Cinco paralelo en eje central vs Trivote 4-3-3
+    const p5 = findByDorsal(5);
+    const p8 = findByDorsal(8);
+    const p10 = findByDorsal(10);
+    const p9 = findByDorsal(9);
+
+    if (isDoublePivot) {
+      if (p5 && p8) {
+        const targetY5 = attackingLeft ? 43.5 : 56.5;
+        const targetY8 = attackingLeft ? 56.5 : 43.5;
+
+        const needRepositionY =
+          getTacticalLaneNumberForY(p5.y, attackingLeft) !== 3 ||
+          getTacticalLaneNumberForY(p8.y, attackingLeft) !== 3 ||
+          Math.abs(p5.y - p8.y) < 10;
+
+        const targetX =
+          pivotAlignment === 'paralelo'
+            ? clampCoordinate((p5.x + p8.x) / 2, xBounds.minX, xBounds.maxX)
+            : p5.x;
+
+        shiftPlayerByDelta(
+          p5,
+          pivotAlignment === 'paralelo' ? targetX - p5.x : 0,
+          needRepositionY ? targetY5 - p5.y : 0
+        );
+        shiftPlayerByDelta(
+          p8,
+          pivotAlignment === 'paralelo' ? targetX - p8.x : 0,
+          needRepositionY ? targetY8 - p8.y : 0
+        );
+      } else if (p5) {
+        shiftToLane(p5, 3);
+      } else if (p8) {
+        shiftToLane(p8, 3);
+      }
+
+      if (structure === '4-4-2' || structure === '4-2-2-2') {
+        if (p10 && p9) {
+          // Segunda punta #10 acompaña arriba junto/cerca de la línea del #9
+          const midLineX = p5 ? p5.x : p8 ? p8.x : p10.x;
+          if ((p10.x - midLineX) * attackDir < 6.5) {
+            const targetX10 = clampCoordinate(
+              p9.x - attackDir * 2.5,
+              xBounds.minX,
+              xBounds.maxX
+            );
+            shiftPlayerByDelta(p10, targetX10 - p10.x, 0);
+          }
+        }
+      } else if (structure === '4-2-3-1' && p10) {
+        shiftToLane(p10, 3, [2, 3, 4]);
+      } else if (structure === '3-4-3' && p10) {
+        shiftToLane(p10, 1);
+      }
+    } else if (structure === '4-3-3') {
+      if (p5) shiftToLane(p5, 3);
+
+      if (fullbackMode === 'interno') {
+        // #5 y #8 dominan el carril central escalonados mientras #4 y #3 ocupan los half-spaces
+        if (p8) {
+          const targetY8 = 50;
+          const desiredX8 =
+            p5 && Math.abs(p8.x - p5.x) < 6.5
+              ? clampCoordinate(p5.x + attackDir * 7.5, xBounds.minX, xBounds.maxX)
+              : p8.x;
+          shiftPlayerByDelta(p8, desiredX8 - p8.x, targetY8 - p8.y);
+        }
+        if (p10) {
+          shiftToLane(p10, 4);
+        }
+      } else {
+        if (p8 && p10) {
+          const l8 = getTacticalLaneNumberForY(p8.y, attackingLeft);
+          const l10 = getTacticalLaneNumberForY(p10.y, attackingLeft);
+          if (l8 > l10) swapDorsals(p8, p10);
+        }
+        const p8Fixed = findByDorsal(8);
+        const p10Fixed = findByDorsal(10);
+        if (p8Fixed) shiftToLane(p8Fixed, 2);
+        if (p10Fixed) shiftToLane(p10Fixed, 4);
+      }
+    } else if (fullbackMode === 'interno') {
+      if (p5) shiftToLane(p5, 3);
+      if (p8 && Math.abs(p8.y - (p4?.y ?? -99)) < 12) {
+        shiftToLane(p8, 3);
+      }
+    }
+
+    // 4. Eje GK #1 y DC #9 cuando se especifica estructura completa
+    if (structure !== 'generic') {
+      const p1 = findByDorsal(1);
+      const p9Fixed = findByDorsal(9);
+      if (p1) shiftToLane(p1, 3);
+      if (p9Fixed) shiftToLane(p9Fixed, 3, [2, 3, 4]);
+    }
+
+    // 5. Solver Anti-Colisión preservando paralelismo y jerarquía de eje central
+    resolveTeamCollisionsOnFrames(workingFrames, team, attackingLeft, xBounds, intent);
+
+    // Re-lock exact X equality on parallel double pivot in frame 0 after collision nudge
+    if (isDoublePivot && pivotAlignment === 'paralelo') {
+      const f0P5 = workingFrames[0].jugadores.find(
+        (p) => p.equipo === team && p.dorsal === 5
+      );
+      const f0P8 = workingFrames[0].jugadores.find(
+        (p) => p.equipo === team && p.dorsal === 8
+      );
+      if (f0P5 && f0P8 && f0P5.x !== f0P8.x) {
+        const avgX = clampCoordinate((f0P5.x + f0P8.x) / 2, xBounds.minX, xBounds.maxX);
+        const dx5 = avgX - f0P5.x;
+        const dx8 = avgX - f0P8.x;
+        for (const fg of workingFrames) {
+          const p5K = fg.jugadores.find((p) => p.id === f0P5.id);
+          const p8K = fg.jugadores.find((p) => p.id === f0P8.id);
+          if (p5K) p5K.x = clampCoordinate(p5K.x + dx5, xBounds.minX, xBounds.maxX);
+          if (p8K) p8K.x = clampCoordinate(p8K.x + dx8, xBounds.minX, xBounds.maxX);
+        }
+      }
+    }
+  }
+
+  return workingFrames;
+}

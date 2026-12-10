@@ -31,7 +31,7 @@ const MAX_RETRY_DELAY_MS = 8000;
 export function isIncrementalEditPrompt(promptText?: string): boolean {
   const normalized = typeof promptText === 'string' ? promptText.trim() : '';
   if (!normalized) return false;
-  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2})/i.test(
+  return /(mantener\s+(?:la\s+)?base|conserva(?:r)?\s+(?:la\s+)?base|sin\s+mover\s+el\s+resto|edici[oó]n\s+incremental|solo\s+(?:cambia|mueve|agrega|quita|reemplaza)|cambia(?:r)?\s+(?:el\s+)?dorsal|mueve\s+(?:al\s+)?#?\d{1,2}|#?(?:3\s*(?:y|e)\s*#?4|4\s*(?:y|e)\s*#?3)|#?(?:7\s*(?:y|e)\s*#?11|11\s*(?:y|e)\s*#?7)|laterales?\s+(?:invertid[oa]s?|por\s+dentro|a\s+carril(?:es)?\s*intern[oa]s?|abiert[oa]s?|por\s+(?:fuera|afuera))|\binvertir\s+(?:a\s+los\s+)?laterales?\b|extremos?\s+(?:cerrad[oa]s?|por\s+dentro|abiert[oa]s?|por\s+(?:fuera|afuera))|cierra\s+(?:a\s+los\s+)?extremos?|abre\s+(?:a\s+los\s+)?extremos?)/i.test(
     normalized
   );
 }
@@ -43,7 +43,7 @@ export function isDetailedTacticalPrompt(promptText?: string): boolean {
     return true;
   }
   if (
-    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*intern[oa]s?|trivote|doble\s*(?:cinco|5|pivote))/i.test(
+    /(\b\d{1,2}\s*(fotogramas?|pasos?|keyframes?|frames?)|\bsecuencia\b|\bcalca\w*|\breplica\w*|\bdesmarque\w*|\btercer\s+hombre\b|\bapoyo[\s-]+ruptura\b|\bmovimientos?\s+progresivos?|\bpaso\s*1\b|\bfotograma\s*1\b|\btortuguitas?\b|\bconos?\b.*\bpase|carril(?:es)?\s*(?:intern|extern)[oa]s?|juego\s+interior|(?<!\d)(?:1\s*-\s*)?3\s*-\s*4\s*-\s*3(?!\d)|trivote|doble\s*(?:cinco|5|pivote))/i.test(
       normalized
     )
   ) {

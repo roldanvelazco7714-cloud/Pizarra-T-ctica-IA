@@ -6,6 +6,13 @@ import {
   TacticalSystem,
   TeamId,
 } from '../types/tactical';
+import {
+  TacticalFullbackMode,
+  TacticalPivotAlignment,
+  TacticalWingerMode,
+  detectTacticalIntentFromPrompt,
+  validateFormationCoordinates,
+} from '../engine/tacticalValidationLayer';
 
 export type { NumberingStyle };
 
@@ -23,6 +30,9 @@ export interface ParseFormationOptions {
   isPitchFlipped?: boolean;
   team?: TeamId;
   systemModalidad?: 'f11' | 'f9' | 'custom';
+  wingerMode?: TacticalWingerMode;
+  fullbackMode?: TacticalFullbackMode;
+  pivotAlignment?: TacticalPivotAlignment;
 }
 
 interface RoleSlot {
@@ -446,11 +456,12 @@ function resolveArgMidfieldLine(
       );
     }
     if (count === 4 && isThreeBackF11) {
+      // 1-3-4-3: doble cinco paralelo (#5 y #8) en eje central, carrileros #10 (der) y #3 (izq)
       return buildLineFromPreferred(
         [
-          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 10, posicion: 'CD' },
           { dorsal: 5, posicion: 'MCD' },
-          { dorsal: 10, posicion: 'MC' },
+          { dorsal: 8, posicion: 'MC' },
           { dorsal: 3, posicion: 'CI' },
         ],
         used,
@@ -720,7 +731,8 @@ function resolveLineStagger(
   countInLine: number,
   midIdx: number,
   totalMidLines: number,
-  fwdCount: number
+  fwdCount: number,
+  defCount: number
 ): LineLayout {
   if (roleKind === 'gk') {
     return { yValues: [50], dxValues: [0] };
@@ -752,10 +764,14 @@ function resolveLineStagger(
       return { yValues: [50], dxValues: [0] };
     }
     if (countInLine === 2) {
-      return { yValues: [64, 38], dxValues: [-1.8, 1.4] };
+      return { yValues: [60, 40], dxValues: [-1.2, 1.0] };
     }
     if (countInLine === 3) {
-      return { yValues: [84, 50, 16], dxValues: [-2.4, 1.6, -2.4] };
+      if (defCount === 3 && totalMidLines === 1) {
+        // 1-3-4-3: extremos cerrados a half-spaces liberando bandas exteriores
+        return { yValues: [70.5, 50, 29.5], dxValues: [-2.2, 1.6, -2.2] };
+      }
+      return { yValues: [86, 50, 14], dxValues: [-2.4, 1.6, -2.4] };
     }
     if (countInLine === 4) {
       return { yValues: [86, 61, 39, 14], dxValues: [-2.2, 1.4, 1.4, -2.2] };
@@ -775,17 +791,20 @@ function resolveLineStagger(
       return { yValues: [69, 50, 31], dxValues: [3.0, -3.0, 3.2] };
     }
     if (countInLine === 4) {
-      // Diamond (e.g. 1-3-4-1) vs staggered 4-midfield
+      // Diamond (e.g. 1-3-4-1) vs double pivot (#5 y #8 estrictamente paralelos)
       if (fwdCount === 1) {
         return { yValues: [78, 50, 50, 22], dxValues: [0, -4.5, 4.8, 0] };
       }
-      return { yValues: [86, 61, 39, 14], dxValues: [3.0, -2.0, 0.6, 3.0] };
+      return {
+        yValues: [defCount === 3 ? 88 : 86, 57.5, 42.5, defCount === 3 ? 12 : 14],
+        dxValues: [2.8, -1.0, -1.0, 2.8],
+      };
     }
     if (countInLine === 5) {
       return { yValues: [88, 60, 48, 34, 12], dxValues: [2.2, -3.5, 3.6, 0.8, 2.2] };
     }
     if (countInLine === 2) {
-      return { yValues: [63, 37], dxValues: [-1.5, 1.5] };
+      return { yValues: [57.5, 42.5], dxValues: [0, 0] };
     }
     if (countInLine === 1) {
       return { yValues: [50], dxValues: [0] };
@@ -795,9 +814,9 @@ function resolveLineStagger(
   const isAttackingMid = totalMidLines > 1 && midIdx === totalMidLines - 1;
   if (!isAttackingMid) {
     if (countInLine === 1) return { yValues: [50], dxValues: [-1.2] };
-    if (countInLine === 2) return { yValues: [62, 38], dxValues: [-1.2, 1.2] };
+    if (countInLine === 2) return { yValues: [57.5, 42.5], dxValues: [0, 0] };
     if (countInLine === 3) return { yValues: [72, 50, 28], dxValues: [2.0, -2.2, 2.0] };
-    if (countInLine === 4) return { yValues: [88, 61, 39, 12], dxValues: [3.2, -1.8, 0.5, 3.2] };
+    if (countInLine === 4) return { yValues: [88, 57.5, 42.5, 12], dxValues: [3.0, -1.0, -1.0, 3.0] };
   } else {
     if (countInLine === 1) return { yValues: [50], dxValues: [0.8] };
     if (countInLine === 2) return { yValues: [67, 33], dxValues: [1.0, -0.8] };
@@ -906,6 +925,7 @@ export function parseFormationString(
   const hasGk = cleaned.length >= 1 && cleaned[0] === 1;
   const outfieldStart = hasGk ? 1 : 0;
   const outfieldCount = cleaned.length - outfieldStart;
+  const defCount = outfieldCount >= 1 ? cleaned[outfieldStart] : 0;
   const totalMidLines = Math.max(0, outfieldCount - 2);
   const fwdCount = outfieldCount >= 2 ? cleaned[cleaned.length - 1] : 0;
 
@@ -935,7 +955,8 @@ export function parseFormationString(
       countInLine,
       midIdx,
       totalMidLines,
-      fwdCount
+      fwdCount,
+      defCount
     );
     const lineRoles = rolesByLine[lineIdx] || [];
 
@@ -957,13 +978,23 @@ export function parseFormationString(
     }
   });
 
+  const intent = detectTacticalIntentFromPrompt(esquema);
+  const validatedCanonicalSlots = validateFormationCoordinates(canonicalSlots, {
+    esquema,
+    attackingLeft: false,
+    xBounds: { minX: envelope.minOutfieldX, maxX: envelope.maxOutfieldX },
+    wingerMode: options.wingerMode ?? intent.wingerMode,
+    fullbackMode: options.fullbackMode ?? intent.fullbackMode,
+    pivotAlignment: options.pivotAlignment ?? intent.pivotAlignment,
+  });
+
   const team: TeamId = options.team ?? 'A';
   const mirror = shouldMirrorFormation(
     modalidad,
     team,
     Boolean(options.isPitchFlipped)
   );
-  return canonicalSlots
+  return validatedCanonicalSlots
     .map((slot) => applyMirrorToSlot(slot, mirror))
     .map((slot) => lockFullPitchSlotToTeamHalf(slot, team, modalidad));
 }
