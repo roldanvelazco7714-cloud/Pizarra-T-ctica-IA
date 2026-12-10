@@ -75,10 +75,10 @@ const NUMBERING_PALETTES: Record<NumberingStyle, NumberingPalette> = {
       { dorsal: 3, posicion: 'LI' },
     ],
     def5: [
-      { dorsal: 8, posicion: 'CD' },
-      { dorsal: 4, posicion: 'DFC' },
+      { dorsal: 7, posicion: 'CD' },
       { dorsal: 2, posicion: 'DFC' },
       { dorsal: 6, posicion: 'DFC' },
+      { dorsal: 4, posicion: 'DFC' },
       { dorsal: 3, posicion: 'CI' },
     ],
     def2: [
@@ -369,6 +369,17 @@ function resolveArgMidfieldLine(
       );
     }
     if (midIdx === 1 && count === 2) {
+      if (isThreeBackF11) {
+        return buildLineFromPreferred(
+          [
+            { dorsal: 11, posicion: 'MP' },
+            { dorsal: 10, posicion: 'MCO' },
+          ],
+          used,
+          fallbackPool,
+          'MCO'
+        );
+      }
       if (!used.has(7) && !used.has(11)) {
         return buildLineFromPreferred(
           [
@@ -434,9 +445,9 @@ function resolveArgMidfieldLine(
     if (count === 3 && defCount === 5) {
       return buildLineFromPreferred(
         [
-          { dorsal: 10, posicion: 'MCO' },
+          { dorsal: 8, posicion: 'MC' },
           { dorsal: 5, posicion: 'MCD' },
-          { dorsal: 11, posicion: 'MI' },
+          { dorsal: 10, posicion: 'MCO' },
         ],
         used,
         fallbackPool,
@@ -499,10 +510,10 @@ function resolveArgMidfieldLine(
     if (count === 5) {
       return buildLineFromPreferred(
         [
-          { dorsal: 8, posicion: 'CD' },
+          { dorsal: 7, posicion: 'CD' },
+          { dorsal: 8, posicion: 'MC' },
           { dorsal: 5, posicion: 'MCD' },
           { dorsal: 10, posicion: 'MCO' },
-          { dorsal: 11, posicion: 'MI' },
           { dorsal: 3, posicion: 'CI' },
         ],
         used,
@@ -626,9 +637,25 @@ function assignRolesAndDorsals(
   const midCounts = outfieldLines.slice(1, hasFwd ? -1 : undefined);
 
   // 1. Defense (right-to-left tactical order)
+  const is352Or3421 =
+    numberingStyle === 'ARG' &&
+    !isF9Like &&
+    defCount === 3 &&
+    ((midCounts.length === 1 && midCounts[0] === 5 && fwdCount === 2) ||
+      (midCounts.length === 2 &&
+        midCounts[0] === 4 &&
+        midCounts[1] === 2 &&
+        fwdCount === 1));
+
   let defCandidates: RoleSlot[];
   if (defCount === 4) defCandidates = palette.def4;
-  else if (defCount === 3) defCandidates = isF9Like ? palette.def3F9 : palette.def3F11;
+  else if (is352Or3421) {
+    defCandidates = [
+      { dorsal: 2, posicion: 'DFC' },
+      { dorsal: 6, posicion: 'DFC' },
+      { dorsal: 4, posicion: 'DFC' },
+    ];
+  } else if (defCount === 3) defCandidates = isF9Like ? palette.def3F9 : palette.def3F11;
   else if (defCount === 5) defCandidates = palette.def5;
   else if (defCount === 2) defCandidates = palette.def2;
   else if (defCount === 1) defCandidates = palette.def1;
@@ -648,21 +675,43 @@ function assignRolesAndDorsals(
 
   // 2. Forwards (assign before midfield so 9, 7, 11 stay reserved for attackers)
   if (hasFwd) {
-    const isDoublePivotTwoFwd =
+    const is1442 =
+      numberingStyle === 'ARG' &&
+      !isF9Like &&
+      defCount === 4 &&
+      midCounts.length === 1 &&
+      midCounts[0] === 4;
+    const is352Or532 =
+      numberingStyle === 'ARG' &&
+      !isF9Like &&
+      ((defCount === 3 && midCounts.length === 1 && midCounts[0] === 5) ||
+        (defCount === 5 && midCounts.length === 1 && midCounts[0] === 3));
+    const isOtherDoublePivotTwoFwd =
       numberingStyle === 'ARG' &&
       fwdCount === 2 &&
+      !is1442 &&
       ((midCounts.length === 1 && midCounts[0] === 4) ||
         (midCounts.length === 2 && midCounts[0] === 2 && midCounts[1] === 2));
 
     let fwdCandidates: RoleSlot[];
     if (fwdCount === 1) fwdCandidates = palette.fwd1;
     else if (fwdCount === 2) {
-      fwdCandidates = isDoublePivotTwoFwd
+      fwdCandidates = is1442
         ? [
-            { dorsal: 10, posicion: 'MP' },
             { dorsal: 9, posicion: 'DC' },
+            { dorsal: 10, posicion: 'MP' },
           ]
-        : palette.fwd2;
+        : is352Or532
+          ? [
+              { dorsal: 9, posicion: 'DC' },
+              { dorsal: 11, posicion: 'DEL' },
+            ]
+          : isOtherDoublePivotTwoFwd
+            ? [
+                { dorsal: 10, posicion: 'MP' },
+                { dorsal: 9, posicion: 'DC' },
+              ]
+            : palette.fwd2;
     } else if (fwdCount === 3) fwdCandidates = palette.fwd3;
     else if (fwdCount === 4) fwdCandidates = palette.fwd4;
     else {
@@ -764,6 +813,14 @@ function resolveLineStagger(
       return { yValues: [50], dxValues: [0] };
     }
     if (countInLine === 2) {
+      if (defCount === 4 && totalMidLines === 1) {
+        // 1-4-4-2: #9 en eje derecho y #10 en eje izquierdo
+        return { yValues: [59, 41], dxValues: [1.0, -1.2] };
+      }
+      if ((defCount === 3 || defCount === 5) && totalMidLines === 1) {
+        // 1-3-5-2 y 1-5-3-2: #9 a la derecha y #11 a la izquierda
+        return { yValues: [60, 40], dxValues: [0.8, -0.8] };
+      }
       return { yValues: [60, 40], dxValues: [-1.2, 1.0] };
     }
     if (countInLine === 3) {
@@ -795,13 +852,18 @@ function resolveLineStagger(
       if (fwdCount === 1) {
         return { yValues: [78, 50, 50, 22], dxValues: [0, -4.5, 4.8, 0] };
       }
+      if (defCount === 4 && fwdCount === 2) {
+        // 1-4-4-2: #7 y #11 cerrados a half-spaces liberando bandas; #5 y #8 paralelos
+        return { yValues: [71.5, 57.5, 42.5, 28.5], dxValues: [2.8, -1.0, -1.0, 2.8] };
+      }
       return {
         yValues: [defCount === 3 ? 88 : 86, 57.5, 42.5, defCount === 3 ? 12 : 14],
         dxValues: [2.8, -1.0, -1.0, 2.8],
       };
     }
     if (countInLine === 5) {
-      return { yValues: [88, 60, 48, 34, 12], dxValues: [2.2, -3.5, 3.6, 0.8, 2.2] };
+      // 1-3-5-2: #7 y #3 carrileros abiertos en banda; triángulo central #8 (der), #5 (eje), #10 (izq)
+      return { yValues: [88, 67, 50, 33, 12], dxValues: [2.4, 2.8, -3.0, 2.8, 2.4] };
     }
     if (countInLine === 2) {
       return { yValues: [57.5, 42.5], dxValues: [0, 0] };
@@ -819,8 +881,12 @@ function resolveLineStagger(
     if (countInLine === 4) return { yValues: [88, 57.5, 42.5, 12], dxValues: [3.0, -1.0, -1.0, 3.0] };
   } else {
     if (countInLine === 1) return { yValues: [50], dxValues: [0.8] };
-    if (countInLine === 2) return { yValues: [67, 33], dxValues: [1.0, -0.8] };
-    if (countInLine === 3) return { yValues: [85, 50, 15], dxValues: [2.0, -1.0, 2.0] };
+    if (countInLine === 2) {
+      return defCount === 3
+        ? { yValues: [70.5, 29.5], dxValues: [0.8, 0.8] }
+        : { yValues: [67, 33], dxValues: [1.0, -0.8] };
+    }
+    if (countInLine === 3) return { yValues: [70.5, 50, 29.5], dxValues: [2.0, -1.0, 2.0] };
     if (countInLine === 4) return { yValues: [86, 63, 37, 14], dxValues: [2.6, -1.2, -0.4, 2.6] };
   }
 
@@ -983,7 +1049,7 @@ export function parseFormationString(
     esquema,
     attackingLeft: false,
     xBounds: { minX: envelope.minOutfieldX, maxX: envelope.maxOutfieldX },
-    wingerMode: options.wingerMode ?? intent.wingerMode,
+    wingerMode: options.wingerMode,
     fullbackMode: options.fullbackMode ?? intent.fullbackMode,
     pivotAlignment: options.pivotAlignment ?? intent.pivotAlignment,
   });
