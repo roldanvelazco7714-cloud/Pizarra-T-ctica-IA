@@ -25,6 +25,13 @@ import {
   sanitizeZones,
 } from './polygonValidation';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
+import { buildRondoFrames, parseRondoRequest } from './rondoEngine';
+
+/** Goal line used as the target of the break-run after a rondo circuit (null = no fixed goal). */
+function resolveRondoGoalX(matrix: { fixedGoals: ReadonlyArray<{ lineX: number }> }): number | null {
+  if (matrix.fixedGoals.length === 0) return null;
+  return matrix.fixedGoals[matrix.fixedGoals.length - 1].lineX;
+}
 
 export interface SurfaceRect {
   minX: number;
@@ -671,8 +678,18 @@ export function compileAiScenarioToBoardState(
   scenario: GeminiScenario,
   options: CompileAiScenarioOptions = {}
 ): BoardState {
-  const pitchMode: PitchMode =
+  const primaryUserPrompt = [options.tacticalPrompt, scenario.tacticalPrompt]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ');
+  const rondoSpec = parseRondoRequest(primaryUserPrompt);
+
+  const requestedPitchMode: PitchMode =
     scenario.tipoCancha || options.activePitchMode || 'f11';
+  const requestedBase = getBasePitchMode(requestedPitchMode);
+  const pitchMode: PitchMode =
+    rondoSpec?.pitchHint && requestedBase !== rondoSpec.pitchHint
+      ? rondoSpec.pitchHint
+      : requestedPitchMode;
   const isPitchFlipped = Boolean(options.isPitchFlipped);
   const matrix = getPitchSurfaceMatrix(pitchMode, isPitchFlipped);
   const scale = detectScenarioCoordScale(scenario);
@@ -959,9 +976,23 @@ export function compileAiScenarioToBoardState(
           },
         ];
 
-  const primaryUserPrompt = [options.tacticalPrompt, scenario.tacticalPrompt]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .join(' ');
+  const rondoBuild = rondoSpec
+    ? buildRondoFrames(rondoSpec, {
+        pitchMode,
+        surface: matrix.innerSafe,
+        goalX: resolveRondoGoalX(matrix),
+      })
+    : null;
+
+  if (rondoBuild) {
+    // Replace AI-placed delimiters with exact figure vertices; keep goals & other gear
+    const keptEquipment = equipment.filter((eq) => eq.tipo !== 'cono' && eq.tipo !== 'plato');
+    equipment.length = 0;
+    equipment.push(...keptEquipment);
+    if (allowedSet === null || allowedSet.has('cono')) {
+      equipment.push(...rondoBuild.equipment);
+    }
+  }
 
   const promptForMatrix = [
     options.tacticalPrompt,
@@ -984,13 +1015,18 @@ export function compileAiScenarioToBoardState(
       ? primaryUserPrompt
       : promptForMatrix;
 
-  const safeFrames = enforceTacticalMatrixOnFrames(rawSafeFrames, {
-    pitchMode,
-    isPitchFlipped,
-    tacticalPrompt: effectiveMatrixPrompt,
-  });
+  const safeFrames = rondoBuild
+    ? rondoBuild.frames.map((frame, idx, arr) => ({
+        ...frame,
+        durationMs: computeDisplacementPacingMs(frame, arr[idx + 1], arr[idx - 1]),
+      }))
+    : enforceTacticalMatrixOnFrames(rawSafeFrames, {
+        pitchMode,
+        isPitchFlipped,
+        tacticalPrompt: effectiveMatrixPrompt,
+      });
 
-  if (isElevenVsElevenDuelFrames(safeFrames, pitchMode)) {
+  if (!rondoBuild && isElevenVsElevenDuelFrames(safeFrames, pitchMode)) {
     const duelSummary = formatElevenVsElevenDuelSummary(effectiveMatrixPrompt);
     if (duelSummary && safeFrames[0]?.textos?.length) {
       safeFrames[0] = {

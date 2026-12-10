@@ -122,7 +122,13 @@ function applySpaceSelectionToScenario(
   let dividirEnTercios = scenario.dividirEnTercios;
   const lowerSpace = espacioSelection.toLowerCase();
 
-  if (lowerSpace.includes('media cancha') && /carriles/.test(lowerSpace)) {
+  if (lowerSpace.includes('campo liso')) {
+    tipoCancha = /pasillos/.test(lowerSpace)
+      ? /vertical/.test(lowerSpace)
+        ? 'liso_pasillos_v'
+        : 'liso_pasillos_h'
+      : 'liso';
+  } else if (lowerSpace.includes('media cancha') && /carriles/.test(lowerSpace)) {
     if (tipoCancha === 'media') tipoCancha = 'media_carriles';
   } else if (lowerSpace.includes('fútbol 9') || lowerSpace.includes('futbol 9')) {
     tipoCancha = /carriles/.test(lowerSpace) ? 'f9_carriles' : 'f9';
@@ -1008,6 +1014,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     <option value="3 Zonas Tácticas (Tercios)">3 Zonas Tácticas (Tercios)</option>
                     <option value="Fútbol 11 (5 Carriles + 3 Zonas)">Fútbol 11 (5 Carriles + 3 Zonas)</option>
                     <option value="Espacio reducido (30x25m)">Espacio reducido</option>
+                    <option value="Campo liso">Campo liso</option>
+                    <option value="Campo liso - Pasillos horizontales">Campo liso - Pasillos horizontales</option>
+                    <option value="Campo liso - Pasillos verticales">Campo liso - Pasillos verticales</option>
                     <option value="Área + zona de finalización">Área y frontal</option>
                   </select>
                 </div>

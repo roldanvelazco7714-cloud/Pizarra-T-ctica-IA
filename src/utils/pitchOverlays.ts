@@ -39,7 +39,15 @@ export function getBasePitchMode(mode: PitchMode): BasePitchMode {
   if (mode === 'f11_carriles') return 'f11';
   if (mode === 'f9_carriles') return 'f9';
   if (mode === 'media_carriles') return 'media';
+  if (mode === 'liso_pasillos_h' || mode === 'liso_pasillos_v') return 'liso';
   return mode;
+}
+
+/** Orientation of the 3 configurable corridors on "Campo Liso - Pasillos". */
+export function getCorridorOrientation(mode: PitchMode): 'horizontal' | 'vertical' | null {
+  if (mode === 'liso_pasillos_h') return 'horizontal';
+  if (mode === 'liso_pasillos_v') return 'vertical';
+  return null;
 }
 
 export function getPlayableViewBoxRect(
@@ -81,6 +89,22 @@ export function getPitchOverlayGeometry(
 
   const laneLines: OverlayLine[] = [];
   const laneLabels: OverlayLabel[] = [];
+
+  const corridorOrientation = getCorridorOrientation(pitchMode);
+  if (corridorOrientation === 'horizontal') {
+    // 3 horizontal corridors (presión / apoyo interior / amplitud) -> 2 dashed lines
+    const bandH = (yMax - yMin) / 3;
+    for (let i = 1; i <= 2; i++) {
+      const ly = Number((yMin + bandH * i).toFixed(2));
+      laneLines.push({ x1: xMin, y1: ly, x2: xMax, y2: ly });
+    }
+  } else if (corridorOrientation === 'vertical') {
+    const bandW = (xMax - xMin) / 3;
+    for (let i = 1; i <= 2; i++) {
+      const lx = Number((xMin + bandW * i).toFixed(2));
+      laneLines.push({ x1: lx, y1: yMin, x2: lx, y2: yMax });
+    }
+  }
 
   if (hasFiveLanes(pitchMode)) {
     const base = getBasePitchMode(pitchMode);

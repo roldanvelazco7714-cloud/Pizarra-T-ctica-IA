@@ -6,7 +6,9 @@ export type PitchMode =
   | 'media'
   | 'media_carriles'
   | 'area'
-  | 'liso';
+  | 'liso'
+  | 'liso_pasillos_h'
+  | 'liso_pasillos_v';
 
 export type BoardWorkMode = 'static' | 'animation';
 

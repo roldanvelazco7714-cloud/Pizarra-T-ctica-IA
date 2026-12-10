@@ -297,13 +297,16 @@ const PitchMarkings = React.memo<{
     {baseMode === 'liso' && (
       <>
         <rect x="35" y="30" width="930" height="590" strokeWidth="2.2" strokeOpacity="0.55" strokeDasharray="10 6" />
-        <line x1="250" y1="30" x2="250" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-        <line x1="500" y1="30" x2="500" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-        <line x1="750" y1="30" x2="750" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-        <line x1="35" y1="177" x2="965" y2="177" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-        <line x1="35" y1="325" x2="965" y2="325" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-        <line x1="35" y1="473" x2="965" y2="473" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
-      </>
+        {pitchMode === 'liso' && (
+          <>
+            <line x1="250" y1="30" x2="250" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+            <line x1="500" y1="30" x2="500" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+            <line x1="750" y1="30" x2="750" y2="620" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+            <line x1="35" y1="177" x2="965" y2="177" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+            <line x1="35" y1="325" x2="965" y2="325" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+            <line x1="35" y1="473" x2="965" y2="473" strokeWidth="1" strokeOpacity="0.2" strokeDasharray="4 6" />
+          </>
+        )}      </>
     )}
 
     {/* 5 Clean Longitudinal Lanes Overlay (4 dashed lines, no text badges) */}

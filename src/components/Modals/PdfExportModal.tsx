@@ -27,6 +27,8 @@ const PITCH_NAMES: Record<BoardState['pitchMode'], string> = {
   media_carriles: 'Media Cancha (5 Carriles)',
   area: 'Área Grande (Pelota Parada)',
   liso: 'Campo Liso (Entrenamiento)',
+  liso_pasillos_h: 'Campo Liso - Pasillos Horizontales',
+  liso_pasillos_v: 'Campo Liso - Pasillos Verticales',
 };
 
 export const PdfExportModal: React.FC<PdfExportModalProps> = ({

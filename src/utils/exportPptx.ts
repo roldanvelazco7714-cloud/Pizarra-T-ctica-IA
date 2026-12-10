@@ -32,6 +32,8 @@ const PITCH_MODE_LABELS: Record<PitchMode, string> = {
   media_carriles: 'Media Cancha (5 Carriles)',
   area: 'Área Grande',
   liso: 'Campo Liso',
+  liso_pasillos_h: 'Campo Liso - Pasillos Horizontales',
+  liso_pasillos_v: 'Campo Liso - Pasillos Verticales',
 };
 
 function sanitizeHexForPptx(hex: string | undefined, fallback: string): string {

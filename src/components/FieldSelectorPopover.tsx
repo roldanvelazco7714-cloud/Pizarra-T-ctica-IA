@@ -189,6 +189,34 @@ const FIELD_OPTIONS: FieldOption[] = [
       </svg>
     ),
   },
+  {
+    id: 'liso_pasillos_h',
+    label: 'Campo Liso - Pasillos Horizontales',
+    shortLabel: 'Liso · Pas. H',
+    description: 'Césped limpio con 3 pasillos horizontales (presión, apoyo interior y amplitud) para rondos y posesión',
+    renderThumb: () => (
+      <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
+        <rect width="120" height="78" fill="#0d663f" />
+        <rect x="7" y="7" width="106" height="64" fill="none" stroke="#ffffff" strokeWidth="1.2" strokeOpacity="0.6" strokeDasharray="5 4" />
+        <line x1="7" y1="28.3" x2="113" y2="28.3" stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5" />
+        <line x1="7" y1="49.7" x2="113" y2="49.7" stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5" />
+      </svg>
+    ),
+  },
+  {
+    id: 'liso_pasillos_v',
+    label: 'Campo Liso - Pasillos Verticales',
+    shortLabel: 'Liso · Pas. V',
+    description: 'Césped limpio con 3 pasillos verticales para estructurar presión, apoyo interior y amplitud',
+    renderThumb: () => (
+      <svg viewBox="0 0 120 78" className="w-full h-full rounded-md overflow-hidden">
+        <rect width="120" height="78" fill="#0d663f" />
+        <rect x="7" y="7" width="106" height="64" fill="none" stroke="#ffffff" strokeWidth="1.2" strokeOpacity="0.6" strokeDasharray="5 4" />
+        <line x1="42.3" y1="7" x2="42.3" y2="71" stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5" />
+        <line x1="77.7" y1="7" x2="77.7" y2="71" stroke="#ffffff" strokeWidth="1" strokeOpacity="0.6" strokeDasharray="3 2.5" />
+      </svg>
+    ),
+  },
 ];
 
 interface FieldSelectorPopoverProps {
