@@ -15,10 +15,14 @@ import { sanitizeAiPlayerName } from './tacticalValidationLayer';
 
 /* -------------------------------------------------------------------------- */
 /* Rondo, perimeter possession & multizone reduced-space engine               */
-/* - Cones strictly at polygon vertices; outer players equidistant on sides   */
-/*   between vertices by default (only on vertices if explicitly requested).  */
-/* - Up to 4 teams (Azul, Rojo, Amarillo, Violeta) + orange neutral jokers.   */
-/* - 3-rectangle multizone with central vertical corridor + split-color sum.  */
+/* - Exact per-team counts (no extra #7..#12 filler dorsals).                 */
+/* - Cones strictly at polygon vertices.                                      */
+/* - Classic rondos / explicit "por fuera": outer players equidistant on      */
+/*   sides between vertices (only on cones if explicitly requested).          */
+/* - Zone reduced-space drills without exterior supports: all players strictly*/
+/*   inside their rectangle (>= 7% margin from dashed borders & cones).       */
+/* - Neutral orange jokers (#F97316) inside ("por dentro") or outside ("por   */
+/*   fuera"), plus colored/interleaved exterior supports (e.g. Azul/Rojo).    */
 /* - Ball and pass arrows anchored to real holder coordinates on every frame. */
 /* -------------------------------------------------------------------------- */
 
@@ -30,7 +34,11 @@ export type RondoShape =
   | 'pentagon'
   | 'hexagon';
 
-export type RondoLayoutMode = 'standard' | 'three_rectangles_corridor' | 'four_team_reduced';
+export type RondoLayoutMode =
+  | 'standard'
+  | 'interior_vs_with_exterior'
+  | 'three_rectangles_corridor'
+  | 'four_team_reduced';
 
 export interface ColorSplitSpec {
   team: 'A' | 'B' | 'C' | 'D';
@@ -44,9 +52,13 @@ export interface RondoSpec {
   layoutMode: RondoLayoutMode;
   modules: number; // 1..6 simultaneous circuits
   shape: RondoShape;
-  outer: number; // possession players on the perimeter
-  inner: number; // pressing players inside
-  jokers: number; // external jokers (comodines, neutral orange)
+  outer: number; // possession players on the perimeter (classic rondo)
+  inner: number; // pressing players inside (classic rondo)
+  jokers: number; // outside neutral jokers (classic rondo / multizone)
+  insideJokers: number; // neutral orange jokers placed in the interior center ("+ 1 por dentro")
+  interiorTeams: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }>; // for interior_vs_with_exterior
+  exteriorColoredSequence: Array<'A' | 'B' | 'C' | 'D'>; // e.g. ['A','B','A','B','A','B'] intercalados
+  hasExplicitExterior: boolean; // explicit "afuera" / "por fuera" / "apoyos exteriores"
   onVertices: boolean; // explicit exception: "en los conos" / "en los vértices"
   teamOrder: Array<'A' | 'B' | 'C' | 'D'>; // 2..4 active teams
   playersPerTeam: number | null; // e.g. "3 equipos de 6 jugadores"
@@ -121,6 +133,11 @@ function wordToNumber(token: string): number {
   return Number.isFinite(parsed) ? parsed : 1;
 }
 
+function colorTokenToTeam(token: string): 'A' | 'B' | 'C' | 'D' | null {
+  const entry = COLOR_WORD_TO_TEAM.find((e) => e.regex.test(token));
+  return entry ? entry.team : null;
+}
+
 function formatTeamPlayerName(equipo: PitchTeamId, dorsal: number): string {
   if (equipo === 'A' || equipo === 'B') {
     return sanitizeAiPlayerName(undefined, equipo, dorsal);
@@ -135,19 +152,16 @@ function extractColorSplits(
   normalizedText: string
 ): Partial<Record<'A' | 'B' | 'C' | 'D', ColorSplitSpec>> {
   const splits: Partial<Record<'A' | 'B' | 'C' | 'D', ColorSplitSpec>> = {};
-  // Match subgroup clauses such as "3 rojos presionando" and "3 rojos en el pasillo vertical"
   const subgroupRegex =
     /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-9])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?|morad[oa]s?|lilas?|purpuras?)([^,.;\n]*)/g;
 
   let match: RegExpExecArray | null;
   while ((match = subgroupRegex.exec(normalizedText)) !== null) {
     const count = clampInt(wordToNumber(match[1]), 1, 11);
-    const colorToken = match[2];
-    const tail = match[3] || '';
-    const teamEntry = COLOR_WORD_TO_TEAM.find((entry) => entry.regex.test(colorToken));
-    if (!teamEntry) continue;
+    const team = colorTokenToTeam(match[2]);
+    if (!team) continue;
 
-    const team = teamEntry.team;
+    const tail = match[3] || '';
     const current = splits[team] ?? {
       team,
       total: 0,
@@ -156,8 +170,8 @@ function extractColorSplits(
       other: 0,
     };
 
-    // Only inspect up to the next subgroup connector ("y <num>") so we don't bleed roles
-    const localTail = tail.split(/\by\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d)\b/)[0] || '';
+    const localTail =
+      tail.split(/\by\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d)\b/)[0] || '';
     const isCorridor = /\b(?:pasillo|carril\s*central|zona\s*central|medio|intercept)\b/.test(
       localTail
     );
@@ -207,10 +221,41 @@ function detectTeamOrder(
   return ordered.slice(0, 4);
 }
 
+function buildExteriorColoredSequence(
+  counts: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }>,
+  interleaved: boolean
+): Array<'A' | 'B' | 'C' | 'D'> {
+  if (counts.length === 0) return [];
+  if (!interleaved) {
+    const seq: Array<'A' | 'B' | 'C' | 'D'> = [];
+    for (const item of counts) {
+      for (let i = 0; i < item.count; i++) seq.push(item.team);
+    }
+    return seq;
+  }
+  // Prefer starting with Azul ('A') when alternating Azul & Rojo
+  const queues = counts
+    .slice()
+    .sort((a, b) => (a.team === 'A' ? -1 : b.team === 'A' ? 1 : 0))
+    .map((item) => ({ team: item.team, remaining: item.count }));
+  const seq: Array<'A' | 'B' | 'C' | 'D'> = [];
+  let added = true;
+  while (added) {
+    added = false;
+    for (const q of queues) {
+      if (q.remaining > 0) {
+        seq.push(q.team);
+        q.remaining -= 1;
+        added = true;
+      }
+    }
+  }
+  return seq;
+}
+
 /**
- * Detects a rondo, perimeter possession, 3-rectangle multizone, or multi-team (3-4 teams)
- * reduced-space request and extracts geometry, group sizes, colors, and coach rules.
- * Returns null for standard 11v11 / 9v9 formation scenarios.
+ * Detects a rondo, perimeter possession, interior-vs-exterior drill, 3-rectangle multizone,
+ * or multi-team (2-4 teams) reduced-space request. Returns null for 11v11 / 9v9 formations.
  */
 export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const raw = (prompt || '')
@@ -241,14 +286,49 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const hasMultiTeamReduced =
     explicitTeamCount !== null && explicitTeamCount >= 3 && hasReducedContext;
 
-  if (!hasRondoWord && !hasThreeRects && !hasMultiTeamReduced) {
+  const hasExplicitExterior =
+    /\b(?:por\s+fuera|afuera|apoyos?\s+exteriores?|comodines?\s+exteriores?|en\s+el\s+perimetro)\b/.test(
+      raw
+    );
+
+  // Detect interior NvN + exterior supports/comodines (e.g. "4vs4 por dentro y 4 comodines por fuera"
+  // or "3 rojos vs 3 azules por dentro y 6 comodines por fuera, 3 rojos y 3 azules intercalados")
+  const interiorColoredVsMatch = raw.match(
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:v|vs\.?|contra)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:por\s+dentro|adentro|en\s+el\s+interior)\b/
+  );
+  const interiorNumericVsMatch = raw.match(
+    /(?<!\d)(\d{1,2})\s*(?:v|vs\.?|contra)\s*(\d{1,2})(?!\d)\s*(?:por\s+dentro|adentro|en\s+el\s+interior)\b/
+  );
+  const hasInteriorVsWithExterior =
+    Boolean(interiorColoredVsMatch || interiorNumericVsMatch) && hasExplicitExterior;
+
+  // Detect explicit "4 afuera y 2 adentro" style counts
+  const explicitOutMatch = raw.match(
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:jugadores?\s+)?(?:por\s+fuera|afuera)\b/
+  );
+  const explicitInMatch = raw.match(
+    /\b(un|una|uno|dos|tres|cuatro|[1-4])\s+(?:jugadores?\s+)?(?:por\s+dentro|adentro)\b/
+  );
+  const hasExplicitInsideOutside = Boolean(explicitOutMatch && explicitInMatch);
+
+  if (
+    !hasRondoWord &&
+    !hasThreeRects &&
+    !hasMultiTeamReduced &&
+    !hasInteriorVsWithExterior &&
+    !hasExplicitInsideOutside
+  ) {
     return null;
   }
 
   const countRegexSource = '(?<!\\d)(\\d{1,2})\\s*(?:v|vs\\.?|contra)\\s*(\\d{1,2})(?!\\d)';
   const countMatch = raw.match(new RegExp(countRegexSource));
-  const outer = clampInt(countMatch ? parseInt(countMatch[1], 10) : 4, 3, 8);
-  const inner = clampInt(countMatch ? parseInt(countMatch[2], 10) : 1, 1, 4);
+  let outer = clampInt(countMatch ? parseInt(countMatch[1], 10) : 4, 3, 8);
+  let inner = clampInt(countMatch ? parseInt(countMatch[2], 10) : 1, 1, 4);
+  if (!countMatch && explicitOutMatch && explicitInMatch) {
+    outer = clampInt(wordToNumber(explicitOutMatch[1]), 3, 8);
+    inner = clampInt(wordToNumber(explicitInMatch[1]), 1, 4);
+  }
   const stripped = raw.replace(new RegExp(countRegexSource, 'g'), ' ');
 
   const moduleMatch = stripped.match(
@@ -256,12 +336,83 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   );
   const modules = clampInt(moduleMatch ? wordToNumber(moduleMatch[1]) : 1, 1, MAX_RONDO_MODULES);
 
-  const jokerMatch = stripped.match(/\b(un|una|uno|dos|tres|cuatro|[1-4])\s+comodin(?:es)?\b/);
+  // Neutral jokers placed INSIDE ("+ 1 por dentro", "+ 2 comodines por dentro", "1 comodin adentro")
+  // Do NOT misread "rondo 4 afuera y 2 adentro" (where "2 adentro" already defined inner defenders) as inside jokers.
+  const consumedExplicitInsideOutside = !countMatch && Boolean(explicitOutMatch && explicitInMatch);
+  const insideJokerMatch = consumedExplicitInsideOutside
+    ? stripped.match(
+        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|[1-4])\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|[1-4])\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+      )
+    : stripped.match(
+        /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|[1-4])\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+      );
+  const insideJokerToken = insideJokerMatch ? (insideJokerMatch[1] ?? insideJokerMatch[2] ?? '') : '';
+  let insideJokers =
+    !hasInteriorVsWithExterior && insideJokerToken
+      ? clampInt(wordToNumber(insideJokerToken), 0, 4)
+      : 0;
+
+  // Outside jokers (e.g. "4 comodines por fuera", "+ 2 comodines")
+  const jokerMatch = stripped.match(/\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+comodin(?:es)?\b/);
   let jokers = jokerMatch
-    ? clampInt(wordToNumber(jokerMatch[1]), 0, 4)
+    ? clampInt(wordToNumber(jokerMatch[1]), 0, 6)
     : /\bcomodin(?:es)?\b/.test(stripped)
       ? 1
       : 0;
+
+  // Avoid double-counting when the only joker mentioned was "+ 1 comodin por dentro"
+  if (insideJokers > 0 && jokerMatch && insideJokerMatch) {
+    const jokerAfterPlus = /(?:\+|con|y)\s*(?:un|una|uno|dos|tres|cuatro|[1-4])\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/.test(
+      stripped
+    );
+    if (jokerAfterPlus && !hasExplicitExterior) {
+      jokers = 0;
+    }
+  }
+
+  // Parse interior teams & exterior colored/interleaved sequence for interior_vs_with_exterior
+  const interiorTeams: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }> = [];
+  let exteriorColoredSequence: Array<'A' | 'B' | 'C' | 'D'> = [];
+
+  if (hasInteriorVsWithExterior) {
+    if (interiorColoredVsMatch) {
+      const c1 = clampInt(wordToNumber(interiorColoredVsMatch[1]), 1, 8);
+      const t1 = colorTokenToTeam(interiorColoredVsMatch[2]) ?? 'A';
+      const c2 = clampInt(wordToNumber(interiorColoredVsMatch[3]), 1, 8);
+      const t2 = colorTokenToTeam(interiorColoredVsMatch[4]) ?? (t1 === 'A' ? 'B' : 'A');
+      interiorTeams.push({ team: t1, count: c1 }, { team: t2, count: c2 });
+    } else if (interiorNumericVsMatch) {
+      const c1 = clampInt(parseInt(interiorNumericVsMatch[1], 10), 1, 8);
+      const c2 = clampInt(parseInt(interiorNumericVsMatch[2], 10), 1, 8);
+      interiorTeams.push({ team: 'A', count: c1 }, { team: 'B', count: c2 });
+    }
+
+    // Inspect the exterior clause (after "por fuera" / "afuera") for colored exterior supports
+    const exteriorTailMatch = raw.match(/(?:por\s+fuera|afuera)(.*)$/);
+    const exteriorTail = exteriorTailMatch ? exteriorTailMatch[1] : '';
+    const colorCountRegex =
+      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\b/g;
+    const extCounts: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }> = [];
+    let extMatch: RegExpExecArray | null;
+    while ((extMatch = colorCountRegex.exec(exteriorTail)) !== null) {
+      const t = colorTokenToTeam(extMatch[2]);
+      if (!t) continue;
+      extCounts.push({ team: t, count: clampInt(wordToNumber(extMatch[1]), 1, 6) });
+    }
+
+    if (extCounts.length > 0) {
+      const interleaved =
+        /\b(?:intercalad[oa]s?|alternad[oa]s?|un\s+azul\s+un[oa]?\s+rojo|un[oa]?\s+rojo\s+un\s+azul)\b/.test(
+          raw
+        );
+      exteriorColoredSequence = buildExteriorColoredSequence(extCounts, interleaved);
+      // Colored exterior supports replace neutral orange jokers
+      jokers = 0;
+    } else if (jokers === 0 && explicitOutMatch) {
+      jokers = clampInt(wordToNumber(explicitOutMatch[1]), 1, 6);
+    }
+    insideJokers = 0;
+  }
 
   const playersPerTeamMatch = raw.match(
     /\bde\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-9])\s+jugadores\b/
@@ -288,7 +439,9 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     /(que\s+(?:toca|pasa)[^.,;]{0,25}sale|de\s+afuera\s+entra|el\s+de\s+afuera|intercambi)/.test(
       raw
     );
-  if (swapRule && jokers === 0) jokers = 1;
+  if (swapRule && jokers === 0 && insideJokers === 0 && exteriorColoredSequence.length === 0) {
+    jokers = 1;
+  }
 
   const pressureRotation = /(presion|presiona|pierde|pierden|recuper)/.test(raw);
   const finalization =
@@ -307,9 +460,11 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
 
   const layoutMode: RondoLayoutMode = hasThreeRects
     ? 'three_rectangles_corridor'
-    : teamOrder.length >= 3 && !hasRondoWord
-      ? 'four_team_reduced'
-      : 'standard';
+    : hasInteriorVsWithExterior
+      ? 'interior_vs_with_exterior'
+      : teamOrder.length >= 3 && !hasRondoWord
+        ? 'four_team_reduced'
+        : 'standard';
 
   return {
     layoutMode,
@@ -318,6 +473,10 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     outer,
     inner,
     jokers,
+    insideJokers,
+    interiorTeams,
+    exteriorColoredSequence,
+    hasExplicitExterior,
     onVertices,
     teamOrder,
     playersPerTeam,
@@ -488,6 +647,96 @@ export function samplePerimeter(
   return points;
 }
 
+/**
+ * Distributes `count` players strictly INSIDE a rectangle with a minimum inner margin
+ * (`>= 10%`, strictly exceeding the 7% minimum requirement) from dashed borders and cones,
+ * staggered naturally in amplitude and depth.
+ */
+function distributeInsideRect(
+  rect: Vec[],
+  count: number,
+  marginFrac = 0.14,
+  phaseOffset = 0
+): Vec[] {
+  if (count <= 0) return [];
+  const xs = rect.map((p) => p.x);
+  const ys = rect.map((p) => p.y);
+  const x1 = Math.min(...xs);
+  const x2 = Math.max(...xs);
+  const y1 = Math.min(...ys);
+  const y2 = Math.max(...ys);
+  const w = x2 - x1;
+  const h = y2 - y1;
+  const m = Math.max(0.1, marginFrac);
+  const ix1 = x1 + w * m;
+  const ix2 = x2 - w * m;
+  const iy1 = y1 + h * m;
+  const iy2 = y2 - h * m;
+  const iw = Math.max(1, ix2 - ix1);
+  const ih = Math.max(1, iy2 - iy1);
+
+  if (count === 1) {
+    return [{ x: (ix1 + ix2) / 2, y: (iy1 + iy2) / 2 }];
+  }
+
+  const cols = clampInt(Math.round(Math.sqrt((count * iw) / Math.max(1, ih))), 1, count);
+  const rows = Math.ceil(count / cols);
+  const points: Vec[] = [];
+
+  for (let r = 0; r < rows; r++) {
+    const inRow = Math.min(cols, count - r * cols);
+    const ty = rows === 1 ? 0.5 : r / (rows - 1);
+    const baseY = iy1 + ty * ih;
+    const staggerX = rows > 1 ? ((r + phaseOffset) % 2 === 0 ? -0.04 : 0.04) * iw : 0;
+
+    for (let c = 0; c < inRow; c++) {
+      const tx = inRow === 1 ? 0.5 : c / (inRow - 1);
+      const staggerY = inRow > 1 ? ((c + phaseOffset) % 2 === 0 ? -0.03 : 0.03) * ih : 0;
+      const px = clampNum(ix1 + tx * iw + staggerX, ix1, ix2);
+      const py = clampNum(baseY + staggerY, iy1, iy2);
+      points.push({ x: px, y: py });
+    }
+  }
+  return points;
+}
+
+function separateInsideBounds(
+  points: Map<string, Vec>,
+  ids: ReadonlyArray<string>,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  minDist = 5.4
+): void {
+  for (let iter = 0; iter < 50; iter++) {
+    let moved = false;
+    for (let i = 0; i < ids.length; i++) {
+      const a = points.get(ids[i]);
+      if (!a) continue;
+      for (let j = i + 1; j < ids.length; j++) {
+        const b = points.get(ids[j]);
+        if (!b) continue;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= minDist) continue;
+        if (d < 0.01) {
+          dx = 1;
+          dy = 0;
+          d = 1;
+        }
+        const push = (minDist - d) * 0.52;
+        const nx = dx / d;
+        const ny = dy / d;
+        a.x = clampNum(a.x - nx * push, bounds.minX, bounds.maxX);
+        a.y = clampNum(a.y - ny * push, bounds.minY, bounds.maxY);
+        b.x = clampNum(b.x + nx * push, bounds.minX, bounds.maxX);
+        b.y = clampNum(b.y + ny * push, bounds.minY, bounds.maxY);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 function computeCells(
   modules: number,
   box: RondoSurface,
@@ -600,11 +849,12 @@ function buildModuleGeometry(
   });
 
   const presserBases: Vec[] = Array.from({ length: spec.inner }, (_, j) => {
-    if (spec.inner === 1) return { x: 0, y: 0 };
-    const ang = Math.PI / 4 + (2 * Math.PI * j) / spec.inner;
+    if (spec.inner === 1 && spec.insideJokers === 0) return { x: 0, y: 0 };
+    const ang = Math.PI / 4 + (2 * Math.PI * j) / Math.max(1, spec.inner);
+    const rFrac = spec.insideJokers > 0 ? 0.46 : 0.3;
     return {
-      x: Math.cos(ang) * inradiusM * 0.3,
-      y: Math.sin(ang) * inradiusM * 0.3,
+      x: Math.cos(ang) * inradiusM * rFrac,
+      y: Math.sin(ang) * inradiusM * rFrac,
     };
   });
 
@@ -633,8 +883,9 @@ interface PlayerMeta {
 interface ModuleState {
   geom: ModuleGeometry;
   ring: string[]; // player id per perimeter slot
-  jokers: string[]; // player id per joker slot
-  holder: { kind: 'ring' | 'joker'; i: number };
+  jokers: string[]; // outside neutral joker ids
+  insideJokers: string[]; // interior neutral joker ids
+  holder: { kind: 'ring' | 'joker' | 'inside_joker'; i: number };
 }
 
 interface Snapshot {
@@ -667,7 +918,24 @@ function buildPassArrowsFromSnapshots(
   const count = Math.min(cur.balls.length, next.balls.length);
   for (let m = 0; m < count; m++) {
     const from = clampAbs(cur.balls[m]);
-    const to = clampAbs(next.balls[m]);
+    const nextBall = clampAbs(next.balls[m]);
+    let to = nextBall;
+    // Anchor the arrow endpoint to the receiver's actual position in the CURRENT frame
+    let bestId: string | null = null;
+    let bestDist = 2.5;
+    next.players.forEach((pos, id) => {
+      const d = Math.hypot(pos.x - nextBall.x, pos.y - nextBall.y);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = id;
+      }
+    });
+    if (bestId) {
+      const receiverInCur = cur.players.get(bestId);
+      if (receiverInCur) {
+        to = clampAbs(receiverInCur);
+      }
+    }
     if (Math.hypot(to.x - from.x, to.y - from.y) >= 1.5) {
       arrows.push({
         id: `ai-rondo-pass-${frameIdx}-${m}`,
@@ -750,9 +1018,185 @@ function buildMetaRegistry() {
 }
 
 /**
- * Builds a 3-rectangle multizone exercise (2 lateral possession rectangles separated by a
- * central vertical corridor) supporting 3 or 4 teams + neutral jokers and full split-color
- * summation (e.g. "3 rojos presionando y 3 rojos en el pasillo vertical" -> 6 rojos total).
+ * Builds an interior NvN drill with exterior supports/comodines on the perimeter sides
+ * between corner cones:
+ * - Neutral orange comodines (#F97316) when no exterior colors are specified
+ *   (e.g. "4vs4 por dentro y 4 comodines por fuera" -> 4 orange comodines at side midpoints).
+ * - Colored/interleaved exterior supports when colors are specified
+ *   (e.g. "3 rojos vs 3 azules por dentro y 6 comodines por fuera, 3 rojos y 3 azules intercalados").
+ */
+function buildInteriorVsWithExteriorFrames(
+  spec: RondoSpec,
+  options: RondoBuildOptions
+): RondoBuildResult {
+  const s = options.surface;
+  const W = s.maxX - s.minX;
+  const H = s.maxY - s.minY;
+  const clampAbs = (p: Vec): Vec => ({
+    x: clampNum(p.x, s.minX, s.maxX),
+    y: clampNum(p.y, s.minY, s.maxY),
+  });
+
+  const padX = W * 0.14;
+  const padY = H * 0.14;
+  const rect = makeRectPolygon(s.minX + padX, s.minY + padY, s.maxX - padX, s.maxY - padY);
+  const center: Vec = { x: (s.minX + s.maxX) / 2, y: (s.minY + s.maxY) / 2 };
+  const innerBounds = {
+    minX: rect[0].x + (rect[1].x - rect[0].x) * 0.12,
+    maxX: rect[1].x - (rect[1].x - rect[0].x) * 0.12,
+    minY: rect[0].y + (rect[2].y - rect[0].y) * 0.12,
+    maxY: rect[2].y - (rect[2].y - rect[0].y) * 0.12,
+  };
+
+  const { metas, orderedIds, register } = buildMetaRegistry();
+  const interiorList =
+    spec.interiorTeams.length >= 2
+      ? spec.interiorTeams
+      : [
+          { team: 'A' as const, count: 4 },
+          { team: 'B' as const, count: 4 },
+        ];
+
+  const interiorIdsByTeam: Array<{ team: 'A' | 'B' | 'C' | 'D'; ids: string[] }> =
+    interiorList.map((entry) => {
+      const ids = Array.from({ length: entry.count }, (_, i) => {
+        const id = `${entry.team}-in-${i + 1}`;
+        register(id, entry.team);
+        return id;
+      });
+      return { team: entry.team, ids };
+    });
+
+  // Exterior players: either colored/interleaved supports OR neutral orange comodines
+  const exteriorEntries: Array<{ id: string; team: PitchTeamId }> = [];
+  if (spec.exteriorColoredSequence.length > 0) {
+    spec.exteriorColoredSequence.forEach((team, idx) => {
+      const id = `${team}-ext-${idx + 1}`;
+      register(id, team);
+      exteriorEntries.push({ id, team });
+    });
+  } else {
+    const neutralCount = Math.max(1, spec.jokers);
+    for (let j = 0; j < neutralCount; j++) {
+      const id = `N-ext-${j + 1}`;
+      register(id, 'neutral');
+      exteriorEntries.push({ id, team: 'neutral' });
+    }
+  }
+
+  const exteriorSlots = samplePerimeter(rect, exteriorEntries.length, spec.onVertices);
+  const primaryInTeam = interiorIdsByTeam[0];
+  const secondaryInTeam = interiorIdsByTeam[1];
+
+  // Staggered interior positions strictly inside the rectangle (>= 12% margin)
+  const primaryInBases = distributeInsideRect(rect, primaryInTeam.ids.length, 0.18, 0);
+  const secondaryInBases = distributeInsideRect(rect, secondaryInTeam.ids.length, 0.22, 1);
+
+  // Build realistic passing sequence between primary interior team and compatible exterior supports
+  const compatibleExtIndices = exteriorEntries
+    .map((e, idx) => ({ e, idx }))
+    .filter(({ e }) => e.team === 'neutral' || e.team === primaryInTeam.team)
+    .map(({ idx }) => idx);
+
+  const holderIds: string[] = [];
+  const frameCount = 6;
+  for (let k = 0; k < frameCount; k++) {
+    if (k % 2 === 1 && compatibleExtIndices.length > 0) {
+      const extIdx = compatibleExtIndices[Math.floor(k / 2) % compatibleExtIndices.length];
+      holderIds.push(exteriorEntries[extIdx].id);
+    } else {
+      holderIds.push(primaryInTeam.ids[Math.floor(k / 2) % primaryInTeam.ids.length]);
+    }
+  }
+
+  const allInteriorIds = interiorIdsByTeam.flatMap((g) => g.ids);
+  const snapshots: Snapshot[] = holderIds.map((holderId, k) => {
+    const players = new Map<string, Vec>();
+
+    exteriorEntries.forEach((entry, idx) => {
+      players.set(entry.id, clampAbs(exteriorSlots[idx]));
+    });
+
+    primaryInTeam.ids.forEach((id, i) => {
+      const base = primaryInBases[i] ?? center;
+      const shiftX = (k % 2 === 0 ? -1.4 : 1.4) * (i % 2 === 0 ? 1 : -1);
+      const shiftY = (k % 3 === 1 ? 1.4 : -1.0) * (i % 2 === 0 ? -1 : 1);
+      players.set(id, {
+        x: clampNum(base.x + shiftX, innerBounds.minX, innerBounds.maxX),
+        y: clampNum(base.y + shiftY, innerBounds.minY, innerBounds.maxY),
+      });
+    });
+
+    const holderPos = players.get(holderId) ?? center;
+    secondaryInTeam.ids.forEach((id, i) => {
+      const base = secondaryInBases[i] ?? center;
+      const shifted = vLerp(base, holderPos, i === 0 ? 0.35 : 0.18);
+      players.set(id, {
+        x: clampNum(shifted.x, innerBounds.minX, innerBounds.maxX),
+        y: clampNum(shifted.y, innerBounds.minY, innerBounds.maxY),
+      });
+    });
+
+    separateInsideBounds(players, allInteriorIds, innerBounds, 5.8);
+    const realBallPos = players.get(holderId) ?? center;
+    return { players, balls: [{ ...realBallPos }] };
+  });
+
+  const equipment: PitchEquipment[] = rect.map((pt, v) => ({
+    id: `ai-rondo-cone-0-${v}`,
+    tipo: 'cono',
+    x: Number(pt.x.toFixed(2)),
+    y: Number(pt.y.toFixed(2)),
+    color: '#f97316',
+    rotation: 0,
+    scale: 0.85,
+  }));
+
+  const frames: AnimationFrame[] = snapshots.map((snap, k) => {
+    const jugadores: PitchPlayer[] = orderedIds.map((id) => {
+      const meta = metas.get(id) as PlayerMeta;
+      const pos = clampAbs(snap.players.get(id) ?? center);
+      return {
+        id,
+        dorsal: meta.dorsal,
+        nombre: formatTeamPlayerName(meta.equipo, meta.dorsal),
+        equipo: meta.equipo,
+        ...(meta.customColor ? { customColor: meta.customColor } : {}),
+        ...(meta.customTextColor ? { customTextColor: meta.customTextColor } : {}),
+        ...(meta.sigla ? { sigla: meta.sigla } : {}),
+        x: Number(pos.x.toFixed(2)),
+        y: Number(pos.y.toFixed(2)),
+      };
+    });
+    const pelotas: PitchBall[] = snap.balls.map((b, m) => ({
+      id: `ai-ball-${m}`,
+      x: Number(clampAbs(b).x.toFixed(2)),
+      y: Number(clampAbs(b).y.toFixed(2)),
+    }));
+    return {
+      id: `ai-frame-${k}`,
+      paso: k + 1,
+      jugadores,
+      pelotas,
+      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs),
+      zonas: [makeZoneFromPoints(`ai-rondo-zone-${k}-0`, rect, '#facc15', 0.08)],
+      textos: [],
+    };
+  });
+
+  const summary =
+    `${primaryInTeam.ids.length}v${secondaryInTeam.ids.length} por dentro + ` +
+    `${exteriorEntries.length} ${
+      spec.exteriorColoredSequence.length > 0 ? 'apoyos exteriores' : 'comodines neutros'
+    } por fuera`;
+  return { frames, equipment, summary };
+}
+
+/**
+ * Builds a 3-rectangle multizone exercise (2 lateral rectangles separated by a central
+ * vertical corridor). Without explicit exterior supports, ALL players are positioned
+ * strictly INSIDE their rectangle (>= 7% margin from dashed borders & cones), staggered
+ * in amplitude and depth, with exact per-team counts (never extra #7..#12 dorsals).
  */
 function buildThreeRectanglesCorridorFrames(
   spec: RondoSpec,
@@ -766,7 +1210,7 @@ function buildThreeRectanglesCorridorFrames(
     y: clampNum(p.y, s.minY, s.maxY),
   });
 
-  const padY = Math.max(4, H * 0.08);
+  const padY = Math.max(4, H * 0.07);
   const topY = s.minY + padY;
   const botY = s.maxY - padY;
 
@@ -776,7 +1220,6 @@ function buildThreeRectanglesCorridorFrames(
   const allRects = [leftRect, midRect, rightRect];
 
   const teams = spec.teamOrder.length >= 3 ? spec.teamOrder : (['A', 'B', 'C'] as const);
-  // Determine which team is split between pressing and corridor (if specified in prompt)
   const splitTeam =
     teams.find((t) => {
       const sp = spec.colorSplits[t];
@@ -801,17 +1244,11 @@ function buildThreeRectanglesCorridorFrames(
   const countRight = resolveTeamTotal(rightTeam);
   const countSplit = resolveTeamTotal(splitTeam);
   const splitInfo = spec.colorSplits[splitTeam];
-  let pressCount =
+  const pressCount =
     splitInfo && splitInfo.pressing > 0
       ? Math.min(countSplit, splitInfo.pressing)
       : Math.max(1, Math.floor(countSplit / 2));
-  let corridorCount =
-    splitInfo && splitInfo.corridor > 0
-      ? Math.min(countSplit - pressCount, splitInfo.corridor)
-      : countSplit - pressCount;
-  if (pressCount + corridorCount < countSplit) {
-    corridorCount = countSplit - pressCount;
-  }
+  const corridorCount = Math.max(0, countSplit - pressCount);
 
   const { metas, orderedIds, register } = buildMetaRegistry();
 
@@ -848,13 +1285,30 @@ function buildThreeRectanglesCorridorFrames(
     return id;
   });
 
-  // Perimeter slots strictly between vertices (cones only at vertices)
-  const leftSlots = samplePerimeter(leftRect, countLeft, spec.onVertices);
-  const rightSlots = samplePerimeter(rightRect, countRight, spec.onVertices);
+  // Case B (default for 3 rectangles): ALL players strictly INSIDE each rectangle (>= 12% margin)
+  // Case A (explicit "por fuera"): perimeter between vertices
+  const leftSlots = spec.hasExplicitExterior
+    ? samplePerimeter(leftRect, countLeft, spec.onVertices)
+    : distributeInsideRect(leftRect, countLeft, 0.14, 0);
+  const rightSlots = spec.hasExplicitExterior
+    ? samplePerimeter(rightRect, countRight, spec.onVertices)
+    : distributeInsideRect(rightRect, countRight, 0.14, 0);
   const fourthSlots = fourthTeam
-    ? samplePerimeter(midRect, fourthIds.length, spec.onVertices)
+    ? distributeInsideRect(midRect, fourthIds.length, 0.14, 1)
     : [];
 
+  const leftInnerBounds = {
+    minX: leftRect[0].x + (leftRect[1].x - leftRect[0].x) * 0.1,
+    maxX: leftRect[1].x - (leftRect[1].x - leftRect[0].x) * 0.1,
+    minY: topY + (botY - topY) * 0.1,
+    maxY: botY - (botY - topY) * 0.1,
+  };
+  const rightInnerBounds = {
+    minX: rightRect[0].x + (rightRect[1].x - rightRect[0].x) * 0.1,
+    maxX: rightRect[1].x - (rightRect[1].x - rightRect[0].x) * 0.1,
+    minY: topY + (botY - topY) * 0.1,
+    maxY: botY - (botY - topY) * 0.1,
+  };
   const leftCenter: Vec = {
     x: (leftRect[0].x + leftRect[1].x) / 2,
     y: (topY + botY) / 2,
@@ -868,19 +1322,28 @@ function buildThreeRectanglesCorridorFrames(
   const corridorY = (idx: number, total: number, shiftY: number): number => {
     const span = botY - topY;
     const t = (idx + 1) / (total + 1);
-    return clampNum(topY + span * t + shiftY, topY + 3, botY - 3);
+    return clampNum(topY + span * t + shiftY, topY + span * 0.1, botY - span * 0.1);
   };
 
-  const pressOffset = (idx: number, total: number, center: Vec, ball: Vec): Vec => {
+  const pressOffset = (
+    idx: number,
+    total: number,
+    center: Vec,
+    ball: Vec,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number }
+  ): Vec => {
     const ang = (2 * Math.PI * idx) / Math.max(1, total) + Math.PI / 6;
     const base: Vec = {
-      x: center.x + Math.cos(ang) * 5.5,
-      y: center.y + Math.sin(ang) * 11,
+      x: center.x + Math.cos(ang) * 4.5,
+      y: center.y + Math.sin(ang) * 10,
     };
-    return vLerp(base, ball, idx === 0 ? 0.45 : 0.25);
+    const p = vLerp(base, ball, idx === 0 ? 0.42 : 0.22);
+    return {
+      x: clampNum(p.x, bounds.minX, bounds.maxX),
+      y: clampNum(p.y, bounds.minY, bounds.maxY),
+    };
   };
 
-  // 6 dynamic frames: 0..2 circulate in Left Rect, 3 transfer across corridor to Right Rect, 4..5 circulate in Right Rect
   const holderSeq: Array<{ zone: 'left' | 'right'; idx: number }> = [
     { zone: 'left', idx: 0 },
     { zone: 'left', idx: 1 % countLeft },
@@ -896,38 +1359,65 @@ function buildThreeRectanglesCorridorFrames(
 
     leftIds.forEach((id, i) => {
       const base = leftSlots[i];
-      const nudge = activeLeft && i === (step.idx + 1) % countLeft ? 1.4 : 0;
-      players.set(id, clampAbs({ x: base.x + (base.x < leftCenter.x ? -nudge : nudge), y: base.y }));
+      if (spec.hasExplicitExterior) {
+        players.set(id, clampAbs(base));
+      } else {
+        const nudge = activeLeft && i === (step.idx + 1) % countLeft ? 1.2 : 0;
+        players.set(id, {
+          x: clampNum(
+            base.x + (base.x < leftCenter.x ? nudge : -nudge),
+            leftInnerBounds.minX,
+            leftInnerBounds.maxX
+          ),
+          y: clampNum(base.y, leftInnerBounds.minY, leftInnerBounds.maxY),
+        });
+      }
     });
+
     rightIds.forEach((id, i) => {
       const base = rightSlots[i];
-      const nudge = !activeLeft && i === (step.idx + 1) % countRight ? 1.4 : 0;
-      players.set(
-        id,
-        clampAbs({ x: base.x + (base.x < rightCenter.x ? -nudge : nudge), y: base.y })
-      );
+      if (spec.hasExplicitExterior) {
+        players.set(id, clampAbs(base));
+      } else {
+        const nudge = !activeLeft && i === (step.idx + 1) % countRight ? 1.2 : 0;
+        players.set(id, {
+          x: clampNum(
+            base.x + (base.x < rightCenter.x ? nudge : -nudge),
+            rightInnerBounds.minX,
+            rightInnerBounds.maxX
+          ),
+          y: clampNum(base.y, rightInnerBounds.minY, rightInnerBounds.maxY),
+        });
+      }
     });
 
     const holderId = activeLeft ? leftIds[step.idx] : rightIds[step.idx];
-    const ballPos = players.get(holderId) ?? leftCenter;
-    const shiftY = clampNum((ballPos.y - (topY + botY) / 2) * 0.22, -6, 6);
+    const prelimBall = players.get(holderId) ?? leftCenter;
+    const shiftY = clampNum((prelimBall.y - (topY + botY) / 2) * 0.22, -6, 6);
 
     if (k < 3) {
-      // Initial pressers inside Left Rect; corridor subgroup inside Central Vertical Corridor
       pressIds.forEach((id, i) => {
-        players.set(id, clampAbs(pressOffset(i, pressIds.length, leftCenter, ballPos)));
+        players.set(id, pressOffset(i, pressIds.length, leftCenter, prelimBall, leftInnerBounds));
       });
       corridorIds.forEach((id, i) => {
         players.set(id, clampAbs({ x: midCenterX, y: corridorY(i, corridorIds.length, shiftY) }));
       });
+      if (!spec.hasExplicitExterior) {
+        separateInsideBounds(players, [...leftIds, ...pressIds], leftInnerBounds, 4.8);
+      }
     } else {
-      // After transfer to Right Rect: corridor subgroup steps into Right Rect to press, former pressers cover central corridor
       corridorIds.forEach((id, i) => {
-        players.set(id, clampAbs(pressOffset(i, corridorIds.length, rightCenter, ballPos)));
+        players.set(
+          id,
+          pressOffset(i, corridorIds.length, rightCenter, prelimBall, rightInnerBounds)
+        );
       });
       pressIds.forEach((id, i) => {
         players.set(id, clampAbs({ x: midCenterX, y: corridorY(i, pressIds.length, shiftY) }));
       });
+      if (!spec.hasExplicitExterior) {
+        separateInsideBounds(players, [...rightIds, ...corridorIds], rightInnerBounds, 4.8);
+      }
     }
 
     fourthIds.forEach((id, i) => {
@@ -935,17 +1425,22 @@ function buildThreeRectanglesCorridorFrames(
     });
 
     jokerIds.forEach((id, j) => {
-      const isTop = j % 2 === 0;
-      const lateralX = clampNum(
-        midCenterX + (ballPos.x - midCenterX) * 0.45 + (j >= 2 ? (j % 2 === 0 ? -8 : 8) : 0),
-        s.minX + 6,
-        s.maxX - 6
-      );
-      const y = isTop ? Math.max(s.minY + 1, topY - 4.5) : Math.min(s.maxY - 1, botY + 4.5);
-      players.set(id, clampAbs({ x: lateralX, y }));
+      if (spec.hasExplicitExterior) {
+        const isTop = j % 2 === 0;
+        const lateralX = clampNum(
+          midCenterX + (prelimBall.x - midCenterX) * 0.45,
+          s.minX + 6,
+          s.maxX - 6
+        );
+        const y = isTop ? Math.max(s.minY + 1, topY - 4.5) : Math.min(s.maxY - 1, botY + 4.5);
+        players.set(id, clampAbs({ x: lateralX, y }));
+      } else {
+        players.set(id, clampAbs({ x: midCenterX, y: corridorY(j, jokerIds.length, -shiftY) }));
+      }
     });
 
-    return { players, balls: [{ ...ballPos }] };
+    const realBallPos = players.get(holderId) ?? leftCenter;
+    return { players, balls: [{ ...realBallPos }] };
   });
 
   const equipment: PitchEquipment[] = [];
@@ -1016,8 +1511,10 @@ function buildThreeRectanglesCorridorFrames(
 }
 
 /**
- * Builds a 3- or 4-team reduced-space possession exercise with optional neutral jokers,
- * keeping cones strictly at vertices and perimeter players equidistant on the sides.
+ * Builds a 3- or 4-team reduced-space possession exercise with optional neutral orange jokers.
+ * - Without explicit "por fuera", ALL team players stay strictly INSIDE the rectangle
+ *   (>= 7% inner margin from borders & cones), staggered in amplitude and depth.
+ * - With explicit "por fuera", perimeter supports/comodines sit between vertices.
  */
 function buildMultiTeamReducedFrames(
   spec: RondoSpec,
@@ -1031,26 +1528,31 @@ function buildMultiTeamReducedFrames(
     y: clampNum(p.y, s.minY, s.maxY),
   });
 
-  const padX = W * 0.14;
-  const padY = H * 0.14;
+  const padX = spec.hasExplicitExterior ? W * 0.14 : W * 0.08;
+  const padY = spec.hasExplicitExterior ? H * 0.14 : H * 0.08;
   const rect = makeRectPolygon(s.minX + padX, s.minY + padY, s.maxX - padX, s.maxY - padY);
   const center: Vec = { x: (s.minX + s.maxX) / 2, y: (s.minY + s.maxY) / 2 };
+  const innerBounds = {
+    minX: rect[0].x + (rect[1].x - rect[0].x) * 0.1,
+    maxX: rect[1].x - (rect[1].x - rect[0].x) * 0.1,
+    minY: rect[0].y + (rect[2].y - rect[0].y) * 0.1,
+    maxY: rect[2].y - (rect[2].y - rect[0].y) * 0.1,
+  };
 
   const teams = spec.teamOrder;
   const baseCount = spec.playersPerTeam ?? 4;
   const { metas, orderedIds, register } = buildMetaRegistry();
 
-  // Team 0 & Team 2 (+ Team 3 if 4 teams) around perimeter; Team 1 pressing inside
   const pressingTeam = teams[1] ?? 'B';
-  const perimeterTeams = teams.filter((t) => t !== pressingTeam);
+  const possessionTeams = teams.filter((t) => t !== pressingTeam);
 
-  const perimeterIds: string[] = [];
-  for (const t of perimeterTeams) {
+  const possessionIds: string[] = [];
+  for (const t of possessionTeams) {
     const count = spec.colorSplits[t]?.total ?? baseCount;
     for (let i = 0; i < count; i++) {
       const id = `${t}-red-${i + 1}`;
       register(id, t);
-      perimeterIds.push(id);
+      possessionIds.push(id);
     }
   }
 
@@ -1067,48 +1569,73 @@ function buildMultiTeamReducedFrames(
     return id;
   });
 
-  const ringSlots = samplePerimeter(rect, perimeterIds.length, spec.onVertices);
+  const possessionSlots = spec.hasExplicitExterior
+    ? samplePerimeter(rect, possessionIds.length, spec.onVertices)
+    : distributeInsideRect(rect, possessionIds.length, 0.12, 0);
+  const jokerInsideSlots = distributeInsideRect(rect, jokerIds.length, 0.34, 1);
+
   const frameCount = 6;
   const snapshots: Snapshot[] = [];
 
   for (let k = 0; k < frameCount; k++) {
     const players = new Map<string, Vec>();
     const useJoker = jokerIds.length > 0 && k % 3 === 2;
-    const holderRingIdx = (k * 2) % Math.max(1, perimeterIds.length);
+    const holderIdx = (k * 2) % Math.max(1, possessionIds.length);
     const holderJokerIdx = k % Math.max(1, jokerIds.length);
 
-    perimeterIds.forEach((id, i) => {
-      const base = ringSlots[i];
-      players.set(id, clampAbs(base));
+    possessionIds.forEach((id, i) => {
+      players.set(id, clampAbs(possessionSlots[i]));
     });
 
-    const refPos = players.get(perimeterIds[holderRingIdx]) ?? center;
+    const refPos = players.get(possessionIds[holderIdx]) ?? center;
     jokerIds.forEach((id, j) => {
-      const isTop = j % 2 === 0;
-      const x = clampNum(
-        center.x + (refPos.x - center.x) * 0.55 + (j >= 2 ? (j % 2 === 0 ? -10 : 10) : 0),
-        rect[0].x + 4,
-        rect[1].x - 4
-      );
-      const y = isTop
-        ? Math.max(s.minY + 2, rect[0].y - 6)
-        : Math.min(s.maxY - 2, rect[2].y + 6);
-      players.set(id, clampAbs({ x, y }));
+      if (spec.hasExplicitExterior) {
+        const isTop = j % 2 === 0;
+        const x = clampNum(
+          center.x + (refPos.x - center.x) * 0.55 + (j >= 2 ? (j % 2 === 0 ? -10 : 10) : 0),
+          rect[0].x + 4,
+          rect[1].x - 4
+        );
+        const y = isTop
+          ? Math.max(s.minY + 2, rect[0].y - 5.5)
+          : Math.min(s.maxY - 2, rect[2].y + 5.5);
+        players.set(id, clampAbs({ x, y }));
+      } else {
+        const base = jokerInsideSlots[j] ?? center;
+        players.set(id, {
+          x: clampNum(vLerp(base, refPos, 0.25).x, innerBounds.minX, innerBounds.maxX),
+          y: clampNum(vLerp(base, refPos, 0.25).y, innerBounds.minY, innerBounds.maxY),
+        });
+      }
     });
 
-    const holderId = useJoker ? jokerIds[holderJokerIdx] : perimeterIds[holderRingIdx];
-    const ballPos = players.get(holderId) ?? center;
+    const holderId = useJoker ? jokerIds[holderJokerIdx] : possessionIds[holderIdx];
+    const prelimBall = players.get(holderId) ?? center;
 
     pressIds.forEach((id, i) => {
       const ang = (2 * Math.PI * i) / Math.max(1, pressIds.length) + k * 0.25;
       const base: Vec = {
-        x: center.x + Math.cos(ang) * (W * 0.12),
-        y: center.y + Math.sin(ang) * (H * 0.14),
+        x: center.x + Math.cos(ang) * (W * 0.14),
+        y: center.y + Math.sin(ang) * (H * 0.16),
       };
-      players.set(id, clampAbs(vLerp(base, ballPos, i === 0 ? 0.45 : 0.22)));
+      const shifted = vLerp(base, prelimBall, i === 0 ? 0.42 : 0.2);
+      players.set(id, {
+        x: clampNum(shifted.x, innerBounds.minX, innerBounds.maxX),
+        y: clampNum(shifted.y, innerBounds.minY, innerBounds.maxY),
+      });
     });
 
-    snapshots.push({ players, balls: [{ ...ballPos }] });
+    if (!spec.hasExplicitExterior) {
+      separateInsideBounds(
+        players,
+        [...possessionIds, ...pressIds, ...jokerIds],
+        innerBounds,
+        5.0
+      );
+    }
+
+    const realBallPos = players.get(holderId) ?? center;
+    snapshots.push({ players, balls: [{ ...realBallPos }] });
   }
 
   const equipment: PitchEquipment[] = rect.map((pt, v) => ({
@@ -1161,12 +1688,15 @@ function buildMultiTeamReducedFrames(
 
 /**
  * Builds a complete multi-rondo or multizone reduced-space animation (up to 6 simultaneous
- * circuits, up to 4 teams + orange neutral jokers) with equidistant perimeter placement
- * between corner cones and ball/pass arrows anchored to real player coordinates.
+ * circuits, up to 4 teams + orange neutral jokers) with exact per-team counts, cones
+ * strictly at vertices, and ball/pass arrows anchored to real player coordinates.
  */
 export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): RondoBuildResult {
   if (spec.layoutMode === 'three_rectangles_corridor') {
     return buildThreeRectanglesCorridorFrames(spec, options);
+  }
+  if (spec.layoutMode === 'interior_vs_with_exterior') {
+    return buildInteriorVsWithExteriorFrames(spec, options);
   }
   if (spec.layoutMode === 'four_team_reduced') {
     return buildMultiTeamReducedFrames(spec, options);
@@ -1178,7 +1708,6 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
   const goalX = spec.finalization ? options.goalX ?? options.surface.maxX : null;
   const dir = goalX !== null && goalX < (options.surface.minX + options.surface.maxX) / 2 ? -1 : 1;
 
-  // Reserve room in front of the goal for the break-run when finalizing
   const box: RondoSurface = { ...options.surface };
   if (goalX !== null) {
     if (dir === 1) box.maxX = Math.max(box.minX + 24, goalX - 24);
@@ -1203,7 +1732,7 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     y: clampNum(p.y, options.surface.minY, options.surface.maxY),
   });
 
-  // Players: support up to 4 team colors + neutral orange jokers
+  // Players: support up to 4 team colors + neutral orange jokers (inside & outside)
   const { metas, orderedIds, register } = buildMetaRegistry();
   const outerTeams = spec.teamOrder.filter((t) => t !== 'B');
   const primaryOuterTeam: PitchTeamId = outerTeams[0] ?? 'A';
@@ -1222,10 +1751,16 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
       register(id, 'neutral');
       return id;
     });
+    const insideJokers = Array.from({ length: spec.insideJokers }, (_, j) => {
+      const id = `N-r${g.index + 1}-in${j + 1}`;
+      register(id, 'neutral');
+      return id;
+    });
     return {
       geom: g,
       ring,
       jokers,
+      insideJokers,
       holder: { kind: 'ring', i: g.index % spec.outer },
     };
   });
@@ -1250,9 +1785,13 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         const g = st.geom;
         const prev = st.holder;
         const passerSlot = prev.kind === 'ring' ? prev.i : lastPasserSlot[m];
-        let next: { kind: 'ring' | 'joker'; i: number };
+        let next: { kind: 'ring' | 'joker' | 'inside_joker'; i: number };
 
-        if (spec.jokers > 0 && k % 3 === 0) {
+        if (spec.insideJokers > 0 && k % 2 === 1 && prev.kind === 'ring') {
+          next = { kind: 'inside_joker', i: Math.floor(k / 2) % spec.insideJokers };
+        } else if (prev.kind === 'inside_joker') {
+          next = { kind: 'ring', i: (passerSlot + 2) % spec.outer };
+        } else if (spec.jokers > 0 && k % 3 === 0) {
           next = { kind: 'joker', i: (k / 3 - 1) % spec.jokers };
         } else if (prev.kind === 'joker') {
           next = {
@@ -1267,7 +1806,6 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         }
 
         if (spec.swapRule && spec.jokers > 0) {
-          // El que toca sale y el de afuera entra
           const jokerIdx = next.kind === 'joker' ? next.i : (k - 1) % spec.jokers;
           const outgoing = st.ring[passerSlot];
           st.ring[passerSlot] = st.jokers[jokerIdx];
@@ -1281,7 +1819,6 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         st.holder = next;
       });
 
-      // Single-circuit pressure rotation: the player who lost swaps with a presser
       if (spec.pressureRotation && spec.modules === 1 && k === rotationFrame) {
         const st = states[0];
         const slot = lastPasserSlot[0];
@@ -1291,7 +1828,7 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
       }
     }
 
-    // 2. Ring & joker positions first, then anchor balls to the REAL holder coordinates
+    // 2. Ring, inside joker & outside joker positions first, then anchor balls to REAL holder coordinates
     const positions = new Map<string, Vec>();
     const ballsRel: Vec[] = [];
     const ballsAbs: Vec[] = [];
@@ -1315,10 +1852,32 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         positions.set(id, toAbs(g, pos));
       });
 
+      // Interior neutral orange jokers ("+ 1 por dentro") sit in the interior center
+      st.insideJokers.forEach((id, j) => {
+        if (st.insideJokers.length === 1) {
+          const drift = {
+            x: Math.cos(k * 0.9) * g.inradiusM * 0.12,
+            y: Math.sin(k * 0.9) * g.inradiusM * 0.12,
+          };
+          positions.set(id, toAbs(g, drift));
+        } else {
+          const ang = (2 * Math.PI * j) / st.insideJokers.length + k * 0.35;
+          positions.set(
+            id,
+            toAbs(g, {
+              x: Math.cos(ang) * g.inradiusM * 0.22,
+              y: Math.sin(ang) * g.inradiusM * 0.22,
+            })
+          );
+        }
+      });
+
       const refRel =
         st.holder.kind === 'ring'
           ? g.ringSlots[st.holder.i]
-          : g.jokerBases[st.holder.i].mid;
+          : st.holder.kind === 'joker'
+            ? g.jokerBases[st.holder.i].mid
+            : { x: 0, y: 0 };
 
       st.jokers.forEach((id, j) => {
         const anchor = g.jokerBases[j];
@@ -1330,9 +1889,12 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         positions.set(id, toAbs(g, vAdd(anchor.base, vScale(anchor.tangent, lateral * 0.8))));
       });
 
-      // Anchor ball strictly to the actual holder's rendered position
       const holderId =
-        st.holder.kind === 'ring' ? st.ring[st.holder.i] : st.jokers[st.holder.i];
+        st.holder.kind === 'ring'
+          ? st.ring[st.holder.i]
+          : st.holder.kind === 'joker'
+            ? st.jokers[st.holder.i]
+            : st.insideJokers[st.holder.i];
       const realHolderAbs = positions.get(holderId) ?? toAbs(g, refRel);
       const realHolderRel: Vec = {
         x: (realHolderAbs.x - g.center.x) * mx,
@@ -1507,9 +2069,10 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     pentagon: 'pentágono',
     hexagon: 'hexágono',
   };
+  const totalJokers = spec.jokers + spec.insideJokers;
   const summary =
     `${spec.modules} rondo${spec.modules > 1 ? 's' : ''} ${spec.outer}v${spec.inner}` +
-    `${spec.jokers > 0 ? ` + ${spec.jokers} ${spec.jokers > 1 ? 'comodines' : 'comodín'}` : ''}` +
+    `${totalJokers > 0 ? ` + ${totalJokers} ${totalJokers > 1 ? 'comodines' : 'comodín'}` : ''}` +
     ` (${shapeLabel[spec.shape]}, lado ${sideLabel} m)`;
 
   return { frames, equipment, summary };
