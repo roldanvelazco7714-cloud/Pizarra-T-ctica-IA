@@ -14,6 +14,7 @@ import {
   ToolMode,
   ZoneShapeMode,
   ZoneStrokeStyle,
+  resolvePlayerColors,
 } from '../types/tactical';
 import {
   VIEW_W,
@@ -1950,10 +1951,14 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
             {players.map((player) => {
               const px = normToViewX(player.x);
               const py = normToViewY(player.y);
-              const fillColor =
-                player.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
-              const textColor =
-                player.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+              const { fill: fillColor, text: textColor } = resolvePlayerColors(
+                player,
+                teamAppearance
+              );
+              const playerBadge =
+                player.equipo === 'neutral'
+                  ? player.sigla || `C${player.dorsal}`
+                  : String(player.dorsal);
               const isSelected =
                 activeSelection?.kind === 'player' && activeSelection.id === player.id;
               const displayName = getDisplayPlayerName(player.nombre);
@@ -2111,11 +2116,11 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                             textAnchor="middle"
                             dominantBaseline="central"
                             fill={textColor}
-                            fontSize="14"
+                            fontSize={playerBadge.length > 2 ? '11.5' : '14'}
                             fontWeight="800"
                             fontFamily="system-ui, -apple-system, sans-serif"
                           >
-                            {player.dorsal}
+                            {playerBadge}
                           </text>
                         </>
                       )}

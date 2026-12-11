@@ -17,6 +17,7 @@ import {
   PitchPlayer,
   PitchZone,
   TeamAppearance,
+  resolvePlayerColors,
 } from '../types/tactical';
 import { clampEquipmentScale, clampFillOpacity } from '../engine/polygonValidation';
 import { resolveInterpolatedSample } from '../engine/animationEngine';
@@ -570,8 +571,7 @@ function populateEntitiesGroup(
   // 1. Players & Technical Staff
   for (const p of players) {
     const isStaff = p.rolEntidad === 'staff';
-    const fillHex = p.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
-    const textHex = p.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+    const { fill: fillHex, text: textHex } = resolvePlayerColors(p, teamAppearance);
 
     const figure = new THREE.Group();
 
@@ -611,7 +611,11 @@ function populateEntitiesGroup(
     head.castShadow = true;
     figure.add(head);
 
-    const badgeLabel = isStaff ? p.sigla || p.posicion || 'DT' : String(p.dorsal);
+    const badgeLabel = isStaff
+      ? p.sigla || p.posicion || 'DT'
+      : p.equipo === 'neutral'
+        ? p.sigla || `C${p.dorsal}`
+        : String(p.dorsal);
     const nameLabel = showPlayerNames ? getDisplayPlayerName(p.nombre) : '';
     const sprite = createBadgeSprite(
       badgeLabel,

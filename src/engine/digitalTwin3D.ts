@@ -1,4 +1,4 @@
-import { BoardState, PitchMode, TeamId } from '../types/tactical';
+import { BoardState, PitchMode, PitchTeamId, resolvePlayerColors } from '../types/tactical';
 import { getBasePitchMode } from '../utils/pitchOverlays';
 import { FIFA_PITCH_LENGTH_M, FIFA_PITCH_WIDTH_M } from './telemetryAdapter';
 import { clampEquipmentScale, sanitizeBoardState } from './polygonValidation';
@@ -20,7 +20,7 @@ export interface DigitalTwinEntity3D {
   scale: number;
   anchored: boolean;
   meta: {
-    equipo?: TeamId;
+    equipo?: PitchTeamId;
     dorsal?: number;
     nombre?: string;
     equipmentType?: string;
@@ -102,7 +102,7 @@ export function buildDigitalTwinScene3D(
           equipo: p.equipo,
           dorsal: p.dorsal,
           nombre: p.nombre,
-          color: p.equipo === 'A' ? clean.teamAppearance.colorA : clean.teamAppearance.colorB,
+          color: resolvePlayerColors(p, clean.teamAppearance).fill,
         },
       });
     }

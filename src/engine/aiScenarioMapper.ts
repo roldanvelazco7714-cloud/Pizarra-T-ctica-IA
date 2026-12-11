@@ -5,15 +5,16 @@ import {
   EquipmentType,
   GeminiScenario,
   GeminiZone,
+  MULTI_TEAM_PALETTE,
   PitchArrow,
   PitchBall,
   PitchEquipment,
   PitchMode,
   PitchPlayer,
+  PitchTeamId,
   PitchTextAnnotation,
   PitchZone,
   TeamAppearance,
-  TeamId,
 } from '../types/tactical';
 import { clampNormSize } from '../utils/coordinates';
 import { getBasePitchMode, isHalfOrAreaMode } from '../utils/pitchOverlays';
@@ -776,7 +777,14 @@ export function compileAiScenarioToBoardState(
   rawFrames.forEach((fg, fIdx) => {
     const usedPlayerIds = new Set<string>();
     const jugadores: PitchPlayer[] = (fg?.jugadores || []).map((j, jIdx) => {
-      const equipo: TeamId = j?.equipo === 'B' ? 'B' : 'A';
+      const rawEquipo = String(j?.equipo ?? 'A').trim();
+      const equipo: PitchTeamId =
+        rawEquipo === 'B' ||
+        rawEquipo === 'C' ||
+        rawEquipo === 'D' ||
+        rawEquipo === 'neutral'
+          ? rawEquipo
+          : 'A';
       const dorsal =
         typeof j?.dorsal === 'number' && Number.isFinite(j.dorsal)
           ? Math.max(1, Math.min(99, Math.round(j.dorsal)))
@@ -803,11 +811,40 @@ export function compileAiScenarioToBoardState(
       }
 
       const pos = projectCoordPair(j?.x, j?.y, scale, matrix, matrix.innerSafe);
+      const palette = MULTI_TEAM_PALETTE[equipo];
+      const customColor =
+        typeof j?.customColor === 'string' && j.customColor.trim()
+          ? sanitizeSafeColor(j.customColor, palette.fill)
+          : equipo === 'C' || equipo === 'D' || equipo === 'neutral'
+            ? palette.fill
+            : undefined;
+      const customTextColor =
+        typeof j?.customTextColor === 'string' && j.customTextColor.trim()
+          ? sanitizeSafeColor(j.customTextColor, palette.text)
+          : equipo === 'C' || equipo === 'D' || equipo === 'neutral'
+            ? palette.text
+            : undefined;
+      const sigla =
+        typeof j?.sigla === 'string' && j.sigla.trim()
+          ? sanitizeText(j.sigla, 6)
+          : equipo === 'neutral'
+            ? `C${dorsal}`
+            : undefined;
+      const nombre =
+        equipo === 'A' || equipo === 'B'
+          ? sanitizeAiPlayerName(j?.nombre, equipo, dorsal)
+          : equipo === 'neutral'
+            ? `Comodín ${dorsal}`
+            : `Equipo ${equipo} ${dorsal}`;
+
       return {
         id: canonicalId,
         dorsal,
-        nombre: sanitizeAiPlayerName(j?.nombre, equipo, dorsal),
+        nombre,
         equipo,
+        ...(customColor ? { customColor } : {}),
+        ...(customTextColor ? { customTextColor } : {}),
+        ...(sigla ? { sigla } : {}),
         x: pos.x,
         y: pos.y,
       };
@@ -999,8 +1036,12 @@ export function compileAiScenarioToBoardState(
     const keptEquipment = equipment.filter((eq) => eq.tipo !== 'cono' && eq.tipo !== 'plato');
     equipment.length = 0;
     equipment.push(...keptEquipment);
-    if (allowedSet === null || allowedSet.has('cono')) {
-      equipment.push(...rondoBuild.equipment);
+    if (allowedSet === null || allowedSet.has('cono') || allowedSet.has('plato')) {
+      equipment.push(
+        ...rondoBuild.equipment.filter(
+          (eq) => allowedSet === null || allowedSet.has(eq.tipo)
+        )
+      );
     }
   }
 

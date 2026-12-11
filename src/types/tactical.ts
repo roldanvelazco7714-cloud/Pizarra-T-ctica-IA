@@ -52,6 +52,39 @@ export type EquipmentType =
 
 export type TeamId = 'A' | 'B';
 
+export type PitchTeamId = TeamId | 'C' | 'D' | 'neutral';
+
+export const MULTI_TEAM_PALETTE: Readonly<
+  Record<PitchTeamId, { fill: string; text: string; label: string }>
+> = {
+  A: { fill: '#2563EB', text: '#FFFFFF', label: 'Azul' },
+  B: { fill: '#DC2626', text: '#FFFFFF', label: 'Rojo' },
+  C: { fill: '#EAB308', text: '#0F172A', label: 'Amarillo' },
+  D: { fill: '#9333EA', text: '#FFFFFF', label: 'Violeta' },
+  neutral: { fill: '#F97316', text: '#FFFFFF', label: 'Comodín' },
+};
+
+export function resolvePlayerColors(
+  player: Pick<PitchPlayer, 'equipo' | 'customColor' | 'customTextColor'>,
+  teamAppearance: TeamAppearance
+): { fill: string; text: string } {
+  if (player.customColor) {
+    const upper = player.customColor.trim().toUpperCase();
+    return {
+      fill: player.customColor,
+      text: player.customTextColor ?? (upper === '#EAB308' ? '#0F172A' : '#FFFFFF'),
+    };
+  }
+  if (player.equipo === 'A') {
+    return { fill: teamAppearance.colorA, text: teamAppearance.colorTextoA };
+  }
+  if (player.equipo === 'B') {
+    return { fill: teamAppearance.colorB, text: teamAppearance.colorTextoB };
+  }
+  const entry = MULTI_TEAM_PALETTE[player.equipo] ?? MULTI_TEAM_PALETTE.neutral;
+  return { fill: entry.fill, text: entry.text };
+}
+
 export type EntityRole = 'jugador' | 'staff';
 
 export type PreferredFoot = 'Derecho' | 'Izquierdo' | 'Ambidiestro';
@@ -95,10 +128,12 @@ export interface SquadPlayer {
 export interface PitchPlayer {
   id: string;
   dorsal: number;
-  sigla?: string; // e.g. 'DT1', 'DT2', 'PF' for technical staff
+  sigla?: string; // e.g. 'DT1', 'DT2', 'PF' for technical staff or 'C1' for neutral joker
   nombre: string;
   posicion?: string;
-  equipo: TeamId;
+  equipo: PitchTeamId;
+  customColor?: string;
+  customTextColor?: string;
   rolEntidad?: EntityRole;
   x: number; // 0..100 normalized
   y: number; // 0..100 normalized
@@ -266,7 +301,10 @@ export interface GeminiScenario {
       id: string;
       dorsal: number;
       nombre: string;
-      equipo: TeamId;
+      equipo: PitchTeamId;
+      customColor?: string;
+      customTextColor?: string;
+      sigla?: string;
       x: number;
       y: number;
     }>;
@@ -333,7 +371,7 @@ export type TelemetrySourceKind = 'gps' | 'optical' | 'imu';
 export interface TelemetryEntitySample {
   entityId: string;
   kind: 'player' | 'ball';
-  equipo?: TeamId;
+  equipo?: PitchTeamId;
   dorsal?: number;
   nombre?: string;
   /** Position in real pitch meters (0..pitchLengthM, 0..pitchWidthM) or normalized 0..100 */

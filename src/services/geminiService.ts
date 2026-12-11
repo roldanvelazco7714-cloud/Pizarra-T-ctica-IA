@@ -7,7 +7,7 @@ import {
   GeminiVideoInventoryAsset,
   GeminiZone,
   PitchMode,
-  TeamId,
+  PitchTeamId,
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
@@ -140,7 +140,7 @@ export interface CompactBoardSnapshot {
       id: string;
       dorsal: number;
       nombre: string;
-      equipo: TeamId;
+      equipo: PitchTeamId;
       x: number;
       y: number;
     }>;
@@ -518,14 +518,36 @@ function sanitizeExerciseResponse(
           ? { duracionMs: Math.round(Math.max(400, Math.min(3200, fg.duracionMs))) }
           : {}),
         jugadores: (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
-          const team: TeamId = j.equipo === 'B' ? 'B' : 'A';
+          const rawTeam = String(j.equipo ?? 'A').trim();
+          const team: PitchTeamId =
+            rawTeam === 'B' ||
+            rawTeam === 'C' ||
+            rawTeam === 'D' ||
+            rawTeam === 'neutral'
+              ? rawTeam
+              : 'A';
           const dorsal =
             typeof j.dorsal === 'number' && Number.isFinite(j.dorsal) ? j.dorsal : jIdx + 1;
+          const nombre =
+            team === 'A' || team === 'B'
+              ? sanitizeAiPlayerName(j.nombre, team, dorsal)
+              : team === 'neutral'
+                ? `Comodín ${dorsal}`
+                : `Equipo ${team} ${dorsal}`;
           return {
             id: sanitizeText(j.id, 40) || `${team}${dorsal}-${jIdx}`,
             dorsal,
-            nombre: sanitizeAiPlayerName(j.nombre, team, dorsal),
+            nombre,
             equipo: team,
+            ...(typeof j.customColor === 'string' && j.customColor.trim()
+              ? { customColor: sanitizeSafeColor(j.customColor, '#2563EB') }
+              : {}),
+            ...(typeof j.customTextColor === 'string' && j.customTextColor.trim()
+              ? { customTextColor: sanitizeSafeColor(j.customTextColor, '#FFFFFF') }
+              : {}),
+            ...(typeof j.sigla === 'string' && j.sigla.trim()
+              ? { sigla: sanitizeText(j.sigla, 6) }
+              : {}),
             x: clampNormX(j.x),
             y: clampNormY(j.y),
           };
