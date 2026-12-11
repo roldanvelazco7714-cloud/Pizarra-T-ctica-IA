@@ -106,6 +106,9 @@ const NUMBER_WORDS: Readonly<Record<string, number>> = {
   seis: 6,
   siete: 7,
   ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
 };
 
 const COLOR_WORD_TO_TEAM: ReadonlyArray<{
@@ -153,7 +156,7 @@ function extractColorSplits(
 ): Partial<Record<'A' | 'B' | 'C' | 'D', ColorSplitSpec>> {
   const splits: Partial<Record<'A' | 'B' | 'C' | 'D', ColorSplitSpec>> = {};
   const subgroupRegex =
-    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-9])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?|morad[oa]s?|lilas?|purpuras?)([^,.;\n]*)/g;
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(?:jugadores?\s+)?(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?|morad[oa]s?|lilas?|purpuras?)\b/g;
 
   let match: RegExpExecArray | null;
   while ((match = subgroupRegex.exec(normalizedText)) !== null) {
@@ -161,7 +164,14 @@ function extractColorSplits(
     const team = colorTokenToTeam(match[2]);
     if (!team) continue;
 
-    const tail = match[3] || '';
+    // Inspect only the local clause after this color match without consuming subsequent color matches
+    const rest = normalizedText.slice(match.index + match[0].length);
+    const clause = rest.split(/[,.;\n]/)[0] || '';
+    const localTail =
+      clause.split(
+        /\by\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\b/
+      )[0] || '';
+
     const current = splits[team] ?? {
       team,
       total: 0,
@@ -170,8 +180,6 @@ function extractColorSplits(
       other: 0,
     };
 
-    const localTail =
-      tail.split(/\by\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d)\b/)[0] || '';
     const isCorridor = /\b(?:pasillo|carril\s*central|zona\s*central|medio|intercept)\b/.test(
       localTail
     );
@@ -195,7 +203,8 @@ function extractColorSplits(
 
 function detectTeamOrder(
   normalizedText: string,
-  explicitTeamCount: number | null
+  explicitTeamCount: number | null,
+  allowSingleTeam = false
 ): Array<'A' | 'B' | 'C' | 'D'> {
   const found: Array<{ team: 'A' | 'B' | 'C' | 'D'; index: number }> = [];
   for (const entry of COLOR_WORD_TO_TEAM) {
@@ -207,10 +216,15 @@ function detectTeamOrder(
   found.sort((a, b) => a.index - b.index);
   const ordered: Array<'A' | 'B' | 'C' | 'D'> = found.map((f) => f.team);
 
+  if (allowSingleTeam && explicitTeamCount === null && ordered.length >= 1) {
+    return ordered.slice(0, 4);
+  }
+
   const defaults: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+  const minTeams = allowSingleTeam ? 1 : 2;
   const desiredCount = Math.max(
-    2,
-    Math.min(4, explicitTeamCount ?? Math.max(2, ordered.length))
+    minTeams,
+    Math.min(4, explicitTeamCount ?? Math.max(minTeams, ordered.length))
   );
   for (const fallbackTeam of defaults) {
     if (ordered.length >= desiredCount) break;
@@ -283,8 +297,13 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     /\b(?:reducido|posesion|rondo|rectangul|cuadrad|hexagon|pentagon|triangul|pasillo|comodin|multizona)\b/.test(
       raw
     );
+  const colorSplits = extractColorSplits(raw);
+  const hasExplicitColorCounts = Object.keys(colorSplits).length > 0;
+  const hasReducedWithColorCounts = hasExplicitColorCounts && hasReducedContext;
+
   const hasMultiTeamReduced =
-    explicitTeamCount !== null && explicitTeamCount >= 3 && hasReducedContext;
+    (explicitTeamCount !== null && explicitTeamCount >= 3 && hasReducedContext) ||
+    hasReducedWithColorCounts;
 
   const hasExplicitExterior =
     /\b(?:por\s+fuera|afuera|apoyos?\s+exteriores?|comodines?\s+exteriores?|en\s+el\s+perimetro)\b/.test(
@@ -294,7 +313,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   // Detect interior NvN + exterior supports/comodines (e.g. "4vs4 por dentro y 4 comodines por fuera"
   // or "3 rojos vs 3 azules por dentro y 6 comodines por fuera, 3 rojos y 3 azules intercalados")
   const interiorColoredVsMatch = raw.match(
-    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:v|vs\.?|contra)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:por\s+dentro|adentro|en\s+el\s+interior)\b/
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:v|vs\.?|contra)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s*(?:por\s+dentro|adentro|en\s+el\s+interior)\b/
   );
   const interiorNumericVsMatch = raw.match(
     /(?<!\d)(\d{1,2})\s*(?:v|vs\.?|contra)\s*(\d{1,2})(?!\d)\s*(?:por\s+dentro|adentro|en\s+el\s+interior)\b/
@@ -302,12 +321,12 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const hasInteriorVsWithExterior =
     Boolean(interiorColoredVsMatch || interiorNumericVsMatch) && hasExplicitExterior;
 
-  // Detect explicit "4 afuera y 2 adentro" style counts
+  // Detect explicit "4 afuera y 2 adentro" style counts (supports N >= 1)
   const explicitOutMatch = raw.match(
-    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:jugadores?\s+)?(?:por\s+fuera|afuera)\b/
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(?:jugadores?\s+)?(?:por\s+fuera|afuera)\b/
   );
   const explicitInMatch = raw.match(
-    /\b(un|una|uno|dos|tres|cuatro|[1-4])\s+(?:jugadores?\s+)?(?:por\s+dentro|adentro)\b/
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(?:jugadores?\s+)?(?:por\s+dentro|adentro)\b/
   );
   const hasExplicitInsideOutside = Boolean(explicitOutMatch && explicitInMatch);
 
@@ -321,13 +340,24 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     return null;
   }
 
+  const teamOrder = detectTeamOrder(raw, explicitTeamCount, hasExplicitColorCounts);
+
   const countRegexSource = '(?<!\\d)(\\d{1,2})\\s*(?:v|vs\\.?|contra)\\s*(\\d{1,2})(?!\\d)';
   const countMatch = raw.match(new RegExp(countRegexSource));
-  let outer = clampInt(countMatch ? parseInt(countMatch[1], 10) : 4, 3, 8);
-  let inner = clampInt(countMatch ? parseInt(countMatch[2], 10) : 1, 1, 4);
+  let outer = clampInt(countMatch ? parseInt(countMatch[1], 10) : 4, 1, 11);
+  let inner = clampInt(countMatch ? parseInt(countMatch[2], 10) : 1, 1, 11);
   if (!countMatch && explicitOutMatch && explicitInMatch) {
-    outer = clampInt(wordToNumber(explicitOutMatch[1]), 3, 8);
-    inner = clampInt(wordToNumber(explicitInMatch[1]), 1, 4);
+    outer = clampInt(wordToNumber(explicitOutMatch[1]), 1, 11);
+    inner = clampInt(wordToNumber(explicitInMatch[1]), 1, 11);
+  } else if (!countMatch && !hasExplicitInsideOutside && hasExplicitColorCounts) {
+    const firstTeam = teamOrder[0];
+    const secondTeam = teamOrder[1];
+    if (firstTeam && colorSplits[firstTeam]?.total) {
+      outer = clampInt(colorSplits[firstTeam]!.total, 1, 11);
+    }
+    if (secondTeam && colorSplits[secondTeam]?.total) {
+      inner = clampInt(colorSplits[secondTeam]!.total, 1, 11);
+    }
   }
   const stripped = raw.replace(new RegExp(countRegexSource, 'g'), ' ');
 
@@ -341,21 +371,23 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const consumedExplicitInsideOutside = !countMatch && Boolean(explicitOutMatch && explicitInMatch);
   const insideJokerMatch = consumedExplicitInsideOutside
     ? stripped.match(
-        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|[1-4])\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|[1-4])\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
       )
     : stripped.match(
-        /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|[1-4])\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+        /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
       );
   const insideJokerToken = insideJokerMatch ? (insideJokerMatch[1] ?? insideJokerMatch[2] ?? '') : '';
   let insideJokers =
     !hasInteriorVsWithExterior && insideJokerToken
-      ? clampInt(wordToNumber(insideJokerToken), 0, 4)
+      ? clampInt(wordToNumber(insideJokerToken), 0, 11)
       : 0;
 
-  // Outside jokers (e.g. "4 comodines por fuera", "+ 2 comodines")
-  const jokerMatch = stripped.match(/\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+comodin(?:es)?\b/);
+  // Outside jokers (e.g. "4 comodines por fuera", "+ 2 comodines", "1 comodin")
+  const jokerMatch = stripped.match(
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+comodin(?:es)?\b/
+  );
   let jokers = jokerMatch
-    ? clampInt(wordToNumber(jokerMatch[1]), 0, 6)
+    ? clampInt(wordToNumber(jokerMatch[1]), 0, 11)
     : /\bcomodin(?:es)?\b/.test(stripped)
       ? 1
       : 0;
@@ -415,10 +447,10 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   }
 
   const playersPerTeamMatch = raw.match(
-    /\bde\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-9])\s+jugadores\b/
+    /\bde\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+jugadores?\b/
   );
   const playersPerTeam = playersPerTeamMatch
-    ? clampInt(wordToNumber(playersPerTeamMatch[1]), 2, 8)
+    ? clampInt(wordToNumber(playersPerTeamMatch[1]), 1, 11)
     : null;
 
   const shape: RondoShape = /hexagon/.test(raw)
@@ -455,14 +487,11 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       ? 'f9'
       : null;
 
-  const colorSplits = extractColorSplits(raw);
-  const teamOrder = detectTeamOrder(raw, explicitTeamCount);
-
   const layoutMode: RondoLayoutMode = hasThreeRects
     ? 'three_rectangles_corridor'
     : hasInteriorVsWithExterior
       ? 'interior_vs_with_exterior'
-      : teamOrder.length >= 3 && !hasRondoWord
+      : (teamOrder.length >= 3 || hasReducedWithColorCounts) && !hasRondoWord
         ? 'four_team_reduced'
         : 'standard';
 
@@ -648,14 +677,41 @@ export function samplePerimeter(
 }
 
 /**
- * Distributes `count` players strictly INSIDE a rectangle with a minimum inner margin
- * (`>= 10%`, strictly exceeding the 7% minimum requirement) from dashed borders and cones,
- * staggered naturally in amplitude and depth.
+ * Computes balanced tactical line sizes for any N >= 7 (e.g. 7 -> [3,3,1], 8 -> [3,3,2],
+ * 9 -> [3,3,3], 10 -> [3,4,3], 11 -> [4,4,3]) so players spread across the whole interior
+ * in realistic staggered lines instead of rigid vertical columns.
+ */
+function buildTacticalLineSizes(count: number): number[] {
+  if (count === 7) return [3, 3, 1];
+  if (count === 8) return [3, 3, 2];
+  if (count === 9) return [3, 3, 3];
+  if (count === 10) return [3, 4, 3];
+  if (count === 11) return [4, 4, 3];
+  const lines = Math.max(3, Math.ceil(count / 3));
+  const base = Math.floor(count / lines);
+  const rem = count % lines;
+  const sizes: number[] = [];
+  for (let i = 0; i < lines; i++) {
+    sizes.push(base + (i < rem ? 1 : 0));
+  }
+  return sizes;
+}
+
+/**
+ * Parametric tactical staggered distribution strictly INSIDE a rectangle with an inner
+ * margin >= 8% from cones and dashed lines, working dynamically for any N >= 1:
+ *  - N = 1: active central axis
+ *  - N = 2: staggered diagonal (near + deep support)
+ *  - N = 3: open tactical triangle
+ *  - N = 4: staggered diamond (1-2-1) / open staggered 2-2
+ *  - N = 5: 2-1-2 / 1-2-2 staggered with central axis
+ *  - N = 6: 2-3-1 / 3-2-1 with amplitude & depth
+ *  - N >= 7: staggered tactical lines (3-3-1, 3-3-2, ...) across the full interior
  */
 function distributeInsideRect(
   rect: Vec[],
   count: number,
-  marginFrac = 0.14,
+  marginFrac = 0.11,
   phaseOffset = 0
 ): Vec[] {
   if (count <= 0) return [];
@@ -667,37 +723,114 @@ function distributeInsideRect(
   const y2 = Math.max(...ys);
   const w = x2 - x1;
   const h = y2 - y1;
-  const m = Math.max(0.1, marginFrac);
+  const m = Math.max(0.08, marginFrac);
   const ix1 = x1 + w * m;
   const ix2 = x2 - w * m;
   const iy1 = y1 + h * m;
   const iy2 = y2 - h * m;
   const iw = Math.max(1, ix2 - ix1);
   const ih = Math.max(1, iy2 - iy1);
+  const alt = Math.abs(phaseOffset) % 2 === 1;
+  const wideLandscape = iw > ih * 1.35;
 
+  let uv: Array<[number, number]>;
   if (count === 1) {
-    return [{ x: (ix1 + ix2) / 2, y: (iy1 + iy2) / 2 }];
+    uv = alt ? [[0.54, 0.46]] : [[0.5, 0.5]];
+  } else if (count === 2) {
+    uv = alt
+      ? [
+          [0.72, 0.28],
+          [0.28, 0.72],
+        ]
+      : [
+          [0.28, 0.28],
+          [0.72, 0.72],
+        ];
+  } else if (count === 3) {
+    uv = alt
+      ? [
+          [0.76, 0.22],
+          [0.22, 0.5],
+          [0.74, 0.8],
+        ]
+      : [
+          [0.24, 0.22],
+          [0.78, 0.5],
+          [0.26, 0.8],
+        ];
+  } else if (count === 4) {
+    uv = alt
+      ? [
+          [0.22, 0.18],
+          [0.8, 0.3],
+          [0.2, 0.7],
+          [0.78, 0.82],
+        ]
+      : [
+          [0.5, 0.12],
+          [0.16, 0.46],
+          [0.84, 0.54],
+          [0.5, 0.88],
+        ];
+  } else if (count === 5) {
+    uv = alt
+      ? [
+          [0.5, 0.12],
+          [0.18, 0.38],
+          [0.82, 0.44],
+          [0.26, 0.8],
+          [0.74, 0.86],
+        ]
+      : [
+          [0.22, 0.14],
+          [0.78, 0.2],
+          [0.5, 0.5],
+          [0.22, 0.8],
+          [0.78, 0.86],
+        ];
+  } else if (count === 6) {
+    uv = alt
+      ? [
+          [0.14, 0.16],
+          [0.5, 0.12],
+          [0.86, 0.2],
+          [0.28, 0.54],
+          [0.74, 0.58],
+          [0.48, 0.88],
+        ]
+      : [
+          [0.24, 0.12],
+          [0.76, 0.16],
+          [0.12, 0.48],
+          [0.52, 0.46],
+          [0.88, 0.56],
+          [0.48, 0.88],
+        ];
+  } else {
+    const lineSizes = buildTacticalLineSizes(count);
+    const numLines = lineSizes.length;
+    uv = [];
+    lineSizes.forEach((inLine, r) => {
+      const baseV = numLines === 1 ? 0.5 : 0.08 + (r / (numLines - 1)) * 0.84;
+      const lineStaggerU = (r + (alt ? 1 : 0)) % 2 === 0 ? -0.06 : 0.06;
+      for (let c = 0; c < inLine; c++) {
+        const baseU = inLine === 1 ? 0.5 : 0.12 + (c / (inLine - 1)) * 0.76;
+        const waveV = inLine > 1 ? ((c + r) % 2 === 0 ? -0.04 : 0.04) : 0;
+        const u = clampNum(baseU + (inLine === 1 ? lineStaggerU * 0.5 : lineStaggerU), 0.04, 0.96);
+        const v = clampNum(baseV + waveV, 0.04, 0.96);
+        uv.push([u, v]);
+      }
+    });
   }
 
-  const cols = clampInt(Math.round(Math.sqrt((count * iw) / Math.max(1, ih))), 1, count);
-  const rows = Math.ceil(count / cols);
-  const points: Vec[] = [];
-
-  for (let r = 0; r < rows; r++) {
-    const inRow = Math.min(cols, count - r * cols);
-    const ty = rows === 1 ? 0.5 : r / (rows - 1);
-    const baseY = iy1 + ty * ih;
-    const staggerX = rows > 1 ? ((r + phaseOffset) % 2 === 0 ? -0.04 : 0.04) * iw : 0;
-
-    for (let c = 0; c < inRow; c++) {
-      const tx = inRow === 1 ? 0.5 : c / (inRow - 1);
-      const staggerY = inRow > 1 ? ((c + phaseOffset) % 2 === 0 ? -0.03 : 0.03) * ih : 0;
-      const px = clampNum(ix1 + tx * iw + staggerX, ix1, ix2);
-      const py = clampNum(baseY + staggerY, iy1, iy2);
-      points.push({ x: px, y: py });
-    }
-  }
-  return points;
+  return uv.map(([u, v]) => {
+    const nu = wideLandscape ? v : u;
+    const nv = wideLandscape ? u : v;
+    return {
+      x: clampNum(ix1 + nu * iw, ix1, ix2),
+      y: clampNum(iy1 + nv * ih, iy1, iy2),
+    };
+  });
 }
 
 function separateInsideBounds(
@@ -1298,16 +1431,22 @@ function buildThreeRectanglesCorridorFrames(
     : [];
 
   const leftInnerBounds = {
-    minX: leftRect[0].x + (leftRect[1].x - leftRect[0].x) * 0.1,
-    maxX: leftRect[1].x - (leftRect[1].x - leftRect[0].x) * 0.1,
-    minY: topY + (botY - topY) * 0.1,
-    maxY: botY - (botY - topY) * 0.1,
+    minX: leftRect[0].x + (leftRect[1].x - leftRect[0].x) * 0.09,
+    maxX: leftRect[1].x - (leftRect[1].x - leftRect[0].x) * 0.09,
+    minY: topY + (botY - topY) * 0.09,
+    maxY: botY - (botY - topY) * 0.09,
+  };
+  const midInnerBounds = {
+    minX: midRect[0].x + (midRect[1].x - midRect[0].x) * 0.1,
+    maxX: midRect[1].x - (midRect[1].x - midRect[0].x) * 0.1,
+    minY: topY + (botY - topY) * 0.09,
+    maxY: botY - (botY - topY) * 0.09,
   };
   const rightInnerBounds = {
-    minX: rightRect[0].x + (rightRect[1].x - rightRect[0].x) * 0.1,
-    maxX: rightRect[1].x - (rightRect[1].x - rightRect[0].x) * 0.1,
-    minY: topY + (botY - topY) * 0.1,
-    maxY: botY - (botY - topY) * 0.1,
+    minX: rightRect[0].x + (rightRect[1].x - rightRect[0].x) * 0.09,
+    maxX: rightRect[1].x - (rightRect[1].x - rightRect[0].x) * 0.09,
+    minY: topY + (botY - topY) * 0.09,
+    maxY: botY - (botY - topY) * 0.09,
   };
   const leftCenter: Vec = {
     x: (leftRect[0].x + leftRect[1].x) / 2,
@@ -1319,25 +1458,35 @@ function buildThreeRectanglesCorridorFrames(
     y: (topY + botY) / 2,
   };
 
-  const corridorY = (idx: number, total: number, shiftY: number): number => {
-    const span = botY - topY;
-    const t = (idx + 1) / (total + 1);
-    return clampNum(topY + span * t + shiftY, topY + span * 0.1, botY - span * 0.1);
-  };
+  // Tactical staggered slots inside the central corridor & pressing rectangles (never straight columns)
+  const midPressSlots = distributeInsideRect(midRect, pressIds.length, 0.14, 1);
+  const midCorridorSlots = distributeInsideRect(midRect, corridorIds.length, 0.14, 0);
+  const midJokerSlots = distributeInsideRect(midRect, jokerIds.length, 0.18, 1);
+  const leftPressBases = distributeInsideRect(leftRect, pressIds.length, 0.18, 1);
+  const rightPressBases = distributeInsideRect(
+    rightRect,
+    corridorIds.length > 0 ? corridorIds.length : pressIds.length,
+    0.18,
+    1
+  );
 
-  const pressOffset = (
+  const shiftInBounds = (
+    base: Vec,
+    dx: number,
+    dy: number,
+    bounds: { minX: number; maxX: number; minY: number; maxY: number }
+  ): Vec => ({
+    x: clampNum(base.x + dx, bounds.minX, bounds.maxX),
+    y: clampNum(base.y + dy, bounds.minY, bounds.maxY),
+  });
+
+  const pressTowardBall = (
+    base: Vec,
     idx: number,
-    total: number,
-    center: Vec,
     ball: Vec,
     bounds: { minX: number; maxX: number; minY: number; maxY: number }
   ): Vec => {
-    const ang = (2 * Math.PI * idx) / Math.max(1, total) + Math.PI / 6;
-    const base: Vec = {
-      x: center.x + Math.cos(ang) * 4.5,
-      y: center.y + Math.sin(ang) * 10,
-    };
-    const p = vLerp(base, ball, idx === 0 ? 0.42 : 0.22);
+    const p = vLerp(base, ball, idx === 0 ? 0.36 : 0.18);
     return {
       x: clampNum(p.x, bounds.minX, bounds.maxX),
       y: clampNum(p.y, bounds.minY, bounds.maxY),
@@ -1393,27 +1542,35 @@ function buildThreeRectanglesCorridorFrames(
 
     const holderId = activeLeft ? leftIds[step.idx] : rightIds[step.idx];
     const prelimBall = players.get(holderId) ?? leftCenter;
-    const shiftY = clampNum((prelimBall.y - (topY + botY) / 2) * 0.22, -6, 6);
+    const shiftY = clampNum((prelimBall.y - (topY + botY) / 2) * 0.2, -5, 5);
 
-    if (k < 3) {
+    if (k < 3 || corridorIds.length === 0) {
+      const targetBounds = k < 3 ? leftInnerBounds : rightInnerBounds;
+      const targetBases = k < 3 ? leftPressBases : rightPressBases;
       pressIds.forEach((id, i) => {
-        players.set(id, pressOffset(i, pressIds.length, leftCenter, prelimBall, leftInnerBounds));
+        const base = targetBases[i] ?? (k < 3 ? leftCenter : rightCenter);
+        players.set(id, pressTowardBall(base, i, prelimBall, targetBounds));
       });
       corridorIds.forEach((id, i) => {
-        players.set(id, clampAbs({ x: midCenterX, y: corridorY(i, corridorIds.length, shiftY) }));
+        const base = midCorridorSlots[i] ?? { x: midCenterX, y: (topY + botY) / 2 };
+        players.set(id, shiftInBounds(base, 0, shiftY, midInnerBounds));
       });
       if (!spec.hasExplicitExterior) {
-        separateInsideBounds(players, [...leftIds, ...pressIds], leftInnerBounds, 4.8);
+        separateInsideBounds(
+          players,
+          k < 3 ? [...leftIds, ...pressIds] : [...rightIds, ...pressIds],
+          targetBounds,
+          4.8
+        );
       }
     } else {
       corridorIds.forEach((id, i) => {
-        players.set(
-          id,
-          pressOffset(i, corridorIds.length, rightCenter, prelimBall, rightInnerBounds)
-        );
+        const base = rightPressBases[i] ?? rightCenter;
+        players.set(id, pressTowardBall(base, i, prelimBall, rightInnerBounds));
       });
       pressIds.forEach((id, i) => {
-        players.set(id, clampAbs({ x: midCenterX, y: corridorY(i, pressIds.length, shiftY) }));
+        const base = midPressSlots[i] ?? { x: midCenterX, y: (topY + botY) / 2 };
+        players.set(id, shiftInBounds(base, 0, shiftY, midInnerBounds));
       });
       if (!spec.hasExplicitExterior) {
         separateInsideBounds(players, [...rightIds, ...corridorIds], rightInnerBounds, 4.8);
@@ -1435,7 +1592,8 @@ function buildThreeRectanglesCorridorFrames(
         const y = isTop ? Math.max(s.minY + 1, topY - 4.5) : Math.min(s.maxY - 1, botY + 4.5);
         players.set(id, clampAbs({ x: lateralX, y }));
       } else {
-        players.set(id, clampAbs({ x: midCenterX, y: corridorY(j, jokerIds.length, -shiftY) }));
+        const base = midJokerSlots[j] ?? { x: midCenterX, y: (topY + botY) / 2 };
+        players.set(id, shiftInBounds(base, 0, -shiftY, midInnerBounds));
       }
     });
 
@@ -1543,8 +1701,8 @@ function buildMultiTeamReducedFrames(
   const baseCount = spec.playersPerTeam ?? 4;
   const { metas, orderedIds, register } = buildMetaRegistry();
 
-  const pressingTeam = teams[1] ?? 'B';
-  const possessionTeams = teams.filter((t) => t !== pressingTeam);
+  const pressingTeam = teams.length >= 2 ? teams[1] : null;
+  const possessionTeams = pressingTeam ? teams.filter((t) => t !== pressingTeam) : teams;
 
   const possessionIds: string[] = [];
   for (const t of possessionTeams) {
@@ -1556,12 +1714,14 @@ function buildMultiTeamReducedFrames(
     }
   }
 
-  const pressCount = spec.colorSplits[pressingTeam]?.total ?? baseCount;
-  const pressIds = Array.from({ length: pressCount }, (_, i) => {
-    const id = `${pressingTeam}-press-${i + 1}`;
-    register(id, pressingTeam);
-    return id;
-  });
+  const pressCount = pressingTeam ? (spec.colorSplits[pressingTeam]?.total ?? baseCount) : 0;
+  const pressIds = pressingTeam
+    ? Array.from({ length: pressCount }, (_, i) => {
+        const id = `${pressingTeam}-press-${i + 1}`;
+        register(id, pressingTeam);
+        return id;
+      })
+    : [];
 
   const jokerIds = Array.from({ length: spec.jokers }, (_, j) => {
     const id = `N-com-${j + 1}`;
@@ -1571,8 +1731,9 @@ function buildMultiTeamReducedFrames(
 
   const possessionSlots = spec.hasExplicitExterior
     ? samplePerimeter(rect, possessionIds.length, spec.onVertices)
-    : distributeInsideRect(rect, possessionIds.length, 0.12, 0);
-  const jokerInsideSlots = distributeInsideRect(rect, jokerIds.length, 0.34, 1);
+    : distributeInsideRect(rect, possessionIds.length, 0.11, 0);
+  const pressSlots = distributeInsideRect(rect, pressIds.length, 0.17, 1);
+  const jokerInsideSlots = distributeInsideRect(rect, jokerIds.length, 0.28, 1);
 
   const frameCount = 6;
   const snapshots: Snapshot[] = [];
@@ -1584,7 +1745,17 @@ function buildMultiTeamReducedFrames(
     const holderJokerIdx = k % Math.max(1, jokerIds.length);
 
     possessionIds.forEach((id, i) => {
-      players.set(id, clampAbs(possessionSlots[i]));
+      const base = possessionSlots[i] ?? center;
+      if (spec.hasExplicitExterior) {
+        players.set(id, clampAbs(base));
+      } else {
+        const shiftX = (k % 2 === 0 ? -1.1 : 1.1) * (i % 2 === 0 ? 1 : -1);
+        const shiftY = (k % 3 === 1 ? 1.1 : -0.9) * (i % 2 === 0 ? -1 : 1);
+        players.set(id, {
+          x: clampNum(base.x + shiftX, innerBounds.minX, innerBounds.maxX),
+          y: clampNum(base.y + shiftY, innerBounds.minY, innerBounds.maxY),
+        });
+      }
     });
 
     const refPos = players.get(possessionIds[holderIdx]) ?? center;
@@ -1603,8 +1774,8 @@ function buildMultiTeamReducedFrames(
       } else {
         const base = jokerInsideSlots[j] ?? center;
         players.set(id, {
-          x: clampNum(vLerp(base, refPos, 0.25).x, innerBounds.minX, innerBounds.maxX),
-          y: clampNum(vLerp(base, refPos, 0.25).y, innerBounds.minY, innerBounds.maxY),
+          x: clampNum(vLerp(base, refPos, 0.22).x, innerBounds.minX, innerBounds.maxX),
+          y: clampNum(vLerp(base, refPos, 0.22).y, innerBounds.minY, innerBounds.maxY),
         });
       }
     });
@@ -1613,12 +1784,8 @@ function buildMultiTeamReducedFrames(
     const prelimBall = players.get(holderId) ?? center;
 
     pressIds.forEach((id, i) => {
-      const ang = (2 * Math.PI * i) / Math.max(1, pressIds.length) + k * 0.25;
-      const base: Vec = {
-        x: center.x + Math.cos(ang) * (W * 0.14),
-        y: center.y + Math.sin(ang) * (H * 0.16),
-      };
-      const shifted = vLerp(base, prelimBall, i === 0 ? 0.42 : 0.2);
+      const base = pressSlots[i] ?? center;
+      const shifted = vLerp(base, prelimBall, i === 0 ? 0.36 : 0.18);
       players.set(id, {
         x: clampNum(shifted.x, innerBounds.minX, innerBounds.maxX),
         y: clampNum(shifted.y, innerBounds.minY, innerBounds.maxY),
@@ -1680,8 +1847,8 @@ function buildMultiTeamReducedFrames(
     };
   });
 
-  const summary = `Espacio reducido ${teams.length} equipos${
-    spec.jokers > 0 ? ` + ${spec.jokers} comodines` : ''
+  const summary = `Espacio reducido ${teams.length} ${teams.length === 1 ? 'equipo' : 'equipos'}${
+    spec.jokers > 0 ? ` + ${spec.jokers} ${spec.jokers === 1 ? 'comodín' : 'comodines'}` : ''
   }`;
   return { frames, equipment, summary };
 }
