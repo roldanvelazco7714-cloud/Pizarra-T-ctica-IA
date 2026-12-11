@@ -885,7 +885,14 @@ export function validateTacticalFrames(
   const workingFrames: AnimationFrame[] = frames.map((fg) => ({
     ...fg,
     jugadores: fg.jugadores.map((p) => ({ ...p })),
+    pelotas: fg.pelotas.map((b) => ({ ...b })),
+    flechas: fg.flechas.map((a) => ({ ...a })),
   }));
+
+  const teamWithoutGk = detectTeamWithoutGoalkeeper(options.tacticalPrompt, workingFrames);
+  if (teamWithoutGk) {
+    stripGoalkeeperFromTeam(workingFrames, teamWithoutGk);
+  }
 
   const isF9Mode = isF9PitchMode(options.pitchMode);
   const f9PromptStructure = resolveF9StructureKindFromCode(options.tacticalPrompt);
@@ -1211,6 +1218,7 @@ export function validateTacticalFrames(
     }
   }
 
+  reanchorBallsAndPassesOnFrames(frames, workingFrames);
   return workingFrames;
 }
 
@@ -1558,7 +1566,14 @@ export function normalizeElevenVsElevenDuelFrames(
   const workingFrames: AnimationFrame[] = frames.map((fg) => ({
     ...fg,
     jugadores: fg.jugadores.map((p) => ({ ...p })),
+    pelotas: fg.pelotas.map((b) => ({ ...b })),
+    flechas: fg.flechas.map((a) => ({ ...a })),
   }));
+
+  const teamWithoutGk = detectTeamWithoutGoalkeeper(options.tacticalPrompt, workingFrames);
+  if (teamWithoutGk) {
+    stripGoalkeeperFromTeam(workingFrames, teamWithoutGk);
+  }
 
   const frame0 = workingFrames[0];
   const flipped = Boolean(options.isPitchFlipped);
@@ -1575,7 +1590,9 @@ export function normalizeElevenVsElevenDuelFrames(
       ? { minX: 52, maxX: 95 }
       : { minX: 5, maxX: 48 };
 
-    const canonicalSlots = resolveCanonicalDuelLayout(intent);
+    const canonicalSlots = resolveCanonicalDuelLayout(intent).filter(
+      (slot) => !(teamWithoutGk === team && slot.dorsal === 1)
+    );
     const slotByDorsal = new Map<number, CanonicalDuelSlot>(
       canonicalSlots.map((slot) => [slot.dorsal, slot])
     );
@@ -1632,6 +1649,7 @@ export function normalizeElevenVsElevenDuelFrames(
     resolveTeamCollisionsOnFrames(workingFrames, team, attackingLeft, xBounds, intent);
   }
 
+  reanchorBallsAndPassesOnFrames(frames, workingFrames);
   return workingFrames;
 }
 
@@ -1861,6 +1879,8 @@ export function normalizeNineVsNineDuelFrames(
   const workingFrames: AnimationFrame[] = frames.map((fg) => ({
     ...fg,
     jugadores: fg.jugadores.map((p) => ({ ...p })),
+    pelotas: fg.pelotas.map((b) => ({ ...b })),
+    flechas: fg.flechas.map((a) => ({ ...a })),
   }));
 
   const frame0 = workingFrames[0];
@@ -1990,7 +2010,189 @@ export function normalizeNineVsNineDuelFrames(
     }
   }
 
+  reanchorBallsAndPassesOnFrames(frames, workingFrames);
   return workingFrames;
+}
+
+/* -------------------------------------------------------------------------- */
+/* 11vs10 / "sin arquero" detection & Pass/Ball Re-Anchoring                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Detects if the prompt requests an asymmetric match without a goalkeeper for one team
+ * (e.g. "11vs10", "10vs11", "sin arquero", "equipo rojo sin arquero").
+ */
+export function detectTeamWithoutGoalkeeper(
+  promptText?: string,
+  frames?: ReadonlyArray<AnimationFrame>
+): TeamId | null {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!raw) return null;
+
+  const duelSplit = raw.match(/^(.*?)\b(?:vs\.?|contra|frente\s+a|ante)\b(.*)$/is);
+  const isReversedOrder = Boolean(
+    duelSplit &&
+      ((ELEVEN_RED_TEAM_HINT_REGEX.test(duelSplit[1] || '') &&
+        !ELEVEN_BLUE_TEAM_HINT_REGEX.test(duelSplit[1] || '')) ||
+        (ELEVEN_BLUE_TEAM_HINT_REGEX.test(duelSplit[2] || '') &&
+          !ELEVEN_RED_TEAM_HINT_REGEX.test(duelSplit[2] || '')))
+  );
+
+  // 1. Explicit "sin arquero" / "sin portero" / "sin guardameta"
+  if (/\bsin\s+(?:arquero|portero|guardameta|golero)\b/.test(raw)) {
+    const clauses = raw
+      .split(/[,.;:\n]+|\b(?:vs\.?|contra|frente\s+a|ante)\b|\s+(?:y|e)\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    for (const clause of clauses) {
+      if (!/\bsin\s+(?:arquero|portero|guardameta|golero)\b/.test(clause)) continue;
+      const hasBlue = ELEVEN_BLUE_TEAM_HINT_REGEX.test(clause);
+      const hasRed =
+        ELEVEN_RED_TEAM_HINT_REGEX.test(clause) ||
+        (!hasBlue && ELEVEN_RIVAL_TEAM_HINT_REGEX.test(clause));
+      if (hasBlue && !hasRed) return 'A';
+      if (hasRed && !hasBlue) return 'B';
+    }
+    const f0 = frames?.[0];
+    if (f0) {
+      const hasGkA = f0.jugadores.some((p) => p.equipo === 'A' && p.dorsal === 1);
+      const hasGkB = f0.jugadores.some((p) => p.equipo === 'B' && p.dorsal === 1);
+      if (hasGkA && !hasGkB) return 'B';
+      if (hasGkB && !hasGkA) return 'A';
+    }
+    return isReversedOrder ? 'A' : 'B';
+  }
+
+  // 2. Numeric asymmetry: 11vs10 / 9vs8 vs 10vs11 / 8vs9
+  const leftMore = /(?<!\d)(?:11\s*(?:v|vs\.?|contra)\s*10|9\s*(?:v|vs\.?|contra)\s*8)(?!\d)/.test(
+    raw
+  );
+  if (leftMore) {
+    return isReversedOrder ? 'A' : 'B';
+  }
+  const rightMore = /(?<!\d)(?:10\s*(?:v|vs\.?|contra)\s*11|8\s*(?:v|vs\.?|contra)\s*9)(?!\d)/.test(
+    raw
+  );
+  if (rightMore) {
+    return isReversedOrder ? 'B' : 'A';
+  }
+
+  return null;
+}
+
+function stripGoalkeeperFromTeam(workingFrames: AnimationFrame[], team: TeamId): void {
+  for (const fg of workingFrames) {
+    fg.jugadores = fg.jugadores.filter(
+      (p) => !(p.equipo === team && p.dorsal === 1 && p.rolEntidad !== 'staff')
+    );
+  }
+}
+
+/**
+ * Re-anchors every ball and every pass arrow (`pase` / `curva_flecha`) onto the exact
+ * normalized/mirrored/rescaled player coordinates across all frames (Paso 1..N), ensuring
+ * each pass connects a passer to a teammate of the SAME team.
+ */
+export function reanchorBallsAndPassesOnFrames(
+  originalFrames: ReadonlyArray<AnimationFrame>,
+  normalizedFrames: AnimationFrame[]
+): void {
+  const count = Math.min(originalFrames.length, normalizedFrames.length);
+  for (let k = 0; k < count; k++) {
+    const orig = originalFrames[k];
+    const norm = normalizedFrames[k];
+    const normById = new Map<string, PitchPlayer>(
+      norm.jugadores.filter((p) => p.rolEntidad !== 'staff').map((p) => [p.id, p])
+    );
+    const origActive = orig.jugadores.filter(
+      (p) => p.rolEntidad !== 'staff' && normById.has(p.id)
+    );
+    if (origActive.length === 0) continue;
+
+    const findNearestOrig = (
+      x: number,
+      y: number,
+      predicate?: (p: PitchPlayer) => boolean
+    ): PitchPlayer | null => {
+      let best: PitchPlayer | null = null;
+      let bestDist = Infinity;
+      for (const p of origActive) {
+        if (predicate && !predicate(p)) continue;
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      return best;
+    };
+
+    // 1. Re-anchor balls to the normalized coordinates of the original nearest holder
+    norm.pelotas = orig.pelotas.map((b) => {
+      const origHolder = findNearestOrig(b.x, b.y);
+      const normHolder = origHolder ? normById.get(origHolder.id) : undefined;
+      if (!normHolder) return { ...b };
+      return {
+        ...b,
+        x: Number(normHolder.x.toFixed(2)),
+        y: Number(normHolder.y.toFixed(2)),
+      };
+    });
+
+    // 2. Re-anchor pass arrows (same-team passer -> receiver) and shift movement arrows
+    norm.flechas = orig.flechas
+      .map((arr) => {
+        if (arr.tipo === 'pase' || arr.tipo === 'curva_flecha') {
+          const origPasser = findNearestOrig(arr.x1, arr.y1);
+          if (!origPasser) return { ...arr };
+          const origReceiver = findNearestOrig(
+            arr.x2,
+            arr.y2,
+            (p) => p.equipo === origPasser.equipo && p.id !== origPasser.id
+          );
+          const normPasser = normById.get(origPasser.id);
+          const normReceiver = origReceiver ? normById.get(origReceiver.id) : undefined;
+          if (!normPasser || !normReceiver) return { ...arr };
+          return {
+            ...arr,
+            x1: Number(normPasser.x.toFixed(2)),
+            y1: Number(normPasser.y.toFixed(2)),
+            x2: Number(normReceiver.x.toFixed(2)),
+            y2: Number(normReceiver.y.toFixed(2)),
+          };
+        }
+
+        // Movement / other tactical arrows: apply the mover's displacement delta
+        const origMover = findNearestOrig(arr.x1, arr.y1);
+        const normMover = origMover ? normById.get(origMover.id) : undefined;
+        if (!origMover || !normMover) return { ...arr };
+        const dx = normMover.x - origMover.x;
+        const dy = normMover.y - origMover.y;
+        return {
+          ...arr,
+          x1: clampCoordinate(arr.x1 + dx, 4, 96),
+          y1: clampCoordinate(arr.y1 + dy, 4, 96),
+          x2: clampCoordinate(arr.x2 + dx, 4, 96),
+          y2: clampCoordinate(arr.y2 + dy, 4, 96),
+        };
+      })
+      .filter((arr) => Math.hypot(arr.x2 - arr.x1, arr.y2 - arr.y1) >= 1.2);
+
+    // 3. Keep primary ball anchored on the primary pass origin when a pass is drawn
+    const firstPass = norm.flechas.find(
+      (a) => a.tipo === 'pase' || a.tipo === 'curva_flecha'
+    );
+    if (firstPass && norm.pelotas.length > 0) {
+      norm.pelotas[0] = {
+        ...norm.pelotas[0],
+        x: firstPass.x1,
+        y: firstPass.y1,
+      };
+    }
+  }
 }
 
 
@@ -2159,9 +2361,16 @@ export function normalizeHalfPitchDuelFrames(
   const workingFrames: AnimationFrame[] = frames.map((fg) => ({
     ...fg,
     jugadores: fg.jugadores.map((p) => ({ ...p })),
+    pelotas: fg.pelotas.map((b) => ({ ...b })),
+    flechas: fg.flechas.map((a) => ({ ...a })),
   }));
   const frame0 = workingFrames[0];
   if (!frame0) return workingFrames;
+
+  const teamWithoutGk = detectTeamWithoutGoalkeeper(options.tacticalPrompt, workingFrames);
+  if (teamWithoutGk) {
+    stripGoalkeeperFromTeam(workingFrames, teamWithoutGk);
+  }
 
   const bounds = {
     minX: surface.minX,
@@ -2178,7 +2387,54 @@ export function normalizeHalfPitchDuelFrames(
     );
     return gk ? Math.abs(gk.x - surface.goalLineX) : Infinity;
   };
-  const defendingTeam: TeamId = gkDistance('B') < gkDistance('A') ? 'B' : 'A';
+
+  // Resolve build-out team (starting from the visible goal) from prompt intent + teamWithoutGk
+  let defendingTeam: TeamId | null =
+    teamWithoutGk === 'B' ? 'A' : teamWithoutGk === 'A' ? 'B' : null;
+  if (!defendingTeam) {
+    const normPrompt = (options.tacticalPrompt || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const buildOutRegex = /\b(?:salida|iniciacion|inicia|saca|construccion)\b/;
+    const pressingRegex = /\b(?:presion|presiona|bloque\s+alto)\b/;
+    const clauses = normPrompt
+      .split(/[,.;:\n]+|\b(?:vs\.?|contra|frente\s+a|ante)\b/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    for (const clause of clauses) {
+      const hasBlue = ELEVEN_BLUE_TEAM_HINT_REGEX.test(clause);
+      const hasRed =
+        ELEVEN_RED_TEAM_HINT_REGEX.test(clause) ||
+        (!hasBlue && ELEVEN_RIVAL_TEAM_HINT_REGEX.test(clause));
+      if (buildOutRegex.test(clause)) {
+        if (hasRed && !hasBlue) {
+          defendingTeam = 'B';
+          break;
+        }
+        if (hasBlue && !hasRed) {
+          defendingTeam = 'A';
+          break;
+        }
+      }
+      if (pressingRegex.test(clause)) {
+        if (hasBlue && !hasRed) {
+          defendingTeam = 'B';
+          break;
+        }
+        if (hasRed && !hasBlue) {
+          defendingTeam = 'A';
+          break;
+        }
+      }
+    }
+    if (!defendingTeam && buildOutRegex.test(normPrompt)) {
+      defendingTeam = 'A';
+    }
+  }
+  if (!defendingTeam) {
+    defendingTeam = gkDistance('B') < gkDistance('A') ? 'B' : 'A';
+  }
 
   const intents = detectDuelTeamIntentsFromPrompt(options.tacticalPrompt);
   const nineSystems = detectNineVsNineDuelSystemsFromPrompt(options.tacticalPrompt);
@@ -2195,12 +2451,16 @@ export function normalizeHalfPitchDuelFrames(
     // Defending team attacks away from the goal it protects; pressing team attacks toward it
     const attacksRight = isDefending === !goalOnRight;
 
-    const canonicalSlots: CanonicalDuelSlot[] =
+    const baseCanonicalSlots: CanonicalDuelSlot[] =
       format === 'eleven'
         ? resolveCanonicalDuelLayout(team === 'A' ? intents.teamA : intents.teamB)
         : resolveCanonicalNineVsNineDuelLayout(
             team === 'A' ? nineSystems.teamA : nineSystems.teamB
           );
+    const canonicalSlots =
+      teamWithoutGk === team
+        ? baseCanonicalSlots.filter((slot) => slot.dorsal !== 1)
+        : baseCanonicalSlots;
     const slotByDorsal = new Map<number, CanonicalDuelSlot>(
       canonicalSlots.map((slot) => [slot.dorsal, slot])
     );
@@ -2209,6 +2469,11 @@ export function normalizeHalfPitchDuelFrames(
       const depth = interpolateHalfDepth(table, slot.cx);
       const x = surface.goalLineX + ((farX - surface.goalLineX) * depth) / 100;
       let y = attacksRight ? slot.cy : 100 - slot.cy;
+      // Build-out center-backs open to the penalty box vertices on Media Cancha
+      if (isDefending && format === 'eleven' && (slot.dorsal === 2 || slot.dorsal === 6)) {
+        const isRightCb = slot.dorsal === 2;
+        y = attacksRight ? (isRightCb ? 68 : 32) : isRightCb ? 32 : 68;
+      }
       // Pressing wingers close the passing lanes to the opponent's fullbacks (inside lanes)
       if (!isDefending && (slot.dorsal === 7 || slot.dorsal === 11) && Math.abs(y - 50) > 30) {
         y = 50 + Math.sign(y - 50) * 24;
@@ -2294,5 +2559,6 @@ export function normalizeHalfPitchDuelFrames(
     separateOverlappingPlayers(active, bounds);
   }
 
+  reanchorBallsAndPassesOnFrames(frames, workingFrames);
   return workingFrames;
 }

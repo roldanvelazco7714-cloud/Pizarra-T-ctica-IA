@@ -124,16 +124,17 @@ function applySpaceSelectionToScenario(
   const lowerSpace = espacioSelection.toLowerCase();
   const promptText = context?.promptText ?? '';
 
-  // Media Cancha sync: from ESPACIO, or from the prompt when ESPACIO is the generic full pitch
+  // Media Cancha sync: from ESPACIO, or from explicit "media cancha" in prompt (never from "salida del arco")
   const spaceWantsHalf = lowerSpace.includes('media cancha');
+  const spaceWantsFull = lowerSpace.includes('cancha completa');
   const promptWantsHalf =
-    lowerSpace.includes('cancha completa') &&
+    spaceWantsFull &&
     /media\s*cancha|medio\s*campo|mitad\s+de\s+(?:la\s+)?cancha/i.test(promptText);
   const wantsHalfPitch = spaceWantsHalf || promptWantsHalf;
   const wantsFiveLanes =
     /carriles/.test(lowerSpace) ||
     /(?:5|cinco)\s*carriles/i.test(promptText) ||
-    context?.currentPitchMode === 'media_carriles';
+    (wantsHalfPitch && context?.currentPitchMode === 'media_carriles');
 
   if (lowerSpace.includes('campo liso')) {
     tipoCancha = /pasillos/.test(lowerSpace)
@@ -143,6 +144,20 @@ function applySpaceSelectionToScenario(
       : 'liso';
   } else if (wantsHalfPitch) {
     tipoCancha = wantsFiveLanes ? 'media_carriles' : 'media';
+  } else if (spaceWantsFull) {
+    // Prevent AI from switching to half-pitch/area on "salida del arco" when Cancha completa is selected
+    if (tipoCancha === 'media' || tipoCancha === 'media_carriles' || tipoCancha === 'area') {
+      tipoCancha =
+        modalidadSelection === 'Fútbol 9'
+          ? wantsFiveLanes
+            ? 'f9_carriles'
+            : 'f9'
+          : wantsFiveLanes
+            ? 'f11_carriles'
+            : 'f11';
+    } else if (modalidadSelection === 'Fútbol 9' && tipoCancha === 'f11') {
+      tipoCancha = wantsFiveLanes ? 'f9_carriles' : 'f9';
+    }
   } else if (lowerSpace.includes('fútbol 9') || lowerSpace.includes('futbol 9')) {
     tipoCancha = /carriles/.test(lowerSpace) ? 'f9_carriles' : 'f9';
   } else if (modalidadSelection === 'Fútbol 9') {
@@ -651,14 +666,20 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const cleanDtRules = sanitizeMultilineText(dtRules, 1500);
 
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
+      const spaceIsExplicitFullPitch =
+        espacio === 'Cancha completa' ||
+        espacio === 'Fútbol 11 (5 Carriles)' ||
+        espacio === 'Fútbol 9 (5 Carriles)' ||
+        espacio === 'Fútbol 11 (5 Carriles + 3 Zonas)';
       const shouldSendGoalSide =
-        pitchMode === 'media' ||
-        pitchMode === 'media_carriles' ||
-        pitchMode === 'area' ||
-        espacio === 'Media cancha' ||
-        espacio === 'Media Cancha (5 Carriles)' ||
-        espacio === 'Media Cancha (4 Carriles)' ||
-        espacio === 'Área + zona de finalización';
+        !spaceIsExplicitFullPitch &&
+        (pitchMode === 'media' ||
+          pitchMode === 'media_carriles' ||
+          pitchMode === 'area' ||
+          espacio === 'Media cancha' ||
+          espacio === 'Media Cancha (5 Carriles)' ||
+          espacio === 'Media Cancha (4 Carriles)' ||
+          espacio === 'Área + zona de finalización');
 
       const allowedEquipmentTypes =
         mapMaterialLabelsToEquipmentTypes(selectedMaterials);

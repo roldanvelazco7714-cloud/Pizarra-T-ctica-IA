@@ -1062,11 +1062,17 @@ export function compileAiScenarioToBoardState(
       : null;
   const hasPrimaryF9Duel =
     isHalfDuelPitch && resolveF9StructureKindFromCode(primaryUserPrompt) !== null;
+  const hasPrimaryNoGkOrBuildOut =
+    Boolean(primaryUserPrompt) &&
+    /\b(?:sin\s+(?:arquero|portero)|11\s*(?:v|vs\.?)\s*10|10\s*(?:v|vs\.?)\s*11|salida)\b/i.test(
+      primaryUserPrompt
+    );
   const effectiveMatrixPrompt =
-    primaryDuel?.hasExplicitDuel &&
-    (primaryDuel.teamA.structure !== 'generic' ||
-      primaryDuel.teamB.structure !== 'generic' ||
-      hasPrimaryF9Duel)
+    (primaryDuel?.hasExplicitDuel &&
+      (primaryDuel.teamA.structure !== 'generic' ||
+        primaryDuel.teamB.structure !== 'generic' ||
+        hasPrimaryF9Duel)) ||
+    hasPrimaryNoGkOrBuildOut
       ? primaryUserPrompt
       : promptForMatrix;
 
