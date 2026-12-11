@@ -116,11 +116,24 @@ function readStoredDtRules(): string {
 function applySpaceSelectionToScenario(
   scenario: GeminiScenario,
   espacioSelection: string,
-  modalidadSelection?: 'Fútbol 11' | 'Fútbol 9'
+  modalidadSelection?: 'Fútbol 11' | 'Fútbol 9',
+  context?: { currentPitchMode?: PitchMode; promptText?: string }
 ): GeminiScenario {
   let tipoCancha = scenario.tipoCancha;
   let dividirEnTercios = scenario.dividirEnTercios;
   const lowerSpace = espacioSelection.toLowerCase();
+  const promptText = context?.promptText ?? '';
+
+  // Media Cancha sync: from ESPACIO, or from the prompt when ESPACIO is the generic full pitch
+  const spaceWantsHalf = lowerSpace.includes('media cancha');
+  const promptWantsHalf =
+    lowerSpace.includes('cancha completa') &&
+    /media\s*cancha|medio\s*campo|mitad\s+de\s+(?:la\s+)?cancha/i.test(promptText);
+  const wantsHalfPitch = spaceWantsHalf || promptWantsHalf;
+  const wantsFiveLanes =
+    /carriles/.test(lowerSpace) ||
+    /(?:5|cinco)\s*carriles/i.test(promptText) ||
+    context?.currentPitchMode === 'media_carriles';
 
   if (lowerSpace.includes('campo liso')) {
     tipoCancha = /pasillos/.test(lowerSpace)
@@ -128,8 +141,8 @@ function applySpaceSelectionToScenario(
         ? 'liso_pasillos_v'
         : 'liso_pasillos_h'
       : 'liso';
-  } else if (lowerSpace.includes('media cancha') && /carriles/.test(lowerSpace)) {
-    if (tipoCancha === 'media') tipoCancha = 'media_carriles';
+  } else if (wantsHalfPitch) {
+    tipoCancha = wantsFiveLanes ? 'media_carriles' : 'media';
   } else if (lowerSpace.includes('fútbol 9') || lowerSpace.includes('futbol 9')) {
     tipoCancha = /carriles/.test(lowerSpace) ? 'f9_carriles' : 'f9';
   } else if (modalidadSelection === 'Fútbol 9') {
@@ -703,7 +716,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       onResultGenerated?.(data);
       if (uploadedVideo && data.escenarios.length > 0) {
         onLoadScenario({
-          ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad),
+          ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad, {
+            currentPitchMode: pitchMode,
+            promptText: cleanPrompt || prompt,
+          }),
           tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
         });
         showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
@@ -1356,7 +1372,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       type="button"
                       onClick={() =>
                         onLoadScenario({
-                          ...applySpaceSelectionToScenario(esc, espacio, modalidad),
+                          ...applySpaceSelectionToScenario(esc, espacio, modalidad, {
+                            currentPitchMode: pitchMode,
+                            promptText: prompt,
+                          }),
                           tacticalPrompt: prompt.trim() || undefined,
                         })
                       }

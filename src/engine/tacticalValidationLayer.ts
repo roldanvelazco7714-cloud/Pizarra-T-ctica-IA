@@ -751,10 +751,20 @@ export function validateFormationCoordinates<
   return nextSlots;
 }
 
+/** Visible active half (Media Cancha) in normalized coordinates, plus the goal line it contains. */
+export interface HalfPitchSurface {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  goalLineX: number;
+}
+
 export interface ValidateTacticalFramesOptions {
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
   tacticalPrompt?: string;
+  halfSurface?: HalfPitchSurface;
 }
 
 function resolveFrameTeamAttackingLeft(
@@ -1983,3 +1993,306 @@ export function normalizeNineVsNineDuelFrames(
   return workingFrames;
 }
 
+
+/* -------------------------------------------------------------------------- */
+/* Media Cancha: reescalado proporcional con plantel completo (11v11 / 9v9)   */
+/* -------------------------------------------------------------------------- */
+
+export type HalfSquadFormat = 'eleven' | 'nine';
+
+/**
+ * Detects a full-squad formation duel on Media Cancha (11v11 or 9v9) that must be
+ * compressed into the visible half without dropping any player.
+ */
+export function resolveHalfPitchSquadFormat(
+  frames: ReadonlyArray<AnimationFrame>,
+  pitchMode: PitchMode,
+  tacticalPrompt?: string
+): HalfSquadFormat | null {
+  if (pitchMode !== 'media' && pitchMode !== 'media_carriles') return null;
+  const frame0 = frames[0];
+  if (!frame0) return null;
+
+  let countA = 0;
+  let countB = 0;
+  for (const player of frame0.jugadores) {
+    if (player.rolEntidad === 'staff') continue;
+    if (player.equipo === 'A') countA++;
+    else if (player.equipo === 'B') countB++;
+  }
+  if (countA < 9 || countB < 9) return null;
+
+  const duel = detectDuelTeamIntentsFromPrompt(tacticalPrompt);
+  if (!duel.hasExplicitDuel) return null;
+
+  if (countA >= 10 && countB >= 10) {
+    return duel.teamA.structure !== 'generic' || duel.teamB.structure !== 'generic'
+      ? 'eleven'
+      : null;
+  }
+  return resolveF9StructureKindFromCode(tacticalPrompt) !== null ? 'nine' : null;
+}
+
+/**
+ * Longitudinal depth tables (% of the visible half measured from the goal line) keyed by the
+ * canonical full-pitch depth `cx` of each slot (longitudinal factor 0.5 over the active half).
+ * - Defending / build-out team: GK in the small box, CBs at the box edge, pivot ahead of the
+ *   area, wingers / #9 fixing near the halfway line.
+ * - Pressing team: forwards pressing CBs / pivot in the area zone, advanced back line around midfield.
+ */
+const HALF_DEPTH_DEFENDING: ReadonlyArray<readonly [number, number]> = [
+  [8, 6],
+  [23, 30],
+  [34, 42],
+  [36, 50],
+  [40, 65],
+  [45.5, 88],
+  [47, 92],
+];
+
+const HALF_DEPTH_PRESSING: ReadonlyArray<readonly [number, number]> = [
+  [8, 95],
+  [23, 86],
+  [34, 62],
+  [36, 58],
+  [40, 48],
+  [45.5, 37],
+  [47, 34],
+];
+
+function interpolateHalfDepth(
+  table: ReadonlyArray<readonly [number, number]>,
+  cx: number
+): number {
+  const first = table[0];
+  const last = table[table.length - 1];
+  let value = last[1];
+
+  if (cx <= first[0]) {
+    const next = table[1];
+    value = first[1] + ((cx - first[0]) * (next[1] - first[1])) / (next[0] - first[0]);
+  } else if (cx >= last[0]) {
+    const prev = table[table.length - 2];
+    value = last[1] + ((cx - last[0]) * (last[1] - prev[1])) / (last[0] - prev[0]);
+  } else {
+    for (let i = 0; i < table.length - 1; i++) {
+      const a = table[i];
+      const b = table[i + 1];
+      if (cx >= a[0] && cx <= b[0]) {
+        value = a[1] + ((cx - a[0]) * (b[1] - a[1])) / (b[0] - a[0]);
+        break;
+      }
+    }
+  }
+  return Math.max(3, Math.min(97, value));
+}
+
+const HALF_MIN_PLAYER_DISTANCE = 6.2;
+
+function separateOverlappingPlayers(
+  players: PitchPlayer[],
+  bounds: { minX: number; maxX: number; minY: number; maxY: number }
+): void {
+  const clampPlayer = (p: PitchPlayer) => {
+    p.x = Math.max(bounds.minX, Math.min(bounds.maxX, p.x));
+    p.y = Math.max(bounds.minY, Math.min(bounds.maxY, p.y));
+  };
+
+  for (let iter = 0; iter < 240; iter++) {
+    let moved = false;
+    for (let i = 0; i < players.length; i++) {
+      for (let j = i + 1; j < players.length; j++) {
+        const a = players[i];
+        const b = players[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist >= HALF_MIN_PLAYER_DISTANCE) continue;
+        if (dist < 0.01) {
+          dx = 0;
+          dy = 1;
+          dist = 1;
+        }
+        const push = HALF_MIN_PLAYER_DISTANCE - dist + 0.05;
+        const aFixed = a.dorsal === 1;
+        const bFixed = b.dorsal === 1;
+        const wa = aFixed ? (bFixed ? 0.5 : 0) : bFixed ? 1 : 0.5;
+        const wb = 1 - wa;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        a.x -= nx * push * wa;
+        a.y -= ny * push * wa;
+        b.x += nx * push * wb;
+        b.y += ny * push * wb;
+        clampPlayer(a);
+        clampPlayer(b);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  for (const p of players) {
+    p.x = Number(p.x.toFixed(2));
+    p.y = Number(p.y.toFixed(2));
+  }
+}
+
+/**
+ * Media Cancha duel normalizer (11v11 and 9v9): keeps the FULL squad of both teams
+ * (never drops goalkeepers or defenders), compresses the longitudinal axis (factor 0.5)
+ * inside the visible half respecting the active goal side, and spreads the squads so no
+ * tokens overlap in any frame.
+ */
+export function normalizeHalfPitchDuelFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  options: ValidateTacticalFramesOptions
+): AnimationFrame[] {
+  const surface = options.halfSurface;
+  const format = surface
+    ? resolveHalfPitchSquadFormat(frames, options.pitchMode, options.tacticalPrompt)
+    : null;
+  if (!surface || !format) {
+    return validateTacticalFrames(frames, options);
+  }
+
+  const workingFrames: AnimationFrame[] = frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+  }));
+  const frame0 = workingFrames[0];
+  if (!frame0) return workingFrames;
+
+  const bounds = {
+    minX: surface.minX,
+    maxX: surface.maxX,
+    minY: Math.max(4, surface.minY),
+    maxY: Math.min(96, surface.maxY),
+  };
+  const goalOnRight = surface.goalLineX > 50;
+  const farX = goalOnRight ? surface.minX : surface.maxX;
+
+  const gkDistance = (team: TeamId): number => {
+    const gk = frame0.jugadores.find(
+      (p) => p.equipo === team && p.dorsal === 1 && p.rolEntidad !== 'staff'
+    );
+    return gk ? Math.abs(gk.x - surface.goalLineX) : Infinity;
+  };
+  const defendingTeam: TeamId = gkDistance('B') < gkDistance('A') ? 'B' : 'A';
+
+  const intents = detectDuelTeamIntentsFromPrompt(options.tacticalPrompt);
+  const nineSystems = detectNineVsNineDuelSystemsFromPrompt(options.tacticalPrompt);
+  const existingIds = new Set<string>(
+    workingFrames.flatMap((fg) => fg.jugadores.map((p) => p.id))
+  );
+
+  for (const team of ['A', 'B'] as const) {
+    const team0 = frame0.jugadores.filter(
+      (p) => p.equipo === team && p.rolEntidad !== 'staff'
+    );
+    const isDefending = team === defendingTeam;
+    const table = isDefending ? HALF_DEPTH_DEFENDING : HALF_DEPTH_PRESSING;
+    // Defending team attacks away from the goal it protects; pressing team attacks toward it
+    const attacksRight = isDefending === !goalOnRight;
+
+    const canonicalSlots: CanonicalDuelSlot[] =
+      format === 'eleven'
+        ? resolveCanonicalDuelLayout(team === 'A' ? intents.teamA : intents.teamB)
+        : resolveCanonicalNineVsNineDuelLayout(
+            team === 'A' ? nineSystems.teamA : nineSystems.teamB
+          );
+    const slotByDorsal = new Map<number, CanonicalDuelSlot>(
+      canonicalSlots.map((slot) => [slot.dorsal, slot])
+    );
+
+    const toTarget = (slot: CanonicalDuelSlot) => {
+      const depth = interpolateHalfDepth(table, slot.cx);
+      const x = surface.goalLineX + ((farX - surface.goalLineX) * depth) / 100;
+      let y = attacksRight ? slot.cy : 100 - slot.cy;
+      // Pressing wingers close the passing lanes to the opponent's fullbacks (inside lanes)
+      if (!isDefending && (slot.dorsal === 7 || slot.dorsal === 11) && Math.abs(y - 50) > 30) {
+        y = 50 + Math.sign(y - 50) * 24;
+      }
+      return {
+        targetX: Math.max(bounds.minX, Math.min(bounds.maxX, x)),
+        targetY: Math.max(bounds.minY, Math.min(bounds.maxY, y)),
+      };
+    };
+
+    const assignedIds = new Set<string>();
+    const usedSlots = new Set<number>();
+    const slotOfPlayer = new Map<string, CanonicalDuelSlot>();
+
+    for (const player of team0) {
+      const slot = slotByDorsal.get(player.dorsal);
+      if (slot && !usedSlots.has(slot.dorsal)) {
+        usedSlots.add(slot.dorsal);
+        assignedIds.add(player.id);
+        slotOfPlayer.set(player.id, slot);
+      }
+    }
+    const remainingSlots = canonicalSlots.filter((s) => !usedSlots.has(s.dorsal));
+    for (const player of team0) {
+      if (assignedIds.has(player.id)) continue;
+      const nextSlot = remainingSlots.shift();
+      if (!nextSlot) break;
+      usedSlots.add(nextSlot.dorsal);
+      assignedIds.add(player.id);
+      slotOfPlayer.set(player.id, nextSlot);
+    }
+
+    for (const player of team0) {
+      const slot = slotOfPlayer.get(player.id);
+      if (!slot) continue;
+      const { targetX, targetY } = toTarget(slot);
+      const dx = targetX - player.x;
+      const dy = targetY - player.y;
+      const cleanName = sanitizeAiPlayerName(player.nombre, team, slot.dorsal);
+
+      player.dorsal = slot.dorsal;
+      player.nombre = cleanName;
+      player.x = targetX;
+      player.y = targetY;
+
+      for (let i = 1; i < workingFrames.length; i++) {
+        const fp = workingFrames[i].jugadores.find((p) => p.id === player.id);
+        if (fp) {
+          fp.dorsal = slot.dorsal;
+          fp.nombre = cleanName;
+          fp.x = Math.max(bounds.minX, Math.min(bounds.maxX, fp.x + dx));
+          fp.y = Math.max(bounds.minY, Math.min(bounds.maxY, fp.y + dy));
+        }
+      }
+    }
+
+    // Complete squad: synthesize any missing canonical slot (never drop GK or defenders)
+    for (const missingSlot of remainingSlots) {
+      let candidateId = `${team}${missingSlot.dorsal}`;
+      let suffix = 1;
+      while (existingIds.has(candidateId)) {
+        candidateId = `${team}-half-${missingSlot.dorsal}-${suffix++}`;
+      }
+      existingIds.add(candidateId);
+      const { targetX, targetY } = toTarget(missingSlot);
+      const cleanName = sanitizeAiPlayerName(undefined, team, missingSlot.dorsal);
+      for (const fg of workingFrames) {
+        fg.jugadores.push({
+          id: candidateId,
+          dorsal: missingSlot.dorsal,
+          nombre: cleanName,
+          equipo: team,
+          x: targetX,
+          y: targetY,
+        });
+      }
+    }
+  }
+
+  // Guarantee no overlapping tokens in every frame (Paso 1..N) and keep everything inside the half
+  for (const fg of workingFrames) {
+    const active = fg.jugadores.filter((p) => p.rolEntidad !== 'staff');
+    separateOverlappingPlayers(active, bounds);
+  }
+
+  return workingFrames;
+}

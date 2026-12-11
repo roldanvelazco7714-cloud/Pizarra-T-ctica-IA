@@ -74,6 +74,7 @@ export const QUICK_MATERIAL_LABELS: readonly string[] = Object.keys(
 import {
   DuelTeamIntents,
   F9StructureKind,
+  HalfPitchSurface,
   NineVsNineDuelSystems,
   ResolvedTacticalLaneSpec,
   TACTICAL_FIVE_LANES,
@@ -96,9 +97,11 @@ import {
   isNineVsNineDuelFrames,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
+  normalizeHalfPitchDuelFrames,
   normalizeNineVsNineDuelFrames,
   resolveExpectedLaneForDorsal,
   resolveF9StructureKindFromCode,
+  resolveHalfPitchSquadFormat,
   sanitizeAiPlayerName,
   validateTacticalFrames,
 } from './tacticalValidationLayer';
@@ -621,6 +624,7 @@ export interface EnforceTacticalMatrixOptions {
   pitchMode: PitchMode;
   isPitchFlipped?: boolean;
   tacticalPrompt?: string;
+  halfSurface?: HalfPitchSurface;
 }
 
 /**
@@ -656,6 +660,12 @@ export function enforceTacticalMatrixOnFrames(
   }
   if (isNineVsNineDuelFrames(frames, options.pitchMode, options.tacticalPrompt)) {
     return normalizeNineVsNineDuelFrames(frames, options);
+  }
+  if (
+    options.halfSurface &&
+    resolveHalfPitchSquadFormat(frames, options.pitchMode, options.tacticalPrompt)
+  ) {
+    return normalizeHalfPitchDuelFrames(frames, options);
   }
   return validateTacticalFrames(frames, options);
 }
@@ -1004,16 +1014,32 @@ export function compileAiScenarioToBoardState(
     .join(' ');
 
   const is11v11RawDuel = isElevenVsElevenDuelFrames(rawSafeFrames, pitchMode);
+  const isHalfDuelPitch = getBasePitchMode(pitchMode) === 'media';
   const primaryDuel =
-    is11v11RawDuel && primaryUserPrompt
+    (is11v11RawDuel || isHalfDuelPitch) && primaryUserPrompt
       ? detectDuelTeamIntentsFromPrompt(primaryUserPrompt)
       : null;
+  const hasPrimaryF9Duel =
+    isHalfDuelPitch && resolveF9StructureKindFromCode(primaryUserPrompt) !== null;
   const effectiveMatrixPrompt =
     primaryDuel?.hasExplicitDuel &&
     (primaryDuel.teamA.structure !== 'generic' ||
-      primaryDuel.teamB.structure !== 'generic')
+      primaryDuel.teamB.structure !== 'generic' ||
+      hasPrimaryF9Duel)
       ? primaryUserPrompt
       : promptForMatrix;
+
+  const activeGoal = matrix.fixedGoals[0];
+  const halfSurface: HalfPitchSurface | undefined =
+    isHalfDuelPitch && activeGoal
+      ? {
+          minX: matrix.innerSafe.minX,
+          maxX: matrix.innerSafe.maxX,
+          minY: matrix.innerSafe.minY,
+          maxY: matrix.innerSafe.maxY,
+          goalLineX: activeGoal.lineX,
+        }
+      : undefined;
 
   const safeFrames = rondoBuild
     ? rondoBuild.frames.map((frame, idx, arr) => ({
@@ -1024,6 +1050,7 @@ export function compileAiScenarioToBoardState(
         pitchMode,
         isPitchFlipped,
         tacticalPrompt: effectiveMatrixPrompt,
+        halfSurface,
       });
 
   if (!rondoBuild && isElevenVsElevenDuelFrames(safeFrames, pitchMode)) {
