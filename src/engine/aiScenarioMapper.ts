@@ -689,18 +689,28 @@ export function compileAiScenarioToBoardState(
   scenario: GeminiScenario,
   options: CompileAiScenarioOptions = {}
 ): BoardState {
-  const primaryUserPrompt = [options.tacticalPrompt, scenario.tacticalPrompt]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .join(' ');
+  const optPrompt = typeof options.tacticalPrompt === 'string' ? options.tacticalPrompt.trim() : '';
+  const scenPrompt = typeof scenario.tacticalPrompt === 'string' ? scenario.tacticalPrompt.trim() : '';
+  const primaryUserPrompt =
+    optPrompt && scenPrompt
+      ? optPrompt === scenPrompt || optPrompt.includes(scenPrompt)
+        ? optPrompt
+        : scenPrompt.includes(optPrompt)
+          ? scenPrompt
+          : `${optPrompt} ${scenPrompt}`
+      : optPrompt || scenPrompt;
   const rondoSpec = parseRondoRequest(primaryUserPrompt);
 
   const requestedPitchMode: PitchMode =
     scenario.tipoCancha || options.activePitchMode || 'f11';
   const requestedBase = getBasePitchMode(requestedPitchMode);
-  const pitchMode: PitchMode =
-    rondoSpec?.pitchHint && requestedBase !== rondoSpec.pitchHint
+  const pitchMode: PitchMode = rondoSpec
+    ? rondoSpec.pitchHint && requestedBase !== rondoSpec.pitchHint
       ? rondoSpec.pitchHint
-      : requestedPitchMode;
+      : !rondoSpec.explicitPitchRequested && requestedBase !== 'liso'
+        ? 'liso'
+        : requestedPitchMode
+    : requestedPitchMode;
   const isPitchFlipped = Boolean(options.isPitchFlipped);
   const matrix = getPitchSurfaceMatrix(pitchMode, isPitchFlipped);
   const scale = detectScenarioCoordScale(scenario);

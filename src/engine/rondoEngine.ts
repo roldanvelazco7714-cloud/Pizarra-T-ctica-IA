@@ -67,6 +67,7 @@ export interface RondoSpec {
   pressureRotation: boolean; // pressers change quadrant / rotate roles
   finalization: boolean;
   pitchHint: 'f11' | 'f9' | null;
+  explicitPitchRequested: boolean; // true only if user explicitly asked for f11/f9/media cancha/cancha completa
 }
 
 export interface RondoSurface {
@@ -272,10 +273,21 @@ function buildExteriorColoredSequence(
  * or multi-team (2-4 teams) reduced-space request. Returns null for 11v11 / 9v9 formations.
  */
 export function parseRondoRequest(prompt?: string): RondoSpec | null {
-  const raw = (prompt || '')
+  const normalizedPrompt = (prompt || '')
     .toLowerCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Defense-in-depth: if upstream accidentally concatenated the same prompt twice ("X X"), deduplicate it
+  let raw = normalizedPrompt;
+  if (raw.length >= 16) {
+    const mid = Math.floor(raw.length / 2);
+    if (raw[mid] === ' ' && raw.slice(0, mid) === raw.slice(mid + 1)) {
+      raw = raw.slice(0, mid);
+    }
+  }
 
   // Never intercept standard 11v11 / 9v9 formation matchups
   if (
@@ -487,6 +499,12 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       ? 'f9'
       : null;
 
+  const explicitPitchRequested =
+    pitchHint !== null ||
+    /\b(?:media\s+cancha|mitad\s+de\s+cancha|cancha\s+completa|campo\s+completo|campo\s+entero)\b/.test(
+      raw
+    );
+
   const layoutMode: RondoLayoutMode = hasThreeRects
     ? 'three_rectangles_corridor'
     : hasInteriorVsWithExterior
@@ -514,6 +532,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     pressureRotation,
     finalization,
     pitchHint,
+    explicitPitchRequested,
   };
 }
 
@@ -1458,10 +1477,17 @@ function buildThreeRectanglesCorridorFrames(
     y: (topY + botY) / 2,
   };
 
-  // Tactical staggered slots inside the central corridor & pressing rectangles (never straight columns)
-  const midPressSlots = distributeInsideRect(midRect, pressIds.length, 0.14, 1);
-  const midCorridorSlots = distributeInsideRect(midRect, corridorIds.length, 0.14, 0);
-  const midJokerSlots = distributeInsideRect(midRect, jokerIds.length, 0.18, 1);
+  // Central corridor: vertical interception line on x = midCenterX (equidistant in height y),
+  // while lateral rectangles keep their tactical staggered possession & pressing structures.
+  const corridorLineY = (idx: number, total: number, shiftY: number): number => {
+    const span = midInnerBounds.maxY - midInnerBounds.minY;
+    const t = total <= 1 ? 0.5 : (idx + 1) / (total + 1);
+    return clampNum(
+      midInnerBounds.minY + span * t + shiftY,
+      midInnerBounds.minY,
+      midInnerBounds.maxY
+    );
+  };
   const leftPressBases = distributeInsideRect(leftRect, pressIds.length, 0.18, 1);
   const rightPressBases = distributeInsideRect(
     rightRect,
@@ -1469,16 +1495,6 @@ function buildThreeRectanglesCorridorFrames(
     0.18,
     1
   );
-
-  const shiftInBounds = (
-    base: Vec,
-    dx: number,
-    dy: number,
-    bounds: { minX: number; maxX: number; minY: number; maxY: number }
-  ): Vec => ({
-    x: clampNum(base.x + dx, bounds.minX, bounds.maxX),
-    y: clampNum(base.y + dy, bounds.minY, bounds.maxY),
-  });
 
   const pressTowardBall = (
     base: Vec,
@@ -1552,8 +1568,10 @@ function buildThreeRectanglesCorridorFrames(
         players.set(id, pressTowardBall(base, i, prelimBall, targetBounds));
       });
       corridorIds.forEach((id, i) => {
-        const base = midCorridorSlots[i] ?? { x: midCenterX, y: (topY + botY) / 2 };
-        players.set(id, shiftInBounds(base, 0, shiftY, midInnerBounds));
+        players.set(
+          id,
+          clampAbs({ x: midCenterX, y: corridorLineY(i, corridorIds.length, shiftY) })
+        );
       });
       if (!spec.hasExplicitExterior) {
         separateInsideBounds(
@@ -1569,8 +1587,10 @@ function buildThreeRectanglesCorridorFrames(
         players.set(id, pressTowardBall(base, i, prelimBall, rightInnerBounds));
       });
       pressIds.forEach((id, i) => {
-        const base = midPressSlots[i] ?? { x: midCenterX, y: (topY + botY) / 2 };
-        players.set(id, shiftInBounds(base, 0, shiftY, midInnerBounds));
+        players.set(
+          id,
+          clampAbs({ x: midCenterX, y: corridorLineY(i, pressIds.length, shiftY) })
+        );
       });
       if (!spec.hasExplicitExterior) {
         separateInsideBounds(players, [...rightIds, ...corridorIds], rightInnerBounds, 4.8);
@@ -1592,8 +1612,10 @@ function buildThreeRectanglesCorridorFrames(
         const y = isTop ? Math.max(s.minY + 1, topY - 4.5) : Math.min(s.maxY - 1, botY + 4.5);
         players.set(id, clampAbs({ x: lateralX, y }));
       } else {
-        const base = midJokerSlots[j] ?? { x: midCenterX, y: (topY + botY) / 2 };
-        players.set(id, shiftInBounds(base, 0, -shiftY, midInnerBounds));
+        players.set(
+          id,
+          clampAbs({ x: midCenterX, y: corridorLineY(j, jokerIds.length, -shiftY) })
+        );
       }
     });
 
