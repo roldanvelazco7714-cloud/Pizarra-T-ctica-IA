@@ -27,6 +27,7 @@ import {
 } from './polygonValidation';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
 import { buildRondoFrames, parseRondoRequest } from './rondoEngine';
+import { compileAnchoredVariantToBoardState } from './anchoredScenarioMemory';
 
 /** Goal line used as the target of the break-run after a rondo circuit (null = no fixed goal). */
 function resolveRondoGoalX(matrix: { fixedGoals: ReadonlyArray<{ lineX: number }> }): number | null {
@@ -689,6 +690,16 @@ export function compileAiScenarioToBoardState(
   scenario: GeminiScenario,
   options: CompileAiScenarioOptions = {}
 ): BoardState {
+  if (scenario.anchoredVariantLock) {
+    return sanitizeBoardState(
+      compileAnchoredVariantToBoardState(scenario, {
+        isPitchFlipped: Boolean(options.isPitchFlipped),
+        showPlayerNames: Boolean(options.showPlayerNames),
+        teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,
+      })
+    );
+  }
+
   const optPrompt = typeof options.tacticalPrompt === 'string' ? options.tacticalPrompt.trim() : '';
   const scenPrompt = typeof scenario.tacticalPrompt === 'string' ? scenario.tacticalPrompt.trim() : '';
   const primaryUserPrompt =

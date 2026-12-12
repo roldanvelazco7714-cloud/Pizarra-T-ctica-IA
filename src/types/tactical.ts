@@ -283,6 +283,7 @@ export interface GeminiScenario {
   tipoCancha: PitchMode;
   dividirEnTercios?: boolean;
   tacticalPrompt?: string;
+  anchoredVariantLock?: boolean;
   allowedEquipmentTypes?: EquipmentType[];
   zonasEnCancha?: GeminiZone[];
   materialesEnCancha: Array<{
@@ -305,12 +306,14 @@ export interface GeminiScenario {
       customColor?: string;
       customTextColor?: string;
       sigla?: string;
+      posicion?: string;
+      isGK?: boolean;
       x: number;
       y: number;
     }>;
     pelotas: Array<{ x: number; y: number }>;
     flechas: Array<{
-      tipo: 'pase' | 'movimiento';
+      tipo: 'pase' | 'movimiento' | 'linea_discontinua' | 'linea_continua';
       x1: number;
       y1: number;
       x2: number;

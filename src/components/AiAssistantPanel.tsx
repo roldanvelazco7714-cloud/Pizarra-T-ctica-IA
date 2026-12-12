@@ -24,6 +24,8 @@ import {
   Crown,
   Save,
   RotateCcw,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import {
   BoardState,
@@ -44,8 +46,17 @@ import {
 } from '../services/geminiService';
 import {
   QUICK_MATERIAL_LABELS,
+  compileAiScenarioToBoardState,
   mapMaterialLabelsToEquipmentTypes,
 } from '../engine/aiScenarioMapper';
+import {
+  AnchoredScenario,
+  appendVariantToExerciseResponse,
+  buildAnchoredVariantPrompt,
+  captureAnchoredScenarioFromBoard,
+  readAnchoredScenarioFromStorage,
+  saveAnchoredScenarioToStorage,
+} from '../engine/anchoredScenarioMemory';
 import {
   ParsedVoiceTactics,
   parseTacticalVoiceCommand,
@@ -246,6 +257,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [showDtRules, setShowDtRules] = useState(false);
   const [dtRules, setDtRules] = useState<string>(() => readStoredDtRules());
   const [savedDtRules, setSavedDtRules] = useState<string>(() => readStoredDtRules());
+  const [anchoredScenario, setAnchoredScenario] = useState<AnchoredScenario | null>(() =>
+    readAnchoredScenarioFromStorage()
+  );
+  const [isVariantMode, setIsVariantMode] = useState(false);
+  const [variantCount, setVariantCount] = useState(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -278,6 +294,74 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setSavedToast(null);
       toastTimerRef.current = null;
     }, 2600);
+  };
+
+  const hasBoardContent = Boolean(
+    currentBoardState &&
+      (currentBoardState.equipment.length > 0 ||
+        currentBoardState.frames.some((f) => f.jugadores.length > 0))
+  );
+
+  const handleAnchorCurrentBoard = () => {
+    const activeTitle = result?.escenarios?.[0]?.nombre || result?.titulo || undefined;
+    const captured =
+      (currentBoardState
+        ? captureAnchoredScenarioFromBoard(currentBoardState, {
+            title: activeTitle,
+            category: objetivoTactico,
+            modality: modalidad,
+          })
+        : null) || anchoredScenario;
+
+    if (!captured) {
+      showTimedToast('Carga o dibuja un ejercicio en la pizarra antes de anclarlo como base');
+      return;
+    }
+
+    setAnchoredScenario(captured);
+    saveAnchoredScenarioToStorage(captured);
+    setIsVariantMode(true);
+    setVariantCount(0);
+    setPrompt('');
+    showTimedToast(`Base anclada: "${captured.title}"`);
+  };
+
+  const handleReleaseAnchoredBase = () => {
+    setIsVariantMode(false);
+    showTimedToast('Base liberada — Modo Nuevo Ejercicio');
+  };
+
+  const handleLoadScenarioCard = (esc: GeminiScenario) => {
+    if (esc.anchoredVariantLock) {
+      onLoadScenario(esc);
+      return;
+    }
+
+    const prepared: GeminiScenario = {
+      ...applySpaceSelectionToScenario(esc, espacio, modalidad, {
+        currentPitchMode: pitchMode,
+        promptText: prompt,
+      }),
+      tacticalPrompt: prompt.trim() || esc.tacticalPrompt || undefined,
+    };
+    onLoadScenario(prepared);
+
+    // Auto-capture the loaded base exercise into anchoredScenario memory
+    const compiledBase = compileAiScenarioToBoardState(prepared, {
+      activePitchMode: pitchMode,
+      isPitchFlipped: Boolean(isPitchFlipped),
+      tacticalPrompt: prepared.tacticalPrompt,
+      teamAppearance,
+    });
+    const captured = captureAnchoredScenarioFromBoard(compiledBase, {
+      title: esc.nombre || result?.titulo,
+      category: objetivoTactico,
+      modality: modalidad,
+    });
+    if (captured) {
+      setAnchoredScenario(captured);
+      saveAnchoredScenarioToStorage(captured);
+    }
   };
 
   const handleSaveDtRules = () => {
@@ -684,15 +768,34 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const allowedEquipmentTypes =
         mapMaterialLabelsToEquipmentTypes(selectedMaterials);
 
+      const activeVariantAnchor = isVariantMode ? anchoredScenario : null;
+      const nextVariantNumber = variantCount + 1;
+      const effectivePrompt = activeVariantAnchor
+        ? buildAnchoredVariantPrompt(activeVariantAnchor, nextVariantNumber, cleanPrompt)
+        : contextPrefix +
+          (cleanPrompt ||
+            (analyzeBoard
+              ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
+              : `Diseña un ejercicio de ${cleanObjetivo} para ${modalidad}.`));
+
+      const variantBoardSnapshot = activeVariantAnchor
+        ? buildCompactBoardSnapshot({
+            pitchMode: activeVariantAnchor.pitchType,
+            isPitchFlipped: activeVariantAnchor.isPitchFlipped,
+            showThirdsZones: activeVariantAnchor.showThirdsZones,
+            showPlayerNames: false,
+            boardMode: 'animation',
+            equipment: activeVariantAnchor.equipment,
+            frames: activeVariantAnchor.baseSteps,
+            activeFrameIndex: 0,
+            teamAppearance,
+          })
+        : null;
+
       const data = await generateTacticalExercise(
         idToken,
         {
-          prompt:
-            contextPrefix +
-            (cleanPrompt ||
-              (analyzeBoard
-                ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-                : `Diseña un ejercicio de ${cleanObjetivo} para ${modalidad}.`)),
+          prompt: effectivePrompt,
           modalidad,
           cantidadJugadores: cleanCantidad,
           espacio,
@@ -701,14 +804,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           materialesDisponibles: selectedMaterials.join(', '),
           coachMethodologyRules: cleanDtRules,
           allowedEquipmentTypes,
-          pitchModeActual: pitchMode,
-          isPitchFlipped: Boolean(isPitchFlipped),
-          ...(currentBoardState &&
-          (currentBoardState.equipment.length > 0 ||
-            currentBoardState.frames.some((f) => f.jugadores.length > 0)) &&
-          (isIncrementalEditPrompt(cleanPrompt) || /mantener|base/i.test(cleanPrompt))
-            ? { baseBoardSnapshot: buildCompactBoardSnapshot(currentBoardState) }
-            : {}),
+          pitchModeActual: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
+          isPitchFlipped: activeVariantAnchor
+            ? activeVariantAnchor.isPitchFlipped
+            : Boolean(isPitchFlipped),
+          ...(variantBoardSnapshot
+            ? { baseBoardSnapshot: variantBoardSnapshot }
+            : currentBoardState &&
+                (currentBoardState.equipment.length > 0 ||
+                  currentBoardState.frames.some((f) => f.jugadores.length > 0)) &&
+                (isIncrementalEditPrompt(cleanPrompt) || /mantener|base/i.test(cleanPrompt))
+              ? { baseBoardSnapshot: buildCompactBoardSnapshot(currentBoardState) }
+              : {}),
           ...(shouldSendGoalSide ? { goalSide } : {}),
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
@@ -733,17 +840,31 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       );
 
       setRetryStatus(null);
-      setResult(data);
-      onResultGenerated?.(data);
-      if (uploadedVideo && data.escenarios.length > 0) {
-        onLoadScenario({
-          ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad, {
-            currentPitchMode: pitchMode,
-            promptText: cleanPrompt || prompt,
-          }),
-          tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
-        });
-        showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
+      if (activeVariantAnchor) {
+        const stackedResult = appendVariantToExerciseResponse(
+          result,
+          data,
+          activeVariantAnchor,
+          nextVariantNumber,
+          cleanPrompt
+        );
+        setResult(stackedResult);
+        setVariantCount(nextVariantNumber);
+        onResultGenerated?.(stackedResult);
+        showTimedToast(`Variante ${nextVariantNumber} agregada sobre la base anclada`);
+      } else {
+        setResult(data);
+        onResultGenerated?.(data);
+        if (uploadedVideo && data.escenarios.length > 0) {
+          onLoadScenario({
+            ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad, {
+              currentPitchMode: pitchMode,
+              promptText: cleanPrompt || prompt,
+            }),
+            tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
+          });
+          showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
+        }
       }
     } catch (err) {
       setRetryStatus(null);
@@ -1126,9 +1247,46 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
-            placeholder="Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto..."
-            className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-400 resize-none"
+            placeholder={
+              isVariantMode
+                ? 'Describe la variante sobre esta base (puedes crear Variante 1, 2, 3... manteniendo la estructura fija en cancha)...'
+                : 'Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto...'
+            }
+            className={`w-full bg-slate-950 border focus:outline-none rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-400 resize-none ${
+              isVariantMode
+                ? 'border-amber-500/70 focus:border-amber-400'
+                : 'border-slate-700 focus:border-emerald-500'
+            }`}
           />
+
+          {/* Anchored Base Exercise Lock Switch (Tablet & Desktop Touch-Friendly) */}
+          {isVariantMode && anchoredScenario ? (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/60 border border-amber-500/60 text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="text-[11px] font-bold truncate">
+                  🔒 Base anclada: {anchoredScenario.title} — Modo Variante
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleReleaseAnchoredBase}
+                className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-100 text-[11px] font-bold touch-manipulation"
+              >
+                ✕ Soltar base
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAnchorCurrentBoard}
+              disabled={!hasBoardContent && !anchoredScenario}
+              className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 disabled:opacity-45 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-colors touch-manipulation"
+            >
+              <Unlock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>🔓 Anclar ejercicio actual como Base</span>
+            </button>
+          )}
 
           {/* Uploaded Image Preview */}
           {uploadedImg && (
@@ -1391,15 +1549,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onLoadScenario({
-                          ...applySpaceSelectionToScenario(esc, espacio, modalidad, {
-                            currentPitchMode: pitchMode,
-                            promptText: prompt,
-                          }),
-                          tacticalPrompt: prompt.trim() || undefined,
-                        })
-                      }
+                      onClick={() => handleLoadScenarioCard(esc)}
                       className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
                     >
                       <PlayCircle className="w-4 h-4" />
