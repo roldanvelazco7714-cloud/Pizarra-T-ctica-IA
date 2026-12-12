@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { Eye, EyeOff, UserMinus } from 'lucide-react';
 import { PitchMode, PitchPlayer, SquadPlayer, TeamAppearance, TeamId } from '../types/tactical';
+import { JokerColorOption, JokersPopover } from './JokersPopover';
 
 interface PlayerDockProps {
   variant: 'top' | 'bottom';
@@ -20,6 +21,10 @@ interface PlayerDockProps {
   ) => void;
   onTogglePlayerOnPitch: (player: SquadPlayer) => void;
   onOpenSquadModal: () => void;
+  activeJokerColor?: JokerColorOption;
+  onChangeJokerColor?: (color: JokerColorOption) => void;
+  onToggleJokerOnPitch?: (index: number, color: JokerColorOption) => void;
+  onClearJokersFromPitch?: () => void;
 }
 
 type GestureState = 'undecided' | 'scroll' | 'drag' | 'cancelled';
@@ -38,6 +43,10 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   onStartDragPlayer,
   onTogglePlayerOnPitch,
   onOpenSquadModal,
+  activeJokerColor,
+  onChangeJokerColor,
+  onToggleJokerOnPitch,
+  onClearJokersFromPitch,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gestureRef = useRef<{
@@ -335,6 +344,20 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
         <UserMinus className="w-3.5 h-3.5 shrink-0" />
         <span>Quitar {team}</span>
       </button>
+
+      {isTop &&
+        activeJokerColor &&
+        onChangeJokerColor &&
+        onToggleJokerOnPitch &&
+        onClearJokersFromPitch && (
+          <JokersPopover
+            playersOnPitch={playersOnPitch}
+            activeColor={activeJokerColor}
+            onChangeColor={onChangeJokerColor}
+            onToggleJoker={onToggleJokerOnPitch}
+            onClearJokers={onClearJokersFromPitch}
+          />
+        )}
 
       <div
         ref={scrollRef}

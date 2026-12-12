@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, BookOpen, Save, Trash2, PlayCircle, Sparkles, FileText, Crown } from 'lucide-react';
+import { X, BookOpen, Save, Trash2, PlayCircle, Sparkles, FileText, Crown, Check } from 'lucide-react';
 import { SavedExercise, TeamAppearance } from '../../types/tactical';
 import { useAuth } from '../../context/AuthContext';
 import { FREE_PLAN_LIMITS } from '../../types/subscription';
@@ -12,6 +12,7 @@ interface LibraryModalProps {
   teamAppearance: TeamAppearance;
   playerPhotos?: Readonly<Record<string, string>>;
   onSaveCurrentBoard: (titulo: string, objetivo: string) => Promise<boolean> | boolean | void;
+  onOverwriteExercise?: (id: string) => void;
   onLoadExercise: (exercise: SavedExercise) => void;
   onDeleteExercise: (id: string) => void;
 }
@@ -23,6 +24,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   teamAppearance,
   playerPhotos,
   onSaveCurrentBoard,
+  onOverwriteExercise,
   onLoadExercise,
   onDeleteExercise,
 }) => {
@@ -30,6 +32,7 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
   const [newTitle, setNewTitle] = useState('');
   const [newObjective, setNewObjective] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [updatedId, setUpdatedId] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -173,6 +176,31 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                       >
                         <PlayCircle className="w-3.5 h-3.5" /> Cargar
                       </button>
+                      {onOverwriteExercise && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onOverwriteExercise(ex.id);
+                            setUpdatedId(ex.id);
+                            window.setTimeout(() => {
+                              setUpdatedId((cur) => (cur === ex.id ? null : cur));
+                            }, 1600);
+                          }}
+                          aria-label={`Sobrescribir ${ex.titulo} con pizarra actual`}
+                          title="Guardar / Sobrescribir con pizarra actual"
+                          className={`min-w-[34px] min-h-[34px] px-2 py-1.5 rounded-lg border text-xs font-bold flex items-center justify-center gap-1 touch-manipulation transition-colors ${
+                            updatedId === ex.id
+                              ? 'bg-emerald-600/35 border-emerald-400 text-emerald-200'
+                              : 'bg-slate-800 hover:bg-sky-900/60 border-slate-700 hover:border-sky-500/60 text-sky-300'
+                          }`}
+                        >
+                          {updatedId === ex.id ? (
+                            <Check className="w-4 h-4 text-emerald-300" />
+                          ) : (
+                            <Save className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

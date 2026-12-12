@@ -108,6 +108,7 @@ import { FieldSelectorPopover } from './components/FieldSelectorPopover';
 import { ExportMenuPopover } from './components/ExportMenuPopover';
 import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
 import { PlayerDock } from './components/PlayerDock';
+import { JOKER_COLOR_PALETTE, JokerColorOption } from './components/JokersPopover';
 import { LeftToolbar } from './components/LeftToolbar';
 import { TimelineBar } from './components/TimelineBar';
 
@@ -240,6 +241,9 @@ export function TacticalWorkspace() {
   const [squadModalOpen, setSquadModalOpen] = useState(false);
   const [formationsModalOpen, setFormationsModalOpen] = useState(false);
   const [libraryModalOpen, setLibraryModalOpen] = useState(false);
+  const [activeJokerColor, setActiveJokerColor] = useState<JokerColorOption>(
+    JOKER_COLOR_PALETTE[0]
+  );
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
@@ -460,6 +464,67 @@ export function TacticalWorkspace() {
     },
     [currentFrame.jugadores, placeSquadPlayerAt, updateActiveFrame]
   );
+
+  const handleToggleJokerOnPitch = useCallback(
+    (index: number, color: JokerColorOption) => {
+      const jokerId = `neutral-c${index}`;
+      const sigla = `C${index}`;
+      const isMatchingJoker = (p: PitchPlayer) =>
+        p.equipo === 'neutral' &&
+        (p.id === jokerId || p.sigla === sigla || p.dorsal === index);
+
+      const existsInCurrent = currentFrame.jugadores.some(isMatchingJoker);
+      if (existsInCurrent) {
+        setBoardState((prev) => ({
+          ...prev,
+          frames: prev.frames.map((f) => ({
+            ...f,
+            jugadores: f.jugadores.filter((p) => !isMatchingJoker(p)),
+          })),
+        }));
+        return;
+      }
+
+      // Staggered spawn around the central axis so C1..C8 never stack on top of each other
+      const col = (index - 1) % 4;
+      const row = Math.floor((index - 1) / 4);
+      const spawnX = clampNormX(38 + col * 8);
+      const spawnY = clampNormY(row === 0 ? 42 : 58);
+
+      const newJoker: PitchPlayer = {
+        id: jokerId,
+        dorsal: index,
+        sigla,
+        nombre: `Comodín ${index}`,
+        equipo: 'neutral',
+        customColor: color.fill,
+        customTextColor: color.text,
+        x: spawnX,
+        y: spawnY,
+      };
+
+      setBoardState((prev) => ({
+        ...prev,
+        frames: prev.frames.map((f) =>
+          f.jugadores.some(isMatchingJoker)
+            ? f
+            : { ...f, jugadores: [...f.jugadores, { ...newJoker }] }
+        ),
+      }));
+    },
+    [currentFrame.jugadores, setBoardState]
+  );
+
+  const handleClearJokersFromPitch = useCallback(() => {
+    setBoardState((prev) => ({
+      ...prev,
+      frames: prev.frames.map((f) => ({
+        ...f,
+        jugadores: f.jugadores.filter((p) => p.equipo !== 'neutral'),
+      })),
+    }));
+    showToast('Comodines quitados de la cancha');
+  }, [setBoardState, showToast]);
 
   const addEquipmentAt = useCallback(
     (eqType: EquipmentType, x: number, y: number) => {
@@ -1255,6 +1320,28 @@ export function TacticalWorkspace() {
     return true;
   };
 
+  // Overwrite an existing saved exercise in-place with the current board state (no duplicates)
+  const handleOverwriteLibraryExercise = (id: string) => {
+    const cleanSnapshot = sanitizeBoardState(
+      JSON.parse(JSON.stringify(boardState)) as BoardState
+    );
+    const today = new Date().toISOString().slice(0, 10);
+    setLibrary((prev) =>
+      prev.map((ex) =>
+        ex.id === id
+          ? {
+              ...ex,
+              fechaCreacion: today,
+              modalidad: boardState.pitchMode,
+              boardSnapshot: cleanSnapshot,
+              escenario: undefined,
+            }
+          : ex
+      )
+    );
+    showToast('Ejercicio actualizado');
+  };
+
   // Load saved exercise from Library
   const handleLoadExerciseFromLibrary = (ex: SavedExercise) => {
     if (ex.boardSnapshot) {
@@ -1576,6 +1663,10 @@ export function TacticalWorkspace() {
             onStartDragPlayer={handleStartDragPlayer}
             onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
             onOpenSquadModal={handleOpenSquadModal}
+            activeJokerColor={activeJokerColor}
+            onChangeJokerColor={setActiveJokerColor}
+            onToggleJokerOnPitch={handleToggleJokerOnPitch}
+            onClearJokersFromPitch={handleClearJokersFromPitch}
           />
 
           {/* Central Tactical Pitch Container (2D SVG / Real-Time 3D WebGL) */}
@@ -2110,6 +2201,7 @@ export function TacticalWorkspace() {
             teamAppearance={boardState.teamAppearance}
             playerPhotos={playerPhotos}
             onSaveCurrentBoard={handleSaveManualToLibrary}
+            onOverwriteExercise={handleOverwriteLibraryExercise}
             onLoadExercise={handleLoadExerciseFromLibrary}
             onDeleteExercise={(id) =>
               setLibrary((prev) => prev.filter((e) => e.id !== id))
