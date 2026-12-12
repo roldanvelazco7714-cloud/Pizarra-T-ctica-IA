@@ -38,7 +38,25 @@ export type RondoLayoutMode =
   | 'standard'
   | 'interior_vs_with_exterior'
   | 'three_rectangles_corridor'
-  | 'four_team_reduced';
+  | 'four_team_reduced'
+  | 'grid_quadrants'
+  | 'horizontal_zones';
+
+export interface GridQuadrantsSpec {
+  rows: number;
+  cols: number;
+  oppositeDiagonal: boolean;
+  perQuadrantPairs: boolean;
+  centerJoker: boolean;
+  exteriorSupportsCount: number;
+  hasExplicitNumericVs: boolean;
+}
+
+export interface HorizontalZonesSpec {
+  zoneCount: number;
+  withCenterVerticalLine: boolean;
+  withGoalkeepers: boolean;
+}
 
 export interface ColorSplitSpec {
   team: 'A' | 'B' | 'C' | 'D';
@@ -68,6 +86,8 @@ export interface RondoSpec {
   finalization: boolean;
   pitchHint: 'f11' | 'f9' | null;
   explicitPitchRequested: boolean; // true only if user explicitly asked for f11/f9/media cancha/cancha completa
+  gridSpec?: GridQuadrantsSpec;
+  horizontalZonesSpec?: HorizontalZonesSpec;
 }
 
 export interface RondoSurface {
@@ -342,12 +362,32 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   );
   const hasExplicitInsideOutside = Boolean(explicitOutMatch && explicitInMatch);
 
+  // Exclusive triggers for Matrix Grids (F x C) and Horizontal Zones (never intercept classic rondos / 3-rects)
+  const hasHorizontalZonesTrigger = /\b(?:zonas?\s+horizontales?|franjas?\s+horizontales?)\b/.test(
+    raw
+  );
+  const matrixDimMatch = raw.match(/(?<!\d)([1-6])\s*x\s*([1-6])(?!\d)/);
+  const quadrantCountMatch = raw.match(
+    /\b(4|6|8|9|12|cuatro|seis|ocho|nueve|doce)\s+cuadrantes?\b/
+  );
+  const hasGridPhrase =
+    /\b(?:cuadrado\s+dividido\s+en\s+(?:4|cuatro)|grilla\s+de)\b/.test(raw);
+  const hasValidMatrixDim =
+    matrixDimMatch !== null &&
+    parseInt(matrixDimMatch[1], 10) * parseInt(matrixDimMatch[2], 10) >= 4;
+  const hasGridTrigger =
+    !hasThreeRects &&
+    !hasHorizontalZonesTrigger &&
+    (hasValidMatrixDim || quadrantCountMatch !== null || hasGridPhrase);
+
   if (
     !hasRondoWord &&
     !hasThreeRects &&
     !hasMultiTeamReduced &&
     !hasInteriorVsWithExterior &&
-    !hasExplicitInsideOutside
+    !hasExplicitInsideOutside &&
+    !hasGridTrigger &&
+    !hasHorizontalZonesTrigger
   ) {
     return null;
   }
@@ -493,11 +533,14 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       raw
     );
 
+  const rawFullPitchWord = /\b(?:cancha\s+completa|campo\s+completo|campo\s+entero)\b/.test(raw);
   const pitchHint: 'f11' | 'f9' | null = /cancha\s*(?:de\s*)?11\b|futbol\s*11|\bf11\b/.test(raw)
     ? 'f11'
     : /cancha\s*(?:de\s*)?9\b|futbol\s*9|\bf9\b/.test(raw)
       ? 'f9'
-      : null;
+      : hasHorizontalZonesTrigger && rawFullPitchWord
+        ? 'f11'
+        : null;
 
   const explicitPitchRequested =
     pitchHint !== null ||
@@ -505,13 +548,125 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       raw
     );
 
-  const layoutMode: RondoLayoutMode = hasThreeRects
-    ? 'three_rectangles_corridor'
-    : hasInteriorVsWithExterior
-      ? 'interior_vs_with_exterior'
-      : (teamOrder.length >= 3 || hasReducedWithColorCounts) && !hasRondoWord
-        ? 'four_team_reduced'
-        : 'standard';
+  // Build isolated GridQuadrantsSpec ONLY when hasGridTrigger is true
+  let gridSpec: GridQuadrantsSpec | undefined;
+  if (hasGridTrigger) {
+    let rows = 2;
+    let cols = 2;
+    if (hasValidMatrixDim && matrixDimMatch) {
+      rows = clampInt(parseInt(matrixDimMatch[1], 10), 1, 6);
+      cols = clampInt(parseInt(matrixDimMatch[2], 10), 1, 6);
+    } else if (quadrantCountMatch) {
+      const qTok = quadrantCountMatch[1];
+      const qNum = qTok === 'doce' ? 12 : wordToNumber(qTok);
+      if (qNum === 4) {
+        rows = 2;
+        cols = 2;
+      } else if (qNum === 6) {
+        rows = 2;
+        cols = 3;
+      } else if (qNum === 8) {
+        rows = 2;
+        cols = 4;
+      } else if (qNum === 9) {
+        rows = 3;
+        cols = 3;
+      } else if (qNum === 12) {
+        rows = 3;
+        cols = 4;
+      }
+    }
+
+    const oppositeDiagonal =
+      /\b(?:cuadrantes?\s+opuestos?|en\s+diagonal|diagonales?\s+opuest[oa]s?)\b/.test(raw);
+    const perQuadrantPairs =
+      /\b(?:en\s+cada\s+cuadrante|por\s+cuadrante|repartidos?\s+en\s+los\s+cuadrantes?)\b/.test(raw);
+    const centerJoker =
+      /\b(?:comodin(?:es)?\s+(?:en\s+el\s+centro|en\s+el\s+cruce|central)|en\s+el\s+cruce\s+central)\b/.test(
+        raw
+      );
+
+    // Capture "+ 2" jokers when written without the word "comodin" (e.g. "2v2 + 2 en 2x2")
+    if (jokers === 0 && !centerJoker) {
+      const plusNumMatch = stripped.match(/\+\s*(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\b/);
+      if (plusNumMatch) {
+        jokers = clampInt(wordToNumber(plusNumMatch[1]), 0, 6);
+      }
+    }
+
+    // Parse exterior supports count and optional colored/interleaved sequence for grids
+    const extSupportMatch = stripped.match(
+      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d{1,2})\s+(?:apoyos?|comodines?)\s+(?:por\s+fuera|afuera|exteriores?|en\s+los\s+lados)\b/
+    );
+    const exteriorSupportsCount = extSupportMatch
+      ? clampInt(wordToNumber(extSupportMatch[1]), 0, 12)
+      : /\b(?:comodines?\s+en\s+los\s+lados|apoyos?\s+(?:por\s+fuera|afuera))\b/.test(raw)
+        ? Math.max(jokers, 4)
+        : 0;
+
+    if (exteriorColoredSequence.length === 0) {
+      const exteriorTailMatch = raw.match(/(?:por\s+fuera|afuera|en\s+los\s+lados)(.*)$/);
+      const exteriorTail = exteriorTailMatch ? exteriorTailMatch[1] : '';
+      const colorCountRegex =
+        /\b(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\s+(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\b/g;
+      const extCounts: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }> = [];
+      let extMatch: RegExpExecArray | null;
+      while ((extMatch = colorCountRegex.exec(exteriorTail)) !== null) {
+        const t = colorTokenToTeam(extMatch[2]);
+        if (!t) continue;
+        extCounts.push({ team: t, count: clampInt(wordToNumber(extMatch[1]), 1, 6) });
+      }
+      if (extCounts.length > 0) {
+        const interleaved =
+          /\b(?:intercalad[oa]s?|alternad[oa]s?|un\s+azul\s+un[oa]?\s+rojo|un[oa]?\s+rojo\s+un\s+azul)\b/.test(
+            raw
+          );
+        exteriorColoredSequence = buildExteriorColoredSequence(extCounts, interleaved);
+      }
+    }
+
+    gridSpec = {
+      rows,
+      cols,
+      oppositeDiagonal,
+      perQuadrantPairs,
+      centerJoker,
+      exteriorSupportsCount,
+      hasExplicitNumericVs: Boolean(countMatch),
+    };
+  }
+
+  // Build isolated HorizontalZonesSpec ONLY when hasHorizontalZonesTrigger is true
+  let horizontalZonesSpec: HorizontalZonesSpec | undefined;
+  if (hasHorizontalZonesTrigger) {
+    const zMatch = raw.match(
+      /\b(dos|tres|cuatro|cinco|[2-5])\s+(?:zonas?|franjas?)\s+horizontales?\b/
+    );
+    const zoneCount = zMatch ? clampInt(wordToNumber(zMatch[1]), 2, 5) : 3;
+    const withCenterVerticalLine =
+      /\b(?:linea\s+vertical\s+(?:al\s+|en\s+el\s+)?medio|linea\s+central\s+vertical|vertical\s+(?:al\s+|en\s+el\s+)?medio)\b/.test(
+        raw
+      );
+    const withGoalkeepers =
+      /\b(?:con\s+arqueros?|con\s+porteros?|arqueros?\s+en\s+(?:los\s+|sus\s+)?arcos?)\b/.test(raw);
+    horizontalZonesSpec = {
+      zoneCount,
+      withCenterVerticalLine,
+      withGoalkeepers,
+    };
+  }
+
+  const layoutMode: RondoLayoutMode = hasHorizontalZonesTrigger
+    ? 'horizontal_zones'
+    : hasGridTrigger
+      ? 'grid_quadrants'
+      : hasThreeRects
+        ? 'three_rectangles_corridor'
+        : hasInteriorVsWithExterior
+          ? 'interior_vs_with_exterior'
+          : (teamOrder.length >= 3 || hasReducedWithColorCounts) && !hasRondoWord
+            ? 'four_team_reduced'
+            : 'standard';
 
   return {
     layoutMode,
@@ -533,6 +688,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     finalization,
     pitchHint,
     explicitPitchRequested,
+    ...(gridSpec ? { gridSpec } : {}),
+    ...(horizontalZonesSpec ? { horizontalZonesSpec } : {}),
   };
 }
 
@@ -1876,11 +2033,750 @@ function buildMultiTeamReducedFrames(
 }
 
 /**
+ * Computes exterior perimeter slots around `outerRect` offset slightly outward so exterior
+ * supports/comodines never overlap corner cones, border platos, or dashed grid lines.
+ */
+function sampleGridExteriorSlots(
+  outerRect: Vec[],
+  count: number,
+  rows: number,
+  cols: number,
+  clampAbs: (p: Vec) => Vec
+): Vec[] {
+  if (count <= 0) return [];
+  const x1 = outerRect[0].x;
+  const x2 = outerRect[1].x;
+  const y1 = outerRect[0].y;
+  const y2 = outerRect[2].y;
+  const gW = x2 - x1;
+  const gH = y2 - y1;
+  const outOffsetX = Math.max(3.6, gW * 0.06);
+  const outOffsetY = Math.max(3.8, gH * 0.065);
+
+  // Build candidate midpoints of every exterior cell edge (never on corners or border platos!)
+  const candidates: Vec[] = [];
+  for (let c = 0; c < cols; c++) {
+    candidates.push({ x: x1 + ((c + 0.5) / cols) * gW, y: y1 - outOffsetY });
+  }
+  for (let r = 0; r < rows; r++) {
+    candidates.push({ x: x2 + outOffsetX, y: y1 + ((r + 0.5) / rows) * gH });
+  }
+  for (let c = cols - 1; c >= 0; c--) {
+    candidates.push({ x: x1 + ((c + 0.5) / cols) * gW, y: y2 + outOffsetY });
+  }
+  for (let r = rows - 1; r >= 0; r--) {
+    candidates.push({ x: x1 - outOffsetX, y: y1 + ((r + 0.5) / rows) * gH });
+  }
+
+  if (count <= candidates.length) {
+    const picked: Vec[] = [];
+    const step = candidates.length / count;
+    for (let i = 0; i < count; i++) {
+      const idx = Math.floor(i * step) % candidates.length;
+      picked.push(clampAbs(candidates[idx]));
+    }
+    return picked;
+  }
+
+  // Fallback for very high exterior counts: sample expanded perimeter
+  const expanded = makeRectPolygon(
+    x1 - outOffsetX,
+    y1 - outOffsetY,
+    x2 + outOffsetX,
+    y2 + outOffsetY
+  );
+  return samplePerimeter(expanded, count, false).map(clampAbs);
+}
+
+/**
+ * Isolated helper for Matrix Quadrant Grids (F x C: 2x2, 3x3, 3x4, etc.).
+ * - 4 corner cones + small border platos at internal grid intersections.
+ * - Dashed internal dividing lines for F rows and C columns.
+ * - Exact 1..N per-team counts (zero filler), >= 8% margin inside each cell.
+ * - Supports opposite-diagonal placement, per-quadrant pairs, center joker, and exterior supports.
+ */
+function buildGridQuadrantsFrames(
+  spec: RondoSpec,
+  options: RondoBuildOptions
+): RondoBuildResult {
+  const g = spec.gridSpec ?? {
+    rows: 2,
+    cols: 2,
+    oppositeDiagonal: false,
+    perQuadrantPairs: false,
+    centerJoker: false,
+    exteriorSupportsCount: 0,
+    hasExplicitNumericVs: false,
+  };
+  const { rows, cols } = g;
+  const totalCells = rows * cols;
+  const s = options.surface;
+  const W = s.maxX - s.minX;
+  const H = s.maxY - s.minY;
+  const clampAbs = (p: Vec): Vec => ({
+    x: clampNum(p.x, s.minX, s.maxX),
+    y: clampNum(p.y, s.minY, s.maxY),
+  });
+
+  const hasExteriorPlayers =
+    spec.exteriorColoredSequence.length > 0 ||
+    g.exteriorSupportsCount > 0 ||
+    (spec.jokers > 0 && !g.centerJoker);
+
+  const padX = hasExteriorPlayers ? W * 0.14 : W * 0.08;
+  const padY = hasExteriorPlayers ? H * 0.14 : H * 0.08;
+  const gx1 = s.minX + padX;
+  const gx2 = s.maxX - padX;
+  const gy1 = s.minY + padY;
+  const gy2 = s.maxY - padY;
+  const gW = gx2 - gx1;
+  const gH = gy2 - gy1;
+  const outerRect = makeRectPolygon(gx1, gy1, gx2, gy2);
+  const center: Vec = { x: (gx1 + gx2) / 2, y: (gy1 + gy2) / 2 };
+
+  const cellRectAt = (r: number, c: number): Vec[] =>
+    makeRectPolygon(
+      gx1 + (c / cols) * gW,
+      gy1 + (r / rows) * gH,
+      gx1 + ((c + 1) / cols) * gW,
+      gy1 + ((r + 1) / rows) * gH
+    );
+
+  const cellBoundsAt = (r: number, c: number) => {
+    const cw = gW / cols;
+    const ch = gH / rows;
+    const mx = cw * 0.12;
+    const my = ch * 0.12;
+    return {
+      minX: gx1 + c * cw + mx,
+      maxX: gx1 + (c + 1) * cw - mx,
+      minY: gy1 + r * ch + my,
+      maxY: gy1 + (r + 1) * ch - my,
+    };
+  };
+
+  // Resolve exact interior team counts (1..N per color, never extra filler)
+  const teamA: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[0] ?? 'A';
+  const teamB: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[1] ?? (teamA === 'A' ? 'B' : 'A');
+
+  let countA = spec.outer;
+  let countB = spec.inner;
+  if (spec.interiorTeams.length >= 2) {
+    countA = spec.interiorTeams[0].count;
+    countB = spec.interiorTeams[1].count;
+  } else if (g.hasExplicitNumericVs) {
+    countA = spec.outer;
+    countB = spec.inner;
+  } else if (g.perQuadrantPairs) {
+    const splitA = spec.colorSplits[teamA]?.total ?? 0;
+    const splitB = spec.colorSplits[teamB]?.total ?? 0;
+    const isOnePerCell = (splitA <= 1 && splitB <= 1) || (splitA === 0 && splitB === 0);
+    countA = isOnePerCell ? totalCells : Math.max(1, splitA);
+    countB = isOnePerCell ? totalCells : Math.max(1, splitB);
+  } else if (Object.keys(spec.colorSplits).length > 0) {
+    countA = spec.colorSplits[teamA]?.total ?? spec.outer;
+    countB = spec.colorSplits[teamB]?.total ?? spec.inner;
+  }
+
+  const { metas, orderedIds, register } = buildMetaRegistry();
+
+  const teamAIds = Array.from({ length: countA }, (_, i) => {
+    const id = `${teamA}-grid-${i + 1}`;
+    register(id, teamA);
+    return id;
+  });
+  const teamBIds = Array.from({ length: countB }, (_, i) => {
+    const id = `${teamB}-grid-${i + 1}`;
+    register(id, teamB);
+    return id;
+  });
+
+  // Center joker ("1 comodín en el centro" / "en el cruce central")
+  const centerJokerIds: string[] = [];
+  if (g.centerJoker) {
+    const id = 'N-grid-center-1';
+    register(id, 'neutral');
+    centerJokerIds.push(id);
+  }
+
+  // Exterior supports / jokers
+  const exteriorEntries: Array<{ id: string; team: PitchTeamId }> = [];
+  if (spec.exteriorColoredSequence.length > 0) {
+    spec.exteriorColoredSequence.forEach((team, idx) => {
+      const id = `${team}-gext-${idx + 1}`;
+      register(id, team);
+      exteriorEntries.push({ id, team });
+    });
+  } else {
+    const extCount =
+      g.exteriorSupportsCount > 0
+        ? g.exteriorSupportsCount
+        : g.centerJoker
+          ? Math.max(0, spec.jokers - 1)
+          : spec.jokers;
+    for (let j = 0; j < extCount; j++) {
+      const id = `N-gext-${j + 1}`;
+      register(id, 'neutral');
+      exteriorEntries.push({ id, team: 'neutral' });
+    }
+  }
+
+  // Assign each interior player to a cell (r, c)
+  const playerCell = new Map<string, { r: number; c: number }>();
+  const cellGroups = new Map<string, string[]>();
+  const assignToCell = (id: string, r: number, c: number) => {
+    playerCell.set(id, { r, c });
+    const key = `${r},${c}`;
+    const list = cellGroups.get(key) ?? [];
+    list.push(id);
+    cellGroups.set(key, list);
+  };
+
+  if (g.oppositeDiagonal) {
+    // Top-right (0, cols - 1) and bottom-left (rows - 1, 0), leaving other cells free for runs
+    const diagCells: Array<{ r: number; c: number }> = [
+      { r: 0, c: cols - 1 },
+      { r: rows - 1, c: 0 },
+    ];
+    teamAIds.forEach((id, i) => {
+      const cell = diagCells[i % 2];
+      assignToCell(id, cell.r, cell.c);
+    });
+    teamBIds.forEach((id, i) => {
+      const cell = diagCells[i % 2];
+      assignToCell(id, cell.r, cell.c);
+    });
+  } else {
+    // Cell-by-cell distribution across all F x C quadrants (1 pair per cell until N is reached)
+    const allCells: Array<{ r: number; c: number }> = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        allCells.push({ r, c });
+      }
+    }
+    teamAIds.forEach((id, i) => {
+      const cell = allCells[i % allCells.length];
+      assignToCell(id, cell.r, cell.c);
+    });
+    teamBIds.forEach((id, i) => {
+      const cell = allCells[i % allCells.length];
+      assignToCell(id, cell.r, cell.c);
+    });
+  }
+
+  // Compute base positions strictly inside each assigned cell (>= 14% inner margin)
+  const basePos = new Map<string, Vec>();
+  cellGroups.forEach((ids, key) => {
+    const [rStr, cStr] = key.split(',');
+    const r = parseInt(rStr, 10);
+    const c = parseInt(cStr, 10);
+    const rect = cellRectAt(r, c);
+    const slots = distributeInsideRect(rect, ids.length, 0.16, (r + c) % 2);
+    ids.forEach((id, idx) => {
+      basePos.set(id, slots[idx] ?? center);
+    });
+  });
+
+  const exteriorSlots = sampleGridExteriorSlots(
+    outerRect,
+    exteriorEntries.length,
+    rows,
+    cols,
+    clampAbs
+  );
+
+  // Build realistic passing sequence across interior teamA + compatible exterior supports / center joker
+  const passPool: string[] = [...teamAIds];
+  if (centerJokerIds.length > 0) passPool.push(...centerJokerIds);
+  exteriorEntries.forEach((e) => {
+    if (e.team === 'neutral' || e.team === teamA) {
+      passPool.push(e.id);
+    }
+  });
+
+  const frameCount = 6;
+  const freeDiagCells: Array<{ r: number; c: number }> = [
+    { r: 0, c: 0 },
+    { r: rows - 1, c: cols - 1 },
+  ];
+
+  const snapshots: Snapshot[] = Array.from({ length: frameCount }, (_, k) => {
+    const players = new Map<string, Vec>();
+
+    exteriorEntries.forEach((entry, idx) => {
+      players.set(entry.id, clampAbs(exteriorSlots[idx] ?? center));
+    });
+
+    centerJokerIds.forEach((id) => {
+      const offsetX = k % 2 === 0 ? 2.6 : -2.6;
+      const offsetY = k % 3 === 1 ? 2.4 : -2.4;
+      players.set(id, clampAbs({ x: center.x + offsetX, y: center.y + offsetY }));
+    });
+
+    const holderId = passPool[k % Math.max(1, passPool.length)] ?? teamAIds[0];
+
+    teamAIds.forEach((id, i) => {
+      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
+      const base = basePos.get(id) ?? center;
+      if (g.oppositeDiagonal && k >= 2 && i === k % teamAIds.length && freeDiagCells.length > 0) {
+        // Off-the-ball desmarque into one of the free diagonal quadrants
+        const target = freeDiagCells[k % freeDiagCells.length];
+        const targetRect = cellRectAt(target.r, target.c);
+        const targetPos = distributeInsideRect(targetRect, 1, 0.2, 0)[0] ?? base;
+        players.set(id, clampAbs(targetPos));
+      } else {
+        const bounds = cellBoundsAt(cell.r, cell.c);
+        const dx = (k % 2 === 0 ? 0.9 : -0.9) * (i % 2 === 0 ? 1 : -1);
+        const dy = (k % 3 === 1 ? 0.9 : -0.7) * (i % 2 === 0 ? -1 : 1);
+        players.set(id, {
+          x: clampNum(base.x + dx, bounds.minX, bounds.maxX),
+          y: clampNum(base.y + dy, bounds.minY, bounds.maxY),
+        });
+      }
+    });
+
+    const prelimBall = players.get(holderId) ?? center;
+    teamBIds.forEach((id, i) => {
+      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
+      const bounds = cellBoundsAt(cell.r, cell.c);
+      const base = basePos.get(id) ?? center;
+      const shifted = vLerp(base, prelimBall, i === 0 ? 0.24 : 0.14);
+      players.set(id, {
+        x: clampNum(shifted.x, bounds.minX, bounds.maxX),
+        y: clampNum(shifted.y, bounds.minY, bounds.maxY),
+      });
+    });
+
+    // Separate players inside each cell so nobody overlaps
+    cellGroups.forEach((ids, key) => {
+      const [rStr, cStr] = key.split(',');
+      const bounds = cellBoundsAt(parseInt(rStr, 10), parseInt(cStr, 10));
+      separateInsideBounds(players, ids, bounds, Math.min(4.6, (bounds.maxX - bounds.minX) * 0.45));
+    });
+
+    const realBallPos = players.get(holderId) ?? center;
+    return { players, balls: [{ ...realBallPos }] };
+  });
+
+  // Equipment: 4 corner cones + small platos at border intersections
+  const equipment: PitchEquipment[] = [];
+  outerRect.forEach((pt, v) => {
+    equipment.push({
+      id: `ai-grid-cone-${v}`,
+      tipo: 'cono',
+      x: Number(pt.x.toFixed(2)),
+      y: Number(pt.y.toFixed(2)),
+      color: '#f97316',
+      rotation: 0,
+      scale: 0.85,
+    });
+  });
+  for (let c = 1; c < cols; c++) {
+    const x = gx1 + (c / cols) * gW;
+    equipment.push(
+      {
+        id: `ai-grid-plato-top-${c}`,
+        tipo: 'plato',
+        x: Number(x.toFixed(2)),
+        y: Number(gy1.toFixed(2)),
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      },
+      {
+        id: `ai-grid-plato-bot-${c}`,
+        tipo: 'plato',
+        x: Number(x.toFixed(2)),
+        y: Number(gy2.toFixed(2)),
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      }
+    );
+  }
+  for (let r = 1; r < rows; r++) {
+    const y = gy1 + (r / rows) * gH;
+    equipment.push(
+      {
+        id: `ai-grid-plato-left-${r}`,
+        tipo: 'plato',
+        x: Number(gx1.toFixed(2)),
+        y: Number(y.toFixed(2)),
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      },
+      {
+        id: `ai-grid-plato-right-${r}`,
+        tipo: 'plato',
+        x: Number(gx2.toFixed(2)),
+        y: Number(y.toFixed(2)),
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      }
+    );
+  }
+
+  // Internal dashed grid dividing lines
+  const buildGridLines = (k: number): PitchArrow[] => {
+    const lines: PitchArrow[] = [];
+    for (let c = 1; c < cols; c++) {
+      const x = Number((gx1 + (c / cols) * gW).toFixed(2));
+      lines.push({
+        id: `ai-grid-vline-${k}-${c}`,
+        tipo: 'linea_discontinua',
+        x1: x,
+        y1: Number(gy1.toFixed(2)),
+        x2: x,
+        y2: Number(gy2.toFixed(2)),
+        color: '#facc15',
+      });
+    }
+    for (let r = 1; r < rows; r++) {
+      const y = Number((gy1 + (r / rows) * gH).toFixed(2));
+      lines.push({
+        id: `ai-grid-hline-${k}-${r}`,
+        tipo: 'linea_discontinua',
+        x1: Number(gx1.toFixed(2)),
+        y1: y,
+        x2: Number(gx2.toFixed(2)),
+        y2: y,
+        color: '#facc15',
+      });
+    }
+    return lines;
+  };
+
+  const frames: AnimationFrame[] = snapshots.map((snap, k) => {
+    const jugadores: PitchPlayer[] = orderedIds.map((id) => {
+      const meta = metas.get(id) as PlayerMeta;
+      const pos = clampAbs(snap.players.get(id) ?? center);
+      return {
+        id,
+        dorsal: meta.dorsal,
+        nombre: formatTeamPlayerName(meta.equipo, meta.dorsal),
+        equipo: meta.equipo,
+        ...(meta.customColor ? { customColor: meta.customColor } : {}),
+        ...(meta.customTextColor ? { customTextColor: meta.customTextColor } : {}),
+        ...(meta.sigla ? { sigla: meta.sigla } : {}),
+        x: Number(pos.x.toFixed(2)),
+        y: Number(pos.y.toFixed(2)),
+      };
+    });
+    const pelotas: PitchBall[] = snap.balls.map((b, m) => ({
+      id: `ai-ball-${m}`,
+      x: Number(clampAbs(b).x.toFixed(2)),
+      y: Number(clampAbs(b).y.toFixed(2)),
+    }));
+    return {
+      id: `ai-frame-${k}`,
+      paso: k + 1,
+      jugadores,
+      pelotas,
+      flechas: [...buildGridLines(k), ...buildPassArrowsFromSnapshots(snapshots, k, clampAbs)],
+      zonas: [makeZoneFromPoints(`ai-grid-zone-${k}`, outerRect, '#facc15', 0.06)],
+      textos: [],
+    };
+  });
+
+  const totalNeutral = centerJokerIds.length + exteriorEntries.filter((e) => e.team === 'neutral').length;
+  const summary = `Grilla ${rows}x${cols} (${totalCells} cuadrantes) — ${countA}v${countB}${
+    totalNeutral > 0 ? ` + ${totalNeutral} ${totalNeutral === 1 ? 'comodín' : 'comodines'}` : ''
+  }`;
+  return { frames, equipment, summary };
+}
+
+/**
+ * Isolated helper for Horizontal Zones / Bands across the pitch (e.g. 3 or 4 horizontal zones
+ * on full pitch with optional center vertical line and both goalkeepers preserved).
+ */
+function buildHorizontalZonesFrames(
+  spec: RondoSpec,
+  options: RondoBuildOptions
+): RondoBuildResult {
+  const hz = spec.horizontalZonesSpec ?? {
+    zoneCount: 3,
+    withCenterVerticalLine: false,
+    withGoalkeepers: false,
+  };
+  const s = options.surface;
+  const W = s.maxX - s.minX;
+  const H = s.maxY - s.minY;
+  const midX = (s.minX + s.maxX) / 2;
+  const clampAbs = (p: Vec): Vec => ({
+    x: clampNum(p.x, s.minX, s.maxX),
+    y: clampNum(p.y, s.minY, s.maxY),
+  });
+
+  const teamA: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[0] ?? 'A';
+  const teamB: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[1] ?? (teamA === 'A' ? 'B' : 'A');
+
+  // Exact outfield counts (1..N per color)
+  const rawA = spec.colorSplits[teamA]?.total ?? spec.outer;
+  const rawB = spec.colorSplits[teamB]?.total ?? spec.inner;
+  const outfieldA = Math.max(1, hz.withGoalkeepers && rawA >= 11 ? 10 : rawA);
+  const outfieldB = Math.max(1, hz.withGoalkeepers && rawB >= 11 ? 10 : rawB);
+
+  const { metas, orderedIds, register } = buildMetaRegistry();
+  const gkIds = new Set<string>();
+
+  let gkAId: string | null = null;
+  let gkBId: string | null = null;
+  if (hz.withGoalkeepers) {
+    gkAId = `${teamA}-hz-gk`;
+    register(gkAId, teamA);
+    gkIds.add(gkAId);
+    gkBId = `${teamB}-hz-gk`;
+    register(gkBId, teamB);
+    gkIds.add(gkBId);
+  }
+
+  const teamAIds = Array.from({ length: outfieldA }, (_, i) => {
+    const id = `${teamA}-hz-${i + 1}`;
+    register(id, teamA);
+    return id;
+  });
+  const teamBIds = Array.from({ length: outfieldB }, (_, i) => {
+    const id = `${teamB}-hz-${i + 1}`;
+    register(id, teamB);
+    return id;
+  });
+  const jokerIds = Array.from({ length: spec.jokers + spec.insideJokers }, (_, j) => {
+    const id = `N-hz-c-${j + 1}`;
+    register(id, 'neutral');
+    return id;
+  });
+
+  // Band rects for Team A (left-to-center) and Team B (center-to-right)
+  const bandH = H / hz.zoneCount;
+  const bandRectFor = (bandIdx: number, side: 'left' | 'right' | 'center'): Vec[] => {
+    const y1 = s.minY + bandIdx * bandH;
+    const y2 = s.minY + (bandIdx + 1) * bandH;
+    if (side === 'left') {
+      return makeRectPolygon(s.minX + W * 0.12, y1, s.minX + W * 0.56, y2);
+    }
+    if (side === 'right') {
+      return makeRectPolygon(s.minX + W * 0.44, y1, s.maxX - W * 0.12, y2);
+    }
+    return makeRectPolygon(s.minX + W * 0.35, y1, s.minX + W * 0.65, y2);
+  };
+
+  const basePos = new Map<string, Vec>();
+  const playerBand = new Map<string, number>();
+
+  const distributeTeamAcrossBands = (ids: string[], side: 'left' | 'right') => {
+    const buckets: string[][] = Array.from({ length: hz.zoneCount }, () => []);
+    ids.forEach((id, i) => {
+      const bIdx = i % hz.zoneCount;
+      buckets[bIdx].push(id);
+      playerBand.set(id, bIdx);
+    });
+    buckets.forEach((bucket, bIdx) => {
+      if (bucket.length === 0) return;
+      const rect = bandRectFor(bIdx, side);
+      const slots = distributeInsideRect(rect, bucket.length, 0.14, side === 'left' ? 0 : 1);
+      bucket.forEach((id, idx) => {
+        basePos.set(id, slots[idx] ?? { x: midX, y: 50 });
+      });
+    });
+  };
+
+  distributeTeamAcrossBands(teamAIds, 'left');
+  distributeTeamAcrossBands(teamBIds, 'right');
+
+  jokerIds.forEach((id, j) => {
+    const bIdx = Math.floor(hz.zoneCount / 2);
+    playerBand.set(id, bIdx);
+    const rect = bandRectFor(bIdx, 'center');
+    const slots = distributeInsideRect(rect, jokerIds.length, 0.16, 0);
+    basePos.set(id, slots[j] ?? { x: midX, y: 50 });
+  });
+
+  const passPool: string[] = [
+    ...(gkAId ? [gkAId] : []),
+    ...teamAIds,
+    ...jokerIds,
+  ];
+
+  const frameCount = 6;
+  const snapshots: Snapshot[] = Array.from({ length: frameCount }, (_, k) => {
+    const players = new Map<string, Vec>();
+
+    if (gkAId) {
+      players.set(gkAId, clampAbs({ x: s.minX + 3.2, y: 50 }));
+    }
+    if (gkBId) {
+      players.set(gkBId, clampAbs({ x: s.maxX - 3.2, y: 50 }));
+    }
+
+    const holderId = passPool[k % Math.max(1, passPool.length)] ?? teamAIds[0];
+
+    teamAIds.forEach((id, i) => {
+      const bIdx = playerBand.get(id) ?? 0;
+      const base = basePos.get(id) ?? { x: midX - 10, y: 50 };
+      const yMin = s.minY + bIdx * bandH + bandH * 0.12;
+      const yMax = s.minY + (bIdx + 1) * bandH - bandH * 0.12;
+      const advX = k * 1.4 + (i % 2 === 0 ? 1.0 : -0.8);
+      players.set(id, {
+        x: clampNum(base.x + advX, s.minX + 10, s.maxX - 10),
+        y: clampNum(base.y + (k % 2 === 0 ? -0.8 : 0.8), yMin, yMax),
+      });
+    });
+
+    jokerIds.forEach((id) => {
+      const bIdx = playerBand.get(id) ?? 0;
+      const base = basePos.get(id) ?? { x: midX, y: 50 };
+      const yMin = s.minY + bIdx * bandH + bandH * 0.12;
+      const yMax = s.minY + (bIdx + 1) * bandH - bandH * 0.12;
+      players.set(id, {
+        x: clampNum(base.x + (k - 2) * 1.5, s.minX + 16, s.maxX - 16),
+        y: clampNum(base.y, yMin, yMax),
+      });
+    });
+
+    const prelimBall = players.get(holderId) ?? { x: midX, y: 50 };
+    teamBIds.forEach((id, i) => {
+      const bIdx = playerBand.get(id) ?? 0;
+      const base = basePos.get(id) ?? { x: midX + 10, y: 50 };
+      const yMin = s.minY + bIdx * bandH + bandH * 0.12;
+      const yMax = s.minY + (bIdx + 1) * bandH - bandH * 0.12;
+      const shifted = vLerp(base, prelimBall, i === 0 ? 0.22 : 0.12);
+      players.set(id, {
+        x: clampNum(shifted.x, s.minX + 10, s.maxX - 10),
+        y: clampNum(shifted.y, yMin, yMax),
+      });
+    });
+
+    separateInsideBounds(
+      players,
+      [...teamAIds, ...teamBIds, ...jokerIds],
+      { minX: s.minX + 8, maxX: s.maxX - 8, minY: s.minY + 4, maxY: s.maxY - 4 },
+      4.5
+    );
+
+    const realBallPos = players.get(holderId) ?? { x: midX, y: 50 };
+    return { players, balls: [{ ...realBallPos }] };
+  });
+
+  // Small platos on both touchlines marking each horizontal band divider
+  const equipment: PitchEquipment[] = [];
+  for (let i = 1; i < hz.zoneCount; i++) {
+    const y = Number((s.minY + i * bandH).toFixed(2));
+    equipment.push(
+      {
+        id: `ai-hz-plato-l-${i}`,
+        tipo: 'plato',
+        x: Number(s.minX.toFixed(2)),
+        y,
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      },
+      {
+        id: `ai-hz-plato-r-${i}`,
+        tipo: 'plato',
+        x: Number(s.maxX.toFixed(2)),
+        y,
+        color: '#facc15',
+        rotation: 0,
+        scale: 0.65,
+      }
+    );
+  }
+
+  const buildBandLines = (k: number): PitchArrow[] => {
+    const lines: PitchArrow[] = [];
+    for (let i = 1; i < hz.zoneCount; i++) {
+      const y = Number((s.minY + i * bandH).toFixed(2));
+      lines.push({
+        id: `ai-hz-hline-${k}-${i}`,
+        tipo: 'linea_discontinua',
+        x1: Number(s.minX.toFixed(2)),
+        y1: y,
+        x2: Number(s.maxX.toFixed(2)),
+        y2: y,
+        color: '#facc15',
+      });
+    }
+    if (hz.withCenterVerticalLine) {
+      lines.push({
+        id: `ai-hz-vline-${k}`,
+        tipo: 'linea_discontinua',
+        x1: Number(midX.toFixed(2)),
+        y1: Number(s.minY.toFixed(2)),
+        x2: Number(midX.toFixed(2)),
+        y2: Number(s.maxY.toFixed(2)),
+        color: '#facc15',
+      });
+    }
+    return lines;
+  };
+
+  const bandColors = ['#38bdf8', '#facc15', '#34d399', '#a78bfa', '#f97316'];
+  const frames: AnimationFrame[] = snapshots.map((snap, k) => {
+    const jugadores: PitchPlayer[] = orderedIds.map((id) => {
+      const meta = metas.get(id) as PlayerMeta;
+      const isGk = gkIds.has(id);
+      const pos = clampAbs(snap.players.get(id) ?? { x: midX, y: 50 });
+      return {
+        id,
+        dorsal: meta.dorsal,
+        nombre: isGk
+          ? `Arquero ${meta.equipo}`
+          : formatTeamPlayerName(meta.equipo, meta.dorsal),
+        ...(isGk ? { posicion: 'POR' } : {}),
+        equipo: meta.equipo,
+        ...(meta.customColor ? { customColor: meta.customColor } : {}),
+        ...(meta.customTextColor ? { customTextColor: meta.customTextColor } : {}),
+        ...(meta.sigla ? { sigla: meta.sigla } : {}),
+        x: Number(pos.x.toFixed(2)),
+        y: Number(pos.y.toFixed(2)),
+      };
+    });
+    const pelotas: PitchBall[] = snap.balls.map((b, m) => ({
+      id: `ai-ball-${m}`,
+      x: Number(clampAbs(b).x.toFixed(2)),
+      y: Number(clampAbs(b).y.toFixed(2)),
+    }));
+    const zonas: PitchZone[] = Array.from({ length: hz.zoneCount }, (_, i) => {
+      const rect = makeRectPolygon(s.minX, s.minY + i * bandH, s.maxX, s.minY + (i + 1) * bandH);
+      return makeZoneFromPoints(
+        `ai-hz-band-${k}-${i}`,
+        rect,
+        bandColors[i % bandColors.length],
+        0.04
+      );
+    });
+    return {
+      id: `ai-frame-${k}`,
+      paso: k + 1,
+      jugadores,
+      pelotas,
+      flechas: [...buildBandLines(k), ...buildPassArrowsFromSnapshots(snapshots, k, clampAbs)],
+      zonas,
+      textos: [],
+    };
+  });
+
+  const summary = `${hz.zoneCount} zonas horizontales${
+    hz.withCenterVerticalLine ? ' + línea vertical central' : ''
+  }${hz.withGoalkeepers ? ' (con arqueros)' : ''}`;
+  return { frames, equipment, summary };
+}
+
+/**
  * Builds a complete multi-rondo or multizone reduced-space animation (up to 6 simultaneous
  * circuits, up to 4 teams + orange neutral jokers) with exact per-team counts, cones
  * strictly at vertices, and ball/pass arrows anchored to real player coordinates.
  */
 export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): RondoBuildResult {
+  if (spec.layoutMode === 'grid_quadrants') {
+    return buildGridQuadrantsFrames(spec, options);
+  }
+  if (spec.layoutMode === 'horizontal_zones') {
+    return buildHorizontalZonesFrames(spec, options);
+  }
   if (spec.layoutMode === 'three_rectangles_corridor') {
     return buildThreeRectanglesCorridorFrames(spec, options);
   }
