@@ -168,7 +168,7 @@ export function buildCompactBoardSnapshot(boardState: BoardState): CompactBoardS
       color: eq.color,
       ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
     })),
-    fotogramas: boardState.frames.slice(0, 20).map((fg) => ({
+    fotogramas: boardState.frames.slice(0, 30).map((fg) => ({
       paso: fg.paso,
       jugadores: fg.jugadores.map((j) => ({
         id: j.id,
@@ -505,7 +505,7 @@ function sanitizeExerciseResponse(
             ? { scale: Math.max(0.5, Math.min(2.2, Number(m.scale.toFixed(2)))) }
             : {}),
         })),
-      fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).map((fg, idx) => ({
+      fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => ({
         paso: typeof fg.paso === 'number' && Number.isFinite(fg.paso) ? fg.paso : idx + 1,
         ...(typeof fg.timestampSec === 'number' &&
         Number.isFinite(fg.timestampSec) &&
@@ -518,16 +518,24 @@ function sanitizeExerciseResponse(
           ? { duracionMs: Math.round(Math.max(400, Math.min(3200, fg.duracionMs))) }
           : {}),
         jugadores: (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
-          const rawTeam = String(j.equipo ?? 'A').trim();
+          const rawTeam = String(j.equipo ?? 'A').trim().toLowerCase();
           const team: PitchTeamId =
-            rawTeam === 'B' ||
-            rawTeam === 'C' ||
-            rawTeam === 'D' ||
-            rawTeam === 'neutral'
-              ? rawTeam
-              : 'A';
-          const dorsal =
-            typeof j.dorsal === 'number' && Number.isFinite(j.dorsal) ? j.dorsal : jIdx + 1;
+            rawTeam === 'b' || rawTeam.startsWith('roj')
+              ? 'B'
+              : rawTeam === 'c' || rawTeam.startsWith('amarill')
+                ? 'C'
+                : rawTeam === 'd' || rawTeam.startsWith('violet') || rawTeam.startsWith('morad')
+                  ? 'D'
+                  : rawTeam === 'neutral' || rawTeam.startsWith('comodin') || rawTeam.startsWith('comodín')
+                    ? 'neutral'
+                    : 'A';
+          const parsedDorsal =
+            typeof j.dorsal === 'number' && Number.isFinite(j.dorsal)
+              ? j.dorsal
+              : Number.isFinite(Number(j.dorsal))
+                ? Number(j.dorsal)
+                : jIdx + 1;
+          const dorsal = Math.max(1, Math.round(parsedDorsal));
           const nombre =
             team === 'A' || team === 'B'
               ? sanitizeAiPlayerName(j.nombre, team, dorsal)
@@ -548,6 +556,10 @@ function sanitizeExerciseResponse(
             ...(typeof j.sigla === 'string' && j.sigla.trim()
               ? { sigla: sanitizeText(j.sigla, 6) }
               : {}),
+            ...(typeof j.posicion === 'string' && j.posicion.trim()
+              ? { posicion: sanitizeText(j.posicion, 12) }
+              : {}),
+            ...(j.isGK ? { isGK: true } : {}),
             x: clampNormX(j.x),
             y: clampNormY(j.y),
           };

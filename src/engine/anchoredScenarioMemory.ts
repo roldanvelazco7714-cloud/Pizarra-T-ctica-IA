@@ -13,6 +13,7 @@ import {
 import { clampNormX, clampNormY } from '../utils/coordinates';
 
 export const ANCHORED_SCENARIO_STORAGE_KEY = 'ptia_anchored_scenario_v1';
+export const MAX_VARIANT_FRAMES = 30;
 
 export interface AnchoredPlayerSnapshot {
   id: string;
@@ -178,9 +179,13 @@ export function saveAnchoredScenarioToStorage(scenario: AnchoredScenario | null)
 export const ANCHORED_VARIANT_SYSTEM_RULE =
   'MODO VARIANTE UNIVERSAL SOBRE BASE ANCLADA: Está terminantemente PROHIBIDO cambiar el `pitchType`, mover o eliminar arcos, conos, materiales o líneas demarcadas, borrar equipos/colores o inventar jugadores extra. Debes partir exactamente de los mismos jugadores, arqueros, colores, dorsales (`1..N`) y coordenadas iniciales `(x, y)` del Paso 1 del JSON base entregado, y construir únicamente la nueva secuencia de pasos (`steps`) que resuelve la variante táctico-metodológica solicitada.';
 
+export const ANCHORED_VARIANT_ANIMATION_RULE =
+  'Genera la secuencia completa de fotogramas (`steps`) necesaria para representar toda la variante táctica descrita por el entrenador (puedes usar desde 5 hasta 30 pasos según la duración de la jugada). El `Paso 1` debe coincidir exactamente con las posiciones iniciales del JSON anclado; a partir del `Paso 2` hasta el final, debes mover fluidamente a los jugadores y el balón paso a paso para ejecutar cada pase, interceptación, cambio de zona, presión y basculación solicitada.';
+
 /**
  * Builds the enriched variant prompt sent to Gemini when `isVariantMode === true`,
- * embedding the full structural JSON of `anchoredScenario` + sequential variant index.
+ * embedding the full structural JSON of `anchoredScenario` + sequential variant index
+ * and explicit 5..30-step dynamic animation instructions.
  */
 export function buildAnchoredVariantPrompt(
   anchored: AnchoredScenario,
@@ -219,7 +224,7 @@ export function buildAnchoredVariantPrompt(
       y: p.y,
     })),
     baseStepsCount: anchored.baseSteps.length,
-    baseStepsSummary: anchored.baseSteps.slice(0, 6).map((st) => ({
+    baseStepsSummary: anchored.baseSteps.slice(0, MAX_VARIANT_FRAMES).map((st) => ({
       paso: st.paso,
       pelotas: st.pelotas.map((b) => ({ x: b.x, y: b.y })),
       flechas: st.flechas
@@ -235,9 +240,10 @@ export function buildAnchoredVariantPrompt(
 
   return [
     `[${ANCHORED_VARIANT_SYSTEM_RULE}]`,
+    `[ANIMACIÓN MULTI-FOTOGRAMA (5 A 30 PASOS)]: ${ANCHORED_VARIANT_ANIMATION_RULE}`,
     `[EJERCICIO BASE ANCLADO JSON]: ${JSON.stringify(compactBaseJson)}`,
     `[SOLICITUD DE VARIANTE ${variantNumber}]: ${cleanInstruction}`,
-    `Titula el escenario generado empezando por "Variante ${variantNumber}: ..." y genera únicamente la nueva secuencia de fotogramas (steps) respetando exactamente los ${anchored.players.length} jugadores listados.`,
+    `Titula el escenario generado empezando por "Variante ${variantNumber}: ...". Mantén exactamente los ${anchored.players.length} jugadores con sus mismos \`id\`, \`equipo\` ('A'|'B'|'C'|'D'|'neutral') y \`dorsal\` (\`1..N\`), fija el Paso 1 en las coordenadas exactas de partida y desplaza libremente jugadores y balón entre zonas desde el Paso 2 hasta el final (entre 5 y 30 fotogramas según la jugada).`,
   ].join('\n\n');
 }
 
@@ -247,16 +253,37 @@ export function buildAnchoredVariantPrompt(
  * player roster (`1..N`, colors, `isGK`, Step 1 starting positions), discarding any phantom
  * players or geometry deformations hallucinated by the AI.
  */
+function normalizeVariantTeamId(raw: unknown): PitchTeamId {
+  const s = String(raw ?? 'A').trim().toLowerCase();
+  if (s === 'b' || s.startsWith('roj')) return 'B';
+  if (s === 'c' || s.startsWith('amarill')) return 'C';
+  if (s === 'd' || s.startsWith('violet') || s.startsWith('morad')) return 'D';
+  if (s === 'neutral' || s.startsWith('comodin') || s.startsWith('comodín')) return 'neutral';
+  return 'A';
+}
+
+/**
+ * Deterministic post-response shield:
+ * - Paso 1 (index 0): inherits 100% of `anchoredScenario`'s pitchType, goals, cones, equipment,
+ *   structural lines, zones, and exact Step 1 starting positions (x, y) of `anchored.players`.
+ * - Pasos 2..30 (index >= 1): NEVER freezes outfield player or ball coordinates — allows full
+ *   tactical movement across zones (up to 30 frames) while keeping ONLY static equipment and the
+ *   exact player roster (`id`, colors, `isGK`, dorsals `1..N`, zero phantom players) immutable.
+ */
 export function shieldVariantScenarioAgainstAnchor(
   rawVariant: GeminiScenario,
   anchored: AnchoredScenario,
   variantNumber: number,
   userVariantInstruction?: string
 ): GeminiScenario {
-  const rawFrames: GeminiScenario['fotogramas'] =
-    Array.isArray(rawVariant.fotogramas) && rawVariant.fotogramas.length > 0
-      ? rawVariant.fotogramas
-      : anchored.baseSteps.map((st) => ({
+  const incomingFrames: GeminiScenario['fotogramas'] = Array.isArray(rawVariant.fotogramas)
+    ? rawVariant.fotogramas.slice(0, MAX_VARIANT_FRAMES)
+    : [];
+
+  let rawFrames: GeminiScenario['fotogramas'] =
+    incomingFrames.length >= 2
+      ? incomingFrames
+      : anchored.baseSteps.slice(0, MAX_VARIANT_FRAMES).map((st) => ({
           paso: st.paso,
           ...(typeof st.durationMs === 'number' ? { duracionMs: st.durationMs } : {}),
           jugadores: st.jugadores.map((j) => ({
@@ -281,9 +308,51 @@ export function shieldVariantScenarioAgainstAnchor(
           textos: st.textos || [],
         }));
 
+  // Guarantee at least 6 dynamic steps if both incoming and baseSteps had < 2 frames
+  if (rawFrames.length < 2 && anchored.players.length > 0) {
+    const stepCount = 6;
+    const outfield = anchored.players.filter((p) => !p.isGK);
+    rawFrames = Array.from({ length: stepCount }, (_, k) => {
+      const holder = outfield[k % Math.max(1, outfield.length)] ?? anchored.players[0];
+      const nextHolder = outfield[(k + 1) % Math.max(1, outfield.length)] ?? holder;
+      const shiftX = k === 0 ? 0 : (k % 2 === 0 ? -4 : 4);
+      const shiftY = k === 0 ? 0 : (k % 3 === 1 ? -3.5 : 3.5);
+      const bx = clampNormX(holder.x + shiftX);
+      const by = clampNormY(holder.y + shiftY);
+      const nx = clampNormX(nextHolder.x - shiftX * 0.5);
+      const ny = clampNormY(nextHolder.y - shiftY * 0.5);
+      return {
+        paso: k + 1,
+        jugadores: anchored.players.map((p, idx) => ({
+          id: p.id,
+          dorsal: p.dorsal,
+          nombre: p.nombre,
+          equipo: p.equipo,
+          x: p.isGK || k === 0 ? p.x : clampNormX(p.x + (idx % 2 === 0 ? shiftX : -shiftX * 0.7)),
+          y: p.isGK || k === 0 ? p.y : clampNormY(p.y + (idx % 2 === 0 ? shiftY : -shiftY * 0.7)),
+        })),
+        pelotas: [{ x: bx, y: by }],
+        flechas:
+          k < stepCount - 1
+            ? [{ tipo: 'pase' as const, x1: bx, y1: by, x2: nx, y2: ny, color: '#ffffff' }]
+            : [],
+        textos: [],
+      };
+    });
+  }
+
   const prevCoords = new Map<string, { x: number; y: number }>(
     anchored.players.map((p) => [p.id, { x: p.x, y: p.y }])
   );
+
+  // Precompute per-team ordinal index of each anchored player for resilient matching
+  const teamOrdinalMap = new Map<string, number>();
+  const teamCounter: Partial<Record<PitchTeamId, number>> = {};
+  anchored.players.forEach((p) => {
+    const idx = teamCounter[p.equipo] ?? 0;
+    teamOrdinalMap.set(p.id, idx);
+    teamCounter[p.equipo] = idx + 1;
+  });
 
   const structuralArrows = anchored.lines.map((l) => ({
     tipo: l.tipo,
@@ -307,24 +376,43 @@ export function shieldVariantScenarioAgainstAnchor(
 
   const shieldedFrames: GeminiScenario['fotogramas'] = rawFrames.map((fg, frameIdx) => {
     const rawPlayers = Array.isArray(fg.jugadores) ? fg.jugadores : [];
-    const byId = new Map(rawPlayers.map((rp) => [rp.id, rp]));
-    const byTeamDorsal = new Map(
-      rawPlayers.map((rp) => [`${rp.equipo}:${rp.dorsal}`, rp])
-    );
+    const byId = new Map<string, (typeof rawPlayers)[number]>();
+    const byTeamDorsal = new Map<string, (typeof rawPlayers)[number]>();
+    const byTeamList = new Map<PitchTeamId, Array<(typeof rawPlayers)[number]>>();
 
-    // Strictly map ONLY anchored.players (1..N), discarding any phantom players invented by AI
+    rawPlayers.forEach((rp) => {
+      const team = normalizeVariantTeamId(rp.equipo);
+      const dorsalNum = Number(rp.dorsal);
+      if (rp.id) byId.set(rp.id, rp);
+      if (Number.isFinite(dorsalNum)) {
+        byTeamDorsal.set(`${team}:${Math.round(dorsalNum)}`, rp);
+      }
+      const list = byTeamList.get(team) ?? [];
+      list.push(rp);
+      byTeamList.set(team, list);
+    });
+
+    // Strictly map ONLY anchored.players (1..N), discarding any phantom players invented by AI.
+    // Paso 1 (frameIdx === 0) locks to exact base starting coords; Pasos 2..30 move freely!
     const shieldedPlayers = anchored.players.map((baseP) => {
       const prev = prevCoords.get(baseP.id) ?? { x: baseP.x, y: baseP.y };
       let nextX = baseP.x;
       let nextY = baseP.y;
 
       if (frameIdx > 0) {
+        const ordinal = teamOrdinalMap.get(baseP.id) ?? 0;
+        const teamCandidates = byTeamList.get(baseP.equipo);
         const match =
-          byId.get(baseP.id) ?? byTeamDorsal.get(`${baseP.equipo}:${baseP.dorsal}`);
+          byId.get(baseP.id) ??
+          byTeamDorsal.get(`${baseP.equipo}:${baseP.dorsal}`) ??
+          (teamCandidates && teamCandidates.length === teamCounter[baseP.equipo]
+            ? teamCandidates[ordinal]
+            : undefined);
+
         if (match && Number.isFinite(match.x) && Number.isFinite(match.y)) {
           nextX = clampNormX(match.x);
           nextY = clampNormY(match.y);
-          // Keep goalkeepers tethered near their anchored goal area
+          // Keep goalkeepers tethered near their anchored goal area while outfield moves freely
           if (baseP.isGK) {
             const dx = nextX - baseP.x;
             const dy = nextY - baseP.y;
@@ -563,10 +651,12 @@ export function compileAnchoredVariantToBoardState(
       ...(typeof m.scale === 'number' ? { scale: m.scale } : {}),
     }));
 
-  const frames: AnimationFrame[] = (scenario.fotogramas || []).map((fg, k) => ({
-    id: `anchored-frame-${k}`,
-    paso: k + 1,
-    ...(typeof fg.duracionMs === 'number' ? { durationMs: fg.duracionMs } : {}),
+  const frames: AnimationFrame[] = (scenario.fotogramas || [])
+    .slice(0, MAX_VARIANT_FRAMES)
+    .map((fg, k) => ({
+      id: `anchored-frame-${k}`,
+      paso: k + 1,
+      durationMs: typeof fg.duracionMs === 'number' && fg.duracionMs > 0 ? fg.duracionMs : 1300,
     jugadores: (fg.jugadores || []).map((j, jIdx) => ({
       id: j.id || `${j.equipo}-v-${jIdx + 1}`,
       dorsal: j.dorsal,

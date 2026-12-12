@@ -1181,8 +1181,8 @@ export function TacticalWorkspace() {
       }
       stopPlayback();
       setSelectedItem(null);
-      setBoardState((prev) =>
-        compileAiScenarioToBoardState(scenario, {
+      setBoardState((prev) => {
+        const nextBoard = compileAiScenarioToBoardState(scenario, {
           activePitchMode: prev.pitchMode,
           isPitchFlipped: Boolean(prev.isPitchFlipped),
           showThirdsZones: Boolean(prev.showThirdsZones),
@@ -1190,8 +1190,13 @@ export function TacticalWorkspace() {
           tacticalPrompt: scenario.tacticalPrompt,
           existingEquipment: prev.equipment,
           teamAppearance: prev.teamAppearance,
-        })
-      );
+        });
+        return {
+          ...nextBoard,
+          boardMode: nextBoard.frames.length >= 2 ? 'animation' : 'static',
+          activeFrameIndex: 0,
+        };
+      });
       showToast(`Escenario "${scenario.nombre}" cargado en la pizarra`);
     },
     [stopPlayback, showToast]
