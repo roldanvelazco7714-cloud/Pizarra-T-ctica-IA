@@ -153,11 +153,17 @@ export const LibraryModal: React.FC<LibraryModalProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <h4 className="text-sm font-bold text-white">{ex.titulo}</h4>
                         {ex.origen === 'ia' && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
                             <Sparkles className="w-2.5 h-2.5" /> IA
+                          </span>
+                        )}
+                        {ex.variantes && ex.variantes.length > 0 && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                            Base + {ex.variantes.length}{' '}
+                            {ex.variantes.length === 1 ? 'variante' : 'variantes'}
                           </span>
                         )}
                       </div>

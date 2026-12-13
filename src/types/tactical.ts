@@ -363,6 +363,45 @@ export interface SavedExercise {
   metodologia?: GeminiMethodology;
   escenario?: GeminiScenario;
   boardSnapshot?: BoardState;
+  /** Complete progression bundle (Base + stacked Variants) persisted in localStorage */
+  anchoredBase?: {
+    id: string;
+    title: string;
+    category: string;
+    modality: string;
+    pitchType: PitchMode;
+    isPitchFlipped: boolean;
+    showThirdsZones: boolean;
+    goals: PitchEquipment[];
+    equipment: PitchEquipment[];
+    lines: Array<{
+      id: string;
+      tipo: 'linea_discontinua' | 'linea_continua';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      color: string;
+    }>;
+    zones: PitchZone[];
+    players: Array<{
+      id: string;
+      dorsal: number;
+      nombre: string;
+      equipo: PitchTeamId;
+      customColor?: string;
+      customTextColor?: string;
+      sigla?: string;
+      posicion?: string;
+      isGK: boolean;
+      x: number;
+      y: number;
+    }>;
+    baseSteps: AnimationFrame[];
+    capturedAt: string;
+  };
+  variantes?: GeminiScenario[];
+  aiProgressionResponse?: GeminiExerciseResponse;
 }
 
 /* -------------------------------------------------------------------------- */

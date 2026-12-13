@@ -100,6 +100,12 @@ interface AiAssistantPanelProps {
     scenario: GeminiScenario
   ) => Promise<boolean> | boolean | void;
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
+  onAnchoredScenarioChange?: (anchored: AnchoredScenario | null) => void;
+  externalProgression?: {
+    response: GeminiExerciseResponse | null;
+    anchored: AnchoredScenario | null;
+    restoreKey: number;
+  } | null;
 }
 
 const VIDEO_INLINE_MAX_BYTES = 2.2 * 1024 * 1024;
@@ -209,6 +215,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onApplyVoiceTactics,
   onSaveToLibrary,
   onResultGenerated,
+  onAnchoredScenarioChange,
+  externalProgression,
 }) => {
   const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
@@ -262,6 +270,19 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   );
   const [isVariantMode, setIsVariantMode] = useState(false);
   const [variantCount, setVariantCount] = useState(0);
+
+  useEffect(() => {
+    if (!externalProgression) return;
+    if (externalProgression.response) {
+      setResult(externalProgression.response);
+      setVariantCount(Math.max(0, externalProgression.response.escenarios.length - 1));
+    }
+    if (externalProgression.anchored) {
+      setAnchoredScenario(externalProgression.anchored);
+      saveAnchoredScenarioToStorage(externalProgression.anchored);
+      setIsVariantMode(true);
+    }
+  }, [externalProgression]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -320,6 +341,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
     setAnchoredScenario(captured);
     saveAnchoredScenarioToStorage(captured);
+    onAnchoredScenarioChange?.(captured);
     setIsVariantMode(true);
     setVariantCount(0);
     setPrompt('');
@@ -361,6 +383,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     if (captured) {
       setAnchoredScenario(captured);
       saveAnchoredScenarioToStorage(captured);
+      onAnchoredScenarioChange?.(captured);
     }
   };
 

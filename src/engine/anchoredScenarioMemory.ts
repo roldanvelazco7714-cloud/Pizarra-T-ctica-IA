@@ -14,6 +14,7 @@ import { clampNormX, clampNormY } from '../utils/coordinates';
 
 export const ANCHORED_SCENARIO_STORAGE_KEY = 'ptia_anchored_scenario_v1';
 export const MAX_VARIANT_FRAMES = 30;
+export const MIN_PLAYER_SEPARATION = 6.5;
 
 export interface AnchoredPlayerSnapshot {
   id: string;
@@ -177,10 +178,10 @@ export function saveAnchoredScenarioToStorage(scenario: AnchoredScenario | null)
 }
 
 export const ANCHORED_VARIANT_SYSTEM_RULE =
-  'MODO VARIANTE UNIVERSAL SOBRE BASE ANCLADA: Está terminantemente PROHIBIDO cambiar el `pitchType`, mover o eliminar arcos, conos, materiales o líneas demarcadas, borrar equipos/colores o inventar jugadores extra. Debes partir exactamente de los mismos jugadores, arqueros, colores, dorsales (`1..N`) y coordenadas iniciales `(x, y)` del Paso 1 del JSON base entregado, y construir únicamente la nueva secuencia de pasos (`steps`) que resuelve la variante táctico-metodológica solicitada.';
+  'MODO VARIANTE UNIVERSAL ADITIVA SOBRE BASE ANCLADA: Está terminantemente PROHIBIDO cambiar el `pitchType`, borrar o mover los arcos, conos, materiales o líneas demarcadas originales de la base, o eliminar jugadores de la base. Debes partir exactamente de los mismos jugadores, arqueros, colores, dorsales (`1..N`) y coordenadas iniciales `(x, y)` del Paso 1 del JSON base entregado. SÍ ESTÁ PERMITIDO SUMAR elementos aditivos encima de la base cuando la variante lo solicite: comodines neutrales (`equipo: "neutral"`, `sigla: "C1".."C8"`), jugadores adicionales de Equipo A/B, materiales extra (conos, platos, pelotas, vallas, escaleras, picas) y arcos móviles adicionales para finalización. Estos elementos aditivos pertenecen solo a esta variante y no alteran la base original.';
 
 export const ANCHORED_VARIANT_ANIMATION_RULE =
-  'Genera la secuencia completa de fotogramas (`steps`) necesaria para representar toda la variante táctica descrita por el entrenador (puedes usar desde 5 hasta 30 pasos según la duración de la jugada). El `Paso 1` debe coincidir exactamente con las posiciones iniciales del JSON anclado; a partir del `Paso 2` hasta el final, debes mover fluidamente a los jugadores y el balón paso a paso para ejecutar cada pase, interceptación, cambio de zona, presión y basculación solicitada.';
+  'Genera la secuencia completa de fotogramas (`steps`) necesaria para representar toda la variante táctica descrita por el entrenador (puedes usar desde 5 hasta 30 pasos según la duración de la jugada). El `Paso 1` debe coincidir exactamente con las posiciones iniciales del JSON anclado; a partir del `Paso 2` hasta el final, debes mover fluidamente a los jugadores y el balón paso a paso para ejecutar cada pase, interceptación, cambio de zona, presión y basculación solicitada. Mantén una separación mínima de >= 6.5 unidades entre fichas y distribuye en 2 columnas escalonadas si coinciden 4 a 6 jugadores en una misma subzona.';
 
 /**
  * Builds the enriched variant prompt sent to Gemini when `isVariantMode === true`,
@@ -260,6 +261,195 @@ function normalizeVariantTeamId(raw: unknown): PitchTeamId {
   if (s === 'd' || s.startsWith('violet') || s.startsWith('morad')) return 'D';
   if (s === 'neutral' || s.startsWith('comodin') || s.startsWith('comodín')) return 'neutral';
   return 'A';
+}
+
+export interface CollisionPlayerLike {
+  id: string;
+  equipo: PitchTeamId;
+  x: number;
+  y: number;
+  isGK?: boolean;
+}
+
+export interface CollisionZoneLike {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Anti-overlap collision resolver for any animation frame:
+ * 1. If 4, 5, or 6 players of the same team (or crowded group) coincide inside a subzone with
+ *    overlapping centers (< minDist), automatically distributes them in 2 staggered columns
+ *    within that subzone's inner safe margins.
+ * 2. Runs a deterministic separation pass guaranteeing distance >= `minDist` (default 6.5)
+ *    between every pair of player centers (respecting optional `lockedIds` on Step 1).
+ */
+export function resolveFramePlayerCollisions<T extends CollisionPlayerLike>(
+  players: T[],
+  zones: ReadonlyArray<CollisionZoneLike> = [],
+  minDist = MIN_PLAYER_SEPARATION,
+  lockedIds?: ReadonlySet<string>
+): T[] {
+  if (players.length <= 1) return players;
+  const out = players.map((p) => ({ ...p }));
+
+  // Pass 1: 2-column staggered grid inside crowded subzones (4, 5, or 6 players colliding)
+  for (const z of zones) {
+    if (!Number.isFinite(z.width) || !Number.isFinite(z.height) || z.width < 10 || z.height < 12) {
+      continue;
+    }
+    const inZoneIndices: number[] = [];
+    for (let i = 0; i < out.length; i++) {
+      const p = out[i];
+      if (p.isGK || lockedIds?.has(p.id)) continue;
+      if (p.x >= z.x && p.x <= z.x + z.width && p.y >= z.y && p.y <= z.y + z.height) {
+        inZoneIndices.push(i);
+      }
+    }
+
+    // Group by team inside this subzone to detect 4..6 same-team players clustered together
+    const byTeam = new Map<PitchTeamId, number[]>();
+    for (const idx of inZoneIndices) {
+      const t = out[idx].equipo;
+      const list = byTeam.get(t) ?? [];
+      list.push(idx);
+      byTeam.set(t, list);
+    }
+
+    byTeam.forEach((indices) => {
+      if (indices.length < 4 || indices.length > 6) return;
+      let hasCollision = false;
+      for (let a = 0; a < indices.length && !hasCollision; a++) {
+        for (let b = a + 1; b < indices.length; b++) {
+          const pa = out[indices[a]];
+          const pb = out[indices[b]];
+          if (Math.hypot(pb.x - pa.x, pb.y - pa.y) < minDist) {
+            hasCollision = true;
+            break;
+          }
+        }
+      }
+      if (!hasCollision) return;
+
+      const padX = Math.max(2.5, z.width * 0.12);
+      const padY = Math.max(3.5, z.height * 0.1);
+      const ix1 = z.x + padX;
+      const ix2 = z.x + z.width - padX;
+      const iy1 = z.y + padY;
+      const iy2 = z.y + z.height - padY;
+      const iw = Math.max(4, ix2 - ix1);
+      const ih = Math.max(6, iy2 - iy1);
+
+      const leftCount = Math.ceil(indices.length / 2);
+      const rightCount = indices.length - leftCount;
+      indices.forEach((pIdx, order) => {
+        const isRight = order >= leftCount;
+        const row = isRight ? order - leftCount : order;
+        const rowsInCol = isRight ? rightCount : leftCount;
+        const baseX = isRight ? ix1 + iw * 0.74 : ix1 + iw * 0.26;
+        const staggerX = (row % 2 === 0 ? -1 : 1) * Math.min(1.6, iw * 0.06);
+        const tY = rowsInCol <= 1 ? 0.5 : row / (rowsInCol - 1);
+        const staggerY = isRight ? Math.min(3.2, ih * 0.06) : -Math.min(2.0, ih * 0.03);
+        out[pIdx].x = Number(clampNormX(Math.max(ix1, Math.min(ix2, baseX + staggerX))).toFixed(2));
+        out[pIdx].y = Number(
+          clampNormY(Math.max(iy1, Math.min(iy2, iy1 + tY * ih + staggerY))).toFixed(2)
+        );
+      });
+    });
+  }
+
+  // Pass 2: Iterative minimum center-to-center separation (>= minDist)
+  const minX = 4;
+  const maxX = 96;
+  const minY = 4;
+  const maxY = 96;
+
+  for (let iter = 0; iter < 65; iter++) {
+    let moved = false;
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i];
+        const b = out[j];
+        const aLocked = Boolean(lockedIds?.has(a.id));
+        const bLocked = Boolean(lockedIds?.has(b.id));
+        if (aLocked && bLocked) continue;
+
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= minDist) continue;
+
+        if (d < 0.01) {
+          const ang = ((i * 7 + j * 13) % 12) * (Math.PI / 6);
+          dx = Math.cos(ang);
+          dy = Math.sin(ang);
+          d = 1;
+        }
+
+        const nx = dx / d;
+        const ny = dy / d;
+        const overlap = minDist - d + 0.08;
+
+        if (aLocked) {
+          b.x = Math.max(minX, Math.min(maxX, b.x + nx * overlap));
+          b.y = Math.max(minY, Math.min(maxY, b.y + ny * overlap));
+        } else if (bLocked) {
+          a.x = Math.max(minX, Math.min(maxX, a.x - nx * overlap));
+          a.y = Math.max(minY, Math.min(maxY, a.y - ny * overlap));
+        } else {
+          const half = overlap * 0.52;
+          a.x = Math.max(minX, Math.min(maxX, a.x - nx * half));
+          a.y = Math.max(minY, Math.min(maxY, a.y - ny * half));
+          b.x = Math.max(minX, Math.min(maxX, b.x + nx * half));
+          b.y = Math.max(minY, Math.min(maxY, b.y + ny * half));
+        }
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  return out.map((p) => ({
+    ...p,
+    x: Number(clampNormX(p.x).toFixed(2)),
+    y: Number(clampNormY(p.y).toFixed(2)),
+  }));
+}
+
+interface AdditivePromptHints {
+  allowExtraA: number;
+  allowExtraB: number;
+}
+
+function parseAdditivePromptHints(instruction?: string): AdditivePromptHints {
+  const raw = (instruction || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!raw) return { allowExtraA: 0, allowExtraB: 0 };
+
+  let allowExtraA = 0;
+  let allowExtraB = 0;
+
+  const extraAMatch = raw.match(
+    /(?:agreg|sum|anad|incorpor|con|mas|\+)\w*\s+(?:un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugadores?\s+)?(?:azul(?:es)?|equipo\s*a)\b/
+  );
+  if (extraAMatch) {
+    const numTok = extraAMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
+    allowExtraA = numTok === 'dos' ? 2 : numTok === 'tres' ? 3 : numTok === 'cuatro' ? 4 : numTok === 'cinco' ? 5 : Number(numTok) || 1;
+  }
+
+  const extraBMatch = raw.match(
+    /(?:agreg|sum|anad|incorpor|con|mas|\+)\w*\s+(?:un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugadores?\s+)?(?:roj[oa]s?|equipo\s*b)\b/
+  );
+  if (extraBMatch) {
+    const numTok = extraBMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
+    allowExtraB = numTok === 'dos' ? 2 : numTok === 'tres' ? 3 : numTok === 'cuatro' ? 4 : numTok === 'cinco' ? 5 : Number(numTok) || 1;
+  }
+
+  return { allowExtraA, allowExtraB };
 }
 
 /**
@@ -374,6 +564,108 @@ export function shieldVariantScenarioAgainstAnchor(
     fillOpacity: z.fillOpacity,
   }));
 
+  // Detect additive players introduced by the variant (neutral jokers C1..C8 + explicitly requested extra A/B players)
+  const additiveHints = parseAdditivePromptHints(userVariantInstruction);
+  const anchoredIdSet = new Set(anchored.players.map((p) => p.id));
+  const anchoredTeamDorsalSet = new Set(anchored.players.map((p) => `${p.equipo}:${p.dorsal}`));
+  const baseNeutralCount = anchored.players.filter((p) => p.equipo === 'neutral').length;
+  const maxAdditiveNeutral = Math.max(0, 8 - baseNeutralCount);
+
+  const additiveRoster: AnchoredPlayerSnapshot[] = [];
+  const addedKeys = new Set<string>();
+  let addedNeutral = 0;
+  let addedA = 0;
+  let addedB = 0;
+  let nextNeutralDorsal =
+    anchored.players
+      .filter((p) => p.equipo === 'neutral')
+      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
+  let nextADorsal =
+    anchored.players
+      .filter((p) => p.equipo === 'A')
+      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
+  let nextBDorsal =
+    anchored.players
+      .filter((p) => p.equipo === 'B')
+      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
+
+  for (const fg of rawFrames) {
+    for (const rp of Array.isArray(fg.jugadores) ? fg.jugadores : []) {
+      const team = normalizeVariantTeamId(rp.equipo);
+      const dorsalNum = Number(rp.dorsal);
+      const key = rp.id || `${team}:${Number.isFinite(dorsalNum) ? Math.round(dorsalNum) : 0}`;
+      if (
+        (rp.id && anchoredIdSet.has(rp.id)) ||
+        (Number.isFinite(dorsalNum) && anchoredTeamDorsalSet.has(`${team}:${Math.round(dorsalNum)}`)) ||
+        addedKeys.has(key)
+      ) {
+        continue;
+      }
+
+      if (team === 'neutral' && addedNeutral < maxAdditiveNeutral) {
+        const d = nextNeutralDorsal++;
+        const id = rp.id || `neutral-c${d}`;
+        const sigla = rp.sigla || `C${d}`;
+        additiveRoster.push({
+          id,
+          dorsal: d,
+          nombre: rp.nombre || `Comodín ${d}`,
+          equipo: 'neutral',
+          customColor: rp.customColor || '#fb923c',
+          customTextColor: rp.customTextColor || '#0F172A',
+          sigla,
+          isGK: false,
+          x: Number(clampNormX(Number.isFinite(rp.x) ? rp.x : 50).toFixed(2)),
+          y: Number(clampNormY(Number.isFinite(rp.y) ? rp.y : 50).toFixed(2)),
+        });
+        prevCoords.set(id, {
+          x: clampNormX(Number.isFinite(rp.x) ? rp.x : 50),
+          y: clampNormY(Number.isFinite(rp.y) ? rp.y : 50),
+        });
+        addedKeys.add(key);
+        addedNeutral += 1;
+      } else if (team === 'A' && addedA < additiveHints.allowExtraA) {
+        const d = nextADorsal++;
+        const id = rp.id || `A-var-extra-${d}`;
+        additiveRoster.push({
+          id,
+          dorsal: d,
+          nombre: rp.nombre || `Jugador ${d}`,
+          equipo: 'A',
+          isGK: false,
+          x: Number(clampNormX(Number.isFinite(rp.x) ? rp.x : 35).toFixed(2)),
+          y: Number(clampNormY(Number.isFinite(rp.y) ? rp.y : 50).toFixed(2)),
+        });
+        prevCoords.set(id, {
+          x: clampNormX(Number.isFinite(rp.x) ? rp.x : 35),
+          y: clampNormY(Number.isFinite(rp.y) ? rp.y : 50),
+        });
+        addedKeys.add(key);
+        addedA += 1;
+      } else if (team === 'B' && addedB < additiveHints.allowExtraB) {
+        const d = nextBDorsal++;
+        const id = rp.id || `B-var-extra-${d}`;
+        additiveRoster.push({
+          id,
+          dorsal: d,
+          nombre: rp.nombre || `Rival ${d}`,
+          equipo: 'B',
+          isGK: false,
+          x: Number(clampNormX(Number.isFinite(rp.x) ? rp.x : 65).toFixed(2)),
+          y: Number(clampNormY(Number.isFinite(rp.y) ? rp.y : 50).toFixed(2)),
+        });
+        prevCoords.set(id, {
+          x: clampNormX(Number.isFinite(rp.x) ? rp.x : 65),
+          y: clampNormY(Number.isFinite(rp.y) ? rp.y : 50),
+        });
+        addedKeys.add(key);
+        addedB += 1;
+      }
+    }
+  }
+
+  const effectiveRoster: AnchoredPlayerSnapshot[] = [...anchored.players, ...additiveRoster];
+
   const shieldedFrames: GeminiScenario['fotogramas'] = rawFrames.map((fg, frameIdx) => {
     const rawPlayers = Array.isArray(fg.jugadores) ? fg.jugadores : [];
     const byId = new Map<string, (typeof rawPlayers)[number]>();
@@ -392,27 +684,27 @@ export function shieldVariantScenarioAgainstAnchor(
       byTeamList.set(team, list);
     });
 
-    // Strictly map ONLY anchored.players (1..N), discarding any phantom players invented by AI.
-    // Paso 1 (frameIdx === 0) locks to exact base starting coords; Pasos 2..30 move freely!
-    const shieldedPlayers = anchored.players.map((baseP) => {
+    // Map anchored.players (1..N) + approved additive players, discarding unrequested phantom players.
+    // Paso 1 (frameIdx === 0) locks base players to exact base coords; Pasos 2..30 move freely!
+    const rawShieldedPlayers = effectiveRoster.map((baseP) => {
+      const isBasePlayer = anchoredIdSet.has(baseP.id);
       const prev = prevCoords.get(baseP.id) ?? { x: baseP.x, y: baseP.y };
       let nextX = baseP.x;
       let nextY = baseP.y;
 
-      if (frameIdx > 0) {
+      if (frameIdx > 0 || !isBasePlayer) {
         const ordinal = teamOrdinalMap.get(baseP.id) ?? 0;
         const teamCandidates = byTeamList.get(baseP.equipo);
         const match =
           byId.get(baseP.id) ??
           byTeamDorsal.get(`${baseP.equipo}:${baseP.dorsal}`) ??
-          (teamCandidates && teamCandidates.length === teamCounter[baseP.equipo]
+          (isBasePlayer && teamCandidates && teamCandidates.length === teamCounter[baseP.equipo]
             ? teamCandidates[ordinal]
             : undefined);
 
         if (match && Number.isFinite(match.x) && Number.isFinite(match.y)) {
           nextX = clampNormX(match.x);
           nextY = clampNormY(match.y);
-          // Keep goalkeepers tethered near their anchored goal area while outfield moves freely
           if (baseP.isGK) {
             const dx = nextX - baseP.x;
             const dy = nextY - baseP.y;
@@ -444,6 +736,14 @@ export function shieldVariantScenarioAgainstAnchor(
         y: Number(nextY.toFixed(2)),
       };
     });
+
+    // Anti-overlap pass: on Paso 1 lock base players & separate additive players; on Pasos 2..30 resolve all >= 6.5
+    const shieldedPlayers = resolveFramePlayerCollisions(
+      rawShieldedPlayers,
+      anchoredZonesForScenario,
+      MIN_PLAYER_SEPARATION,
+      frameIdx === 0 ? anchoredIdSet : undefined
+    );
 
     const dynamicArrows = (Array.isArray(fg.flechas) ? fg.flechas : [])
       .filter((a) => a.tipo === 'pase' || a.tipo === 'movimiento')
@@ -477,6 +777,36 @@ export function shieldVariantScenarioAgainstAnchor(
     };
   });
 
+  // Preserve 100% of base equipment + append any additive equipment (goals, cones, platos, vallas, etc.)
+  const baseEquipmentList: GeminiScenario['materialesEnCancha'] = anchored.equipment.map((eq) => ({
+    tipo: eq.tipo,
+    x: eq.x,
+    y: eq.y,
+    color: eq.color,
+    ...(typeof eq.scale === 'number' ? { scale: eq.scale } : {}),
+    ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
+  }));
+
+  const additiveEquipment: GeminiScenario['materialesEnCancha'] = [];
+  for (const item of Array.isArray(rawVariant.materialesEnCancha) ? rawVariant.materialesEnCancha : []) {
+    if (!item || item.tipo === 'pelota') continue;
+    const x = Number(clampNormX(item.x).toFixed(2));
+    const y = Number(clampNormY(item.y).toFixed(2));
+    const alreadyExists = [...baseEquipmentList, ...additiveEquipment].some(
+      (existing) => existing.tipo === item.tipo && Math.hypot(existing.x - x, existing.y - y) < 2.5
+    );
+    if (!alreadyExists) {
+      additiveEquipment.push({
+        tipo: item.tipo,
+        x,
+        y,
+        color: item.color || (item.tipo === 'arco' ? '#ffffff' : '#f97316'),
+        ...(typeof item.scale === 'number' ? { scale: item.scale } : {}),
+        ...(typeof item.rotation === 'number' ? { rotation: item.rotation } : {}),
+      });
+    }
+  }
+
   const rawTitle = (rawVariant.nombre || userVariantInstruction || '').trim();
   const variantPrefixRegex = new RegExp(`^variante\\s+${variantNumber}\\b`, 'i');
   const cleanTitle = variantPrefixRegex.test(rawTitle)
@@ -493,14 +823,7 @@ export function shieldVariantScenarioAgainstAnchor(
     dividirEnTercios: anchored.showThirdsZones,
     anchoredVariantLock: true,
     zonasEnCancha: anchoredZonesForScenario,
-    materialesEnCancha: anchored.equipment.map((eq) => ({
-      tipo: eq.tipo,
-      x: eq.x,
-      y: eq.y,
-      color: eq.color,
-      ...(typeof eq.scale === 'number' ? { scale: eq.scale } : {}),
-      ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
-    })),
+    materialesEnCancha: [...baseEquipmentList, ...additiveEquipment],
     fotogramas: shieldedFrames,
   };
 }

@@ -11,6 +11,10 @@ import {
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
+import {
+  MIN_PLAYER_SEPARATION,
+  resolveFramePlayerCollisions,
+} from '../engine/anchoredScenarioMemory';
 import { sanitizeZones } from '../engine/polygonValidation';
 import {
   sanitizeMultilineText,
@@ -505,19 +509,10 @@ function sanitizeExerciseResponse(
             ? { scale: Math.max(0.5, Math.min(2.2, Number(m.scale.toFixed(2)))) }
             : {}),
         })),
-      fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => ({
-        paso: typeof fg.paso === 'number' && Number.isFinite(fg.paso) ? fg.paso : idx + 1,
-        ...(typeof fg.timestampSec === 'number' &&
-        Number.isFinite(fg.timestampSec) &&
-        fg.timestampSec >= 0
-          ? { timestampSec: Number(fg.timestampSec.toFixed(2)) }
-          : {}),
-        ...(typeof fg.duracionMs === 'number' &&
-        Number.isFinite(fg.duracionMs) &&
-        fg.duracionMs > 0
-          ? { duracionMs: Math.round(Math.max(400, Math.min(3200, fg.duracionMs))) }
-          : {}),
-        jugadores: (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
+      fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => {
+        const frameZones = sanitizeGeminiZones(fg.zonas);
+        const scenarioZones = sanitizeGeminiZones(esc.zonasEnCancha);
+        const rawFramePlayers = (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
           const rawTeam = String(j.equipo ?? 'A').trim().toLowerCase();
           const team: PitchTeamId =
             rawTeam === 'b' || rawTeam.startsWith('roj')
@@ -563,38 +558,58 @@ function sanitizeExerciseResponse(
             x: clampNormX(j.x),
             y: clampNormY(j.y),
           };
-        }),
-        pelotas: ballsAllowed
-          ? (Array.isArray(fg.pelotas) ? fg.pelotas : []).map((b) => ({
-              x: clampNormX(b.x),
-              y: clampNormY(b.y),
+        });
+        const jugadores = resolveFramePlayerCollisions(
+          rawFramePlayers,
+          frameZones.length > 0 ? frameZones : scenarioZones,
+          MIN_PLAYER_SEPARATION
+        );
+
+        return {
+          paso: typeof fg.paso === 'number' && Number.isFinite(fg.paso) ? fg.paso : idx + 1,
+          ...(typeof fg.timestampSec === 'number' &&
+          Number.isFinite(fg.timestampSec) &&
+          fg.timestampSec >= 0
+            ? { timestampSec: Number(fg.timestampSec.toFixed(2)) }
+            : {}),
+          ...(typeof fg.duracionMs === 'number' &&
+          Number.isFinite(fg.duracionMs) &&
+          fg.duracionMs > 0
+            ? { duracionMs: Math.round(Math.max(400, Math.min(3200, fg.duracionMs))) }
+            : {}),
+          jugadores,
+          pelotas: ballsAllowed
+            ? (Array.isArray(fg.pelotas) ? fg.pelotas : []).map((b) => ({
+                x: clampNormX(b.x),
+                y: clampNormY(b.y),
+              }))
+            : [],
+          flechas: (Array.isArray(fg.flechas) ? fg.flechas : []).map((a) => ({
+            tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
+            x1: clampNormX(a.x1),
+            y1: clampNormY(a.y1),
+            x2: clampNormX(a.x2),
+            y2: clampNormY(a.y2),
+            color: sanitizeSafeColor(
+              a.color,
+              a.tipo === 'movimiento' ? '#facc15' : '#ffffff'
+            ),
+          })),
+          zonas: frameZones,
+          textos: (Array.isArray(fg.textos) ? fg.textos : [])
+            .map((t) => ({
+              text: sanitizeText(t?.text, 80),
+              x: clampNormX(t?.x),
+              y: clampNormY(t?.y),
+              color: sanitizeSafeColor(t?.color, '#ffffff'),
+              fontSize:
+                typeof t?.fontSize === 'number' && Number.isFinite(t.fontSize)
+                  ? Math.round(Math.max(10, Math.min(28, t.fontSize)))
+                  : 14,
             }))
-          : [],
-        flechas: (Array.isArray(fg.flechas) ? fg.flechas : []).map((a) => ({
-          tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
-          x1: clampNormX(a.x1),
-          y1: clampNormY(a.y1),
-          x2: clampNormX(a.x2),
-          y2: clampNormY(a.y2),
-          color: sanitizeSafeColor(
-            a.color,
-            a.tipo === 'movimiento' ? '#facc15' : '#ffffff'
-          ),
-        })),
-        zonas: sanitizeGeminiZones(fg.zonas),
-        textos: (Array.isArray(fg.textos) ? fg.textos : [])
-          .map((t) => ({
-            text: sanitizeText(t?.text, 80),
-            x: clampNormX(t?.x),
-            y: clampNormY(t?.y),
-            color: sanitizeSafeColor(t?.color, '#ffffff'),
-            fontSize:
-              typeof t?.fontSize === 'number' && Number.isFinite(t.fontSize)
-                ? Math.round(Math.max(10, Math.min(28, t.fontSize)))
-                : 14,
-          }))
-          .filter((t) => t.text.length > 0),
-      })),
+            .filter((t) => t.text.length > 0),
+        };
+      }),
     })),
   };
 }

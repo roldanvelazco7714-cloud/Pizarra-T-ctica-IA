@@ -79,6 +79,11 @@ import {
   sanitizeBoardState,
 } from './engine/polygonValidation';
 import { compileAiScenarioToBoardState } from './engine/aiScenarioMapper';
+import {
+  AnchoredScenario,
+  readAnchoredScenarioFromStorage,
+  saveAnchoredScenarioToStorage,
+} from './engine/anchoredScenarioMemory';
 import { useBoardPlayback } from './hooks/useBoardPlayback';
 import {
   createDefaultTrainerProfile,
@@ -244,6 +249,14 @@ export function TacticalWorkspace() {
   const [activeJokerColor, setActiveJokerColor] = useState<JokerColorOption>(
     JOKER_COLOR_PALETTE[0]
   );
+  const [currentAnchoredScenario, setCurrentAnchoredScenario] = useState<AnchoredScenario | null>(
+    () => readAnchoredScenarioFromStorage()
+  );
+  const [restoredProgression, setRestoredProgression] = useState<{
+    response: GeminiExerciseResponse | null;
+    anchored: AnchoredScenario | null;
+    restoreKey: number;
+  } | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
@@ -1287,7 +1300,26 @@ export function TacticalWorkspace() {
     [consumeFeature]
   );
 
-  // Save current manual board to Library
+  const buildProgressionFieldsForSave = () => {
+    const anchored = currentAnchoredScenario || readAnchoredScenarioFromStorage();
+    const stackedVariants =
+      lastAiResult && lastAiResult.escenarios.length > 1
+        ? (JSON.parse(JSON.stringify(lastAiResult.escenarios.slice(1))) as GeminiScenario[])
+        : undefined;
+    const progressionResp =
+      lastAiResult && lastAiResult.escenarios.length > 1
+        ? (JSON.parse(JSON.stringify(lastAiResult)) as GeminiExerciseResponse)
+        : undefined;
+    return {
+      ...(anchored
+        ? { anchoredBase: JSON.parse(JSON.stringify(anchored)) as AnchoredScenario }
+        : {}),
+      ...(stackedVariants && stackedVariants.length > 0 ? { variantes: stackedVariants } : {}),
+      ...(progressionResp ? { aiProgressionResponse: progressionResp } : {}),
+    };
+  };
+
+  // Save current manual board (plus any anchored base & stacked variants) to Library
   const handleSaveManualToLibrary = async (
     titulo: string,
     objetivo: string
@@ -1297,6 +1329,7 @@ export function TacticalWorkspace() {
     const cleanSnapshot = sanitizeBoardState(
       JSON.parse(JSON.stringify(boardState)) as BoardState
     );
+    const progressionFields = buildProgressionFieldsForSave();
     const newItem: SavedExercise = {
       id: `lib-${Date.now()}`,
       titulo,
@@ -1314,18 +1347,20 @@ export function TacticalWorkspace() {
           }
         : undefined,
       boardSnapshot: cleanSnapshot,
+      ...progressionFields,
     };
     setLibrary((prev) => [newItem, ...prev]);
     showToast(`"${titulo}" guardado en Biblioteca`);
     return true;
   };
 
-  // Overwrite an existing saved exercise in-place with the current board state (no duplicates)
+  // Overwrite an existing saved exercise in-place with the current board + progression (no duplicates)
   const handleOverwriteLibraryExercise = (id: string) => {
     const cleanSnapshot = sanitizeBoardState(
       JSON.parse(JSON.stringify(boardState)) as BoardState
     );
     const today = new Date().toISOString().slice(0, 10);
+    const progressionFields = buildProgressionFieldsForSave();
     setLibrary((prev) =>
       prev.map((ex) =>
         ex.id === id
@@ -1335,6 +1370,7 @@ export function TacticalWorkspace() {
               modalidad: boardState.pitchMode,
               boardSnapshot: cleanSnapshot,
               escenario: undefined,
+              ...progressionFields,
             }
           : ex
       )
@@ -1342,16 +1378,43 @@ export function TacticalWorkspace() {
     showToast('Ejercicio actualizado');
   };
 
-  // Load saved exercise from Library
+  // Load saved exercise (and full Base + Variants progression if present) from Library
   const handleLoadExerciseFromLibrary = (ex: SavedExercise) => {
     if (ex.boardSnapshot) {
       stopPlayback();
       setSelectedItem(null);
-      setBoardState(sanitizeBoardState(ex.boardSnapshot));
-      showToast(`"${ex.titulo}" cargado`);
+      const clean = sanitizeBoardState(ex.boardSnapshot);
+      setBoardState({
+        ...clean,
+        boardMode: clean.frames.length >= 2 ? 'animation' : clean.boardMode,
+        activeFrameIndex: 0,
+      });
     } else if (ex.escenario) {
       handleLoadScenario(ex.escenario);
     }
+
+    if (ex.anchoredBase || (ex.variantes && ex.variantes.length > 0) || ex.aiProgressionResponse) {
+      const restoredAnchored = (ex.anchoredBase ?? null) as AnchoredScenario | null;
+      if (restoredAnchored) {
+        saveAnchoredScenarioToStorage(restoredAnchored);
+        setCurrentAnchoredScenario(restoredAnchored);
+      }
+      const restoredResponse = ex.aiProgressionResponse ?? null;
+      if (restoredResponse) {
+        setLastAiResult(restoredResponse);
+      }
+      setRestoredProgression({
+        response: restoredResponse,
+        anchored: restoredAnchored,
+        restoreKey: Date.now(),
+      });
+    }
+
+    const variantSuffix =
+      ex.variantes && ex.variantes.length > 0
+        ? ` (Base + ${ex.variantes.length} ${ex.variantes.length === 1 ? 'variante' : 'variantes'})`
+        : '';
+    showToast(`"${ex.titulo}" cargado${variantSuffix}`);
   };
 
   // Selected Item Quick Actions (Rotate/Scale equipment, Ball Trajectory, Anchor Lock, Delete)
@@ -2079,6 +2142,8 @@ export function TacticalWorkspace() {
               onApplyVoiceTactics={handleApplyVoiceTactics}
               onSaveToLibrary={handleSaveAiToLibrary}
               onResultGenerated={setLastAiResult}
+              onAnchoredScenarioChange={setCurrentAnchoredScenario}
+              externalProgression={restoredProgression}
             />
           </Suspense>
         )}
