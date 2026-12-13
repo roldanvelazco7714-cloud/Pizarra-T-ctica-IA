@@ -13,6 +13,7 @@ import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
 import {
   MIN_PLAYER_SEPARATION,
+  normalizeMovableGoalRotation,
   resolveFramePlayerCollisions,
 } from '../engine/anchoredScenarioMemory';
 import { sanitizeZones } from '../engine/polygonValidation';
@@ -526,18 +527,32 @@ function sanitizeExerciseResponse(
           }
           return allowedSet === null || allowedSet.has(m.tipo);
         })
-        .map((m) => ({
-          tipo: m.tipo,
-          x: clampNormX(m.x),
-          y: clampNormY(m.y),
-          color: sanitizeSafeColor(m.color, '#f97316'),
-          ...(typeof m.rotation === 'number' && Number.isFinite(m.rotation)
-            ? { rotation: ((m.rotation % 360) + 360) % 360 }
-            : {}),
-          ...(typeof m.scale === 'number' && Number.isFinite(m.scale)
-            ? { scale: Math.max(0.5, Math.min(2.2, Number(m.scale.toFixed(2)))) }
-            : {}),
-        })),
+        .map((m) => {
+          const x = clampNormX(m.x);
+          const y = clampNormY(m.y);
+          const rotation =
+            m.tipo === 'arco'
+              ? normalizeMovableGoalRotation(
+                  x,
+                  y,
+                  typeof m.rotation === 'number' && Number.isFinite(m.rotation)
+                    ? m.rotation
+                    : undefined
+                )
+              : typeof m.rotation === 'number' && Number.isFinite(m.rotation)
+                ? ((m.rotation % 360) + 360) % 360
+                : undefined;
+          return {
+            tipo: m.tipo,
+            x,
+            y,
+            color: sanitizeSafeColor(m.color, '#f97316'),
+            ...(rotation !== undefined ? { rotation } : {}),
+            ...(typeof m.scale === 'number' && Number.isFinite(m.scale)
+              ? { scale: Math.max(0.5, Math.min(2.2, Number(m.scale.toFixed(2)))) }
+              : {}),
+          };
+        }),
       fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => {
         const frameZones = sanitizeGeminiZones(fg.zonas);
         const scenarioZones = sanitizeGeminiZones(esc.zonasEnCancha);

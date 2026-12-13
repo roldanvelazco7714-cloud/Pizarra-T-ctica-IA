@@ -16,6 +16,29 @@ export const ANCHORED_SCENARIO_STORAGE_KEY = 'ptia_anchored_scenario_v1';
 export const MAX_VARIANT_FRAMES = 30;
 export const MIN_PLAYER_SEPARATION = 6.5;
 
+/**
+ * Normalizes a movable goal's rotation (in SVG/3D clockwise degrees) so its open mouth
+ * always faces inward toward the center of the pitch (x=50, y=50).
+ * Convention verified in PitchSVG.tsx & Pitch3DView.tsx:
+ *   0° = opens DOWN (+y), 90° = opens LEFT (-x), 180° = opens UP (-y), 270° = opens RIGHT (+x).
+ */
+export function normalizeMovableGoalRotation(
+  x: number,
+  y: number,
+  currentRotation?: number
+): number {
+  if (x < 30) return 270; // Left sector -> open toward right (x = 50)
+  if (x > 70) return 90; // Right sector -> open toward left (x = 50)
+  if (y < 25) return 0; // Top band -> open downward (y = 50)
+  if (y > 75) return 180; // Bottom band -> open upward (y = 50)
+  if (typeof currentRotation === 'number' && Number.isFinite(currentRotation)) {
+    return ((Math.round(currentRotation) % 360) + 360) % 360;
+  }
+  const dx = 50 - x;
+  const dy = 50 - y;
+  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 270 : 90) : dy >= 0 ? 0 : 180;
+}
+
 export interface AnchoredPlayerSnapshot {
   id: string;
   dorsal: number;
@@ -181,7 +204,7 @@ export const ANCHORED_VARIANT_SYSTEM_RULE =
   'MODO VARIANTE UNIVERSAL ADITIVA SOBRE BASE ANCLADA: Está terminantemente PROHIBIDO cambiar el `pitchType`, borrar o mover los arcos, conos, materiales o líneas demarcadas originales de la base, o eliminar jugadores de la base. Debes partir exactamente de los mismos jugadores, arqueros, colores, dorsales (`1..N`) y coordenadas iniciales `(x, y)` del Paso 1 del JSON base entregado. SÍ ESTÁ PERMITIDO SUMAR elementos aditivos encima de la base cuando la variante lo solicite: comodines neutrales (`equipo: "neutral"`, `sigla: "C1".."C8"`), jugadores adicionales de Equipo A/B, materiales extra (conos, platos, pelotas, vallas, escaleras, picas) y arcos móviles adicionales para finalización. Estos elementos aditivos pertenecen solo a esta variante y no alteran la base original.';
 
 export const ANCHORED_VARIANT_ANIMATION_RULE =
-  'Genera la secuencia completa de fotogramas (`steps`) necesaria para representar toda la variante táctica descrita por el entrenador (puedes usar desde 5 hasta 30 pasos según la duración de la jugada). El `Paso 1` debe coincidir exactamente con las posiciones iniciales del JSON anclado; a partir del `Paso 2` hasta el final, debes mover fluidamente a los jugadores y el balón paso a paso para ejecutar cada pase, interceptación, cambio de zona, presión y basculación solicitada. Mantén una separación mínima de >= 6.5 unidades entre fichas y distribuye en 2 columnas escalonadas si coinciden 4 a 6 jugadores en una misma subzona.';
+  'Genera la secuencia completa de fotogramas (`steps`) necesaria para representar toda la variante táctica descrita por el entrenador (puedes usar desde 5 hasta 30 pasos según la duración de la jugada). El `Paso 1` debe coincidir exactamente con las posiciones iniciales del JSON anclado; a partir del `Paso 2` hasta el final, debes mover fluidamente a los jugadores y el balón paso a paso para ejecutar cada pase, interceptación, cambio de zona, presión y basculación solicitada. Mantén una separación mínima de >= 6.5 unidades entre fichas y distribuye en 2 columnas escalonadas si coinciden 4 a 6 jugadores en una misma subzona. INMOVILIDAD ESTRICTA POR PASO: en cada paso t >= 2, SOLO se desplazan los jugadores/dorsales/bloques mencionados explícitamente; todo jugador o bloque NO mencionado debe conservar exactamente sus coordenadas (x, y) del fotograma anterior (frame[t-1]). PROHIBIDO desplazar bloques enteros a otra zona si el entrenador no lo solicitó.';
 
 /**
  * Builds the enriched variant prompt sent to Gemini when `isVariantMode === true`,
@@ -421,9 +444,13 @@ export function resolveFramePlayerCollisions<T extends CollisionPlayerLike>(
 interface AdditivePromptHints {
   allowExtraA: number;
   allowExtraB: number;
+  extraATargetSide: 'left' | 'right' | 'center';
+  extraBTargetSide: 'left' | 'right' | 'center';
   requestedNeutralCount: number;
   perSidePlacement: boolean;
   jokerColor: string;
+  requestedGoalsCount: number;
+  immobileTeams: ReadonlySet<PitchTeamId>;
 }
 
 const SPANISH_NUM_MAP: Readonly<Record<string, number>> = {
@@ -445,6 +472,68 @@ function parseSmallCountToken(tok?: string): number {
   if (SPANISH_NUM_MAP[clean] !== undefined) return SPANISH_NUM_MAP[clean];
   const n = Number(clean);
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
+function findLowestFreeDorsal(occupied: ReadonlySet<number>, maxDorsal = 11): number | null {
+  for (let d = 1; d <= maxDorsal; d++) {
+    if (!occupied.has(d)) return d;
+  }
+  return null;
+}
+
+function detectTargetSide(clause: string): 'left' | 'right' | 'center' {
+  if (/\b(?:zona\s+derecha|lado\s+derecho|sector\s+derecho|derecha)\b/.test(clause)) return 'right';
+  if (/\b(?:zona\s+izquierda|lado\s+izquierdo|sector\s+izquierdo|izquierda)\b/.test(clause)) {
+    return 'left';
+  }
+  return 'center';
+}
+
+function detectImmobileTeamsFromPrompt(raw: string): Set<PitchTeamId> {
+  const immobile = new Set<PitchTeamId>();
+  if (!raw) return immobile;
+
+  const teamRegexes: Array<{ team: PitchTeamId; word: string }> = [
+    { team: 'A', word: 'azul(?:es)?|equipo\\s*a' },
+    { team: 'B', word: 'roj[oa]s?|equipo\\s*b' },
+    { team: 'C', word: 'amarill[oa]s?|equipo\\s*c' },
+    { team: 'D', word: 'violetas?|morad[oa]s?|equipo\\s*d' },
+  ];
+
+  // Explicit immobility phrases: "sin mover amarillos", "no mover rojos", "amarillos fijos/quietos/inmoviles"
+  for (const { team, word } of teamRegexes) {
+    const negRe = new RegExp(
+      `(?:sin\\s+mover|no\\s+mover|mantener\\s+fij[oa]s?|dejar\\s+quiet[oa]s?)\\s+(?:a\\s+los\\s+)?(?:${word})|(?:${word})\\s+(?:inmovil(?:es)?|fij[oa]s?|quiet[oa]s?|sin\\s+mover(?:se)?)`,
+      'i'
+    );
+    if (negRe.test(raw)) {
+      immobile.add(team);
+    }
+  }
+
+  // Selective movement detection: if the prompt mentions movement verbs for specific teams
+  // (e.g. "azules y rojos presionan/pasan") without mentioning another team at all, keep unmentioned teams immobile.
+  const hasMovementVerb =
+    /\b(?:muev|desplaz|presion|bascul|pasa|pasan|cruz|cambian|atacan|desmarq|salen|entran|recuper)\w*\b/.test(
+      raw
+    );
+  if (hasMovementVerb) {
+    const mentioned = new Set<PitchTeamId>();
+    for (const { team, word } of teamRegexes) {
+      if (new RegExp(`\\b(?:${word})\\b`, 'i').test(raw) && !immobile.has(team)) {
+        mentioned.add(team);
+      }
+    }
+    if (mentioned.size > 0) {
+      for (const { team } of teamRegexes) {
+        if (!mentioned.has(team)) {
+          immobile.add(team);
+        }
+      }
+    }
+  }
+
+  return immobile;
 }
 
 function isJokerLikeRawEntry(rp: {
@@ -482,30 +571,57 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     return {
       allowExtraA: 0,
       allowExtraB: 0,
+      extraATargetSide: 'center',
+      extraBTargetSide: 'center',
       requestedNeutralCount: 0,
       perSidePlacement: false,
       jokerColor: '#fb923c',
+      requestedGoalsCount: 0,
+      immobileTeams: new Set<PitchTeamId>(),
     };
   }
 
   let allowExtraA = 0;
   let allowExtraB = 0;
+  let extraATargetSide: 'left' | 'right' | 'center' = 'center';
+  let extraBTargetSide: 'left' | 'right' | 'center' = 'center';
   let requestedNeutralCount = 0;
+  let requestedGoalsCount = 0;
 
-  const extraAMatch = raw.match(
-    /(?:agreg|sum|anad|incorpor|con|mas|\+)\w*\s+(?:un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugadores?\s+)?(?:azul(?:es)?|equipo\s*a)\b/
-  );
-  if (extraAMatch) {
-    const numTok = extraAMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
-    allowExtraA = parseSmallCountToken(numTok) || 1;
+  // Detect extra Team A players: "1 jugador azul mas", "agregar 2 azules", "sumar un azul en zona derecha", "+ 1 azul"
+  const extraARegex =
+    /(?:(?:agreg|sum|anad|incorpor|coloc|pon|meter|mas|\+)\w*\s+)?\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugador(?:es)?\s+)?(?:azul(?:es)?|equipo\s*a)(?:\s+(?:mas|extra|adicional(?:es)?))?([^,.;\n]*)/;
+  const extraAMatch = raw.match(extraARegex);
+  if (
+    extraAMatch &&
+    (/(?:agreg|sum|anad|incorpor|coloc|pon|meter|\+|mas\b|extra|adicional)/.test(extraAMatch[0]) ||
+      /\b(?:mas|extra|adicional)\b/.test(extraAMatch[2] || ''))
+  ) {
+    allowExtraA = parseSmallCountToken(extraAMatch[1]) || 1;
+    extraATargetSide = detectTargetSide(extraAMatch[2] || '');
   }
 
-  const extraBMatch = raw.match(
-    /(?:agreg|sum|anad|incorpor|con|mas|\+)\w*\s+(?:un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugadores?\s+)?(?:roj[oa]s?|equipo\s*b)\b/
+  // Detect extra Team B players: "1 jugador rojo mas", "agregar 2 jugadores rojos", "sumar un rojo"
+  const extraBRegex =
+    /(?:(?:agreg|sum|anad|incorpor|coloc|pon|meter|mas|\+)\w*\s+)?\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugador(?:es)?\s+)?(?:roj[oa]s?|equipo\s*b)(?:\s+(?:mas|extra|adicional(?:es)?))?([^,.;\n]*)/;
+  const extraBMatch = raw.match(extraBRegex);
+  if (
+    extraBMatch &&
+    (/(?:agreg|sum|anad|incorpor|coloc|pon|meter|\+|mas\b|extra|adicional)/.test(extraBMatch[0]) ||
+      /\b(?:mas|extra|adicional)\b/.test(extraBMatch[2] || ''))
+  ) {
+    allowExtraB = parseSmallCountToken(extraBMatch[1]) || 1;
+    extraBTargetSide = detectTargetSide(extraBMatch[2] || '');
+  }
+
+  // Detect requested movable goals ("2 arcos moviles", "1 arco movil", "agregar 2 porterias")
+  const goalsMatch = raw.match(
+    /\b(un|una|uno|dos|tres|cuatro|[1-4])\s+(?:arcos?|mini[\s-]?arcos?|porterias?)(?:\s+(?:movil(?:es)?|pequen[oa]s?|chicos?|adicional(?:es)?))?\b/
   );
-  if (extraBMatch) {
-    const numTok = extraBMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
-    allowExtraB = parseSmallCountToken(numTok) || 1;
+  if (goalsMatch) {
+    requestedGoalsCount = Math.min(4, parseSmallCountToken(goalsMatch[1]));
+  } else if (/\b(?:arco\s+movil|mini[\s-]?arco|porteria\s+movil)\b/.test(raw)) {
+    requestedGoalsCount = 1;
   }
 
   // Detect per-side jokers: "2 comodines por lado", "2 comodines en cada lado/zona", "1 comodin por lado"
@@ -540,12 +656,18 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
         ? '#38bdf8'
         : '#fb923c';
 
+  const immobileTeams = detectImmobileTeamsFromPrompt(raw);
+
   return {
     allowExtraA,
     allowExtraB,
+    extraATargetSide,
+    extraBTargetSide,
     requestedNeutralCount,
     perSidePlacement,
     jokerColor,
+    requestedGoalsCount,
+    immobileTeams,
   };
 }
 
@@ -727,18 +849,15 @@ export function shieldVariantScenarioAgainstAnchor(
   let addedNeutral = 0;
   let addedA = 0;
   let addedB = 0;
-  let nextNeutralDorsal =
-    anchored.players
-      .filter((p) => p.equipo === 'neutral')
-      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
-  let nextADorsal =
-    anchored.players
-      .filter((p) => p.equipo === 'A')
-      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
-  let nextBDorsal =
-    anchored.players
-      .filter((p) => p.equipo === 'B')
-      .reduce((mx, p) => Math.max(mx, p.dorsal), 0) + 1;
+  const occupiedADorsals = new Set(
+    anchored.players.filter((p) => p.equipo === 'A').map((p) => p.dorsal)
+  );
+  const occupiedBDorsals = new Set(
+    anchored.players.filter((p) => p.equipo === 'B').map((p) => p.dorsal)
+  );
+  const occupiedNeutralDorsals = new Set(
+    anchored.players.filter((p) => p.equipo === 'neutral').map((p) => p.dorsal)
+  );
 
   for (const fg of rawFrames) {
     for (const rp of Array.isArray(fg.jugadores) ? fg.jugadores : []) {
@@ -756,7 +875,9 @@ export function shieldVariantScenarioAgainstAnchor(
       }
 
       if (team === 'neutral' && addedNeutral < maxAdditiveNeutral) {
-        const d = nextNeutralDorsal++;
+        const d = findLowestFreeDorsal(occupiedNeutralDorsals, 8);
+        if (d === null) continue;
+        occupiedNeutralDorsals.add(d);
         const canonicalId = `neutral-c${d}`;
         const sigla = `C${d}`;
         if (rp.id && rp.id !== canonicalId) {
@@ -781,7 +902,9 @@ export function shieldVariantScenarioAgainstAnchor(
         addedKeys.add(key);
         addedNeutral += 1;
       } else if (team === 'A' && addedA < additiveHints.allowExtraA) {
-        const d = nextADorsal++;
+        const d = findLowestFreeDorsal(occupiedADorsals, 11);
+        if (d === null) continue;
+        occupiedADorsals.add(d);
         const id = rp.id || `A-var-extra-${d}`;
         additiveRoster.push({
           id,
@@ -799,7 +922,9 @@ export function shieldVariantScenarioAgainstAnchor(
         addedKeys.add(key);
         addedA += 1;
       } else if (team === 'B' && addedB < additiveHints.allowExtraB) {
-        const d = nextBDorsal++;
+        const d = findLowestFreeDorsal(occupiedBDorsals, 11);
+        if (d === null) continue;
+        occupiedBDorsals.add(d);
         const id = rp.id || `B-var-extra-${d}`;
         additiveRoster.push({
           id,
@@ -833,7 +958,9 @@ export function shieldVariantScenarioAgainstAnchor(
       anchoredZonesForScenario
     );
     for (let i = 0; i < missingNeutral; i++) {
-      const d = nextNeutralDorsal++;
+      const d = findLowestFreeDorsal(occupiedNeutralDorsals, 8);
+      if (d === null) break;
+      occupiedNeutralDorsals.add(d);
       const canonicalId = `neutral-c${d}`;
       const pos = synthPositions[i] ?? { x: 50, y: 12 };
       additiveRoster.push({
@@ -853,7 +980,57 @@ export function shieldVariantScenarioAgainstAnchor(
     }
   }
 
+  // Deterministic synthesis for requested extra Team A / Team B players (lowest free dorsal 1..11)
+  const spawnXForSide = (side: 'left' | 'right' | 'center', defaultX: number): number => {
+    if (side === 'left') return 22;
+    if (side === 'right') return 78;
+    return defaultX;
+  };
+  while (addedA < additiveHints.allowExtraA) {
+    const d = findLowestFreeDorsal(occupiedADorsals, 11);
+    if (d === null) break;
+    occupiedADorsals.add(d);
+    const id = `A-var-extra-${d}`;
+    const sx = clampNormX(spawnXForSide(additiveHints.extraATargetSide, 32));
+    const sy = clampNormY(34 + addedA * 14);
+    additiveRoster.push({
+      id,
+      dorsal: d,
+      nombre: `Jugador ${d}`,
+      equipo: 'A',
+      isGK: false,
+      x: Number(sx.toFixed(2)),
+      y: Number(sy.toFixed(2)),
+    });
+    prevCoords.set(id, { x: sx, y: sy });
+    addedA += 1;
+  }
+  while (addedB < additiveHints.allowExtraB) {
+    const d = findLowestFreeDorsal(occupiedBDorsals, 11);
+    if (d === null) break;
+    occupiedBDorsals.add(d);
+    const id = `B-var-extra-${d}`;
+    const sx = clampNormX(spawnXForSide(additiveHints.extraBTargetSide, 68));
+    const sy = clampNormY(34 + addedB * 14);
+    additiveRoster.push({
+      id,
+      dorsal: d,
+      nombre: `Rival ${d}`,
+      equipo: 'B',
+      isGK: false,
+      x: Number(sx.toFixed(2)),
+      y: Number(sy.toFixed(2)),
+    });
+    prevCoords.set(id, { x: sx, y: sy });
+    addedB += 1;
+  }
+
   const effectiveRoster: AnchoredPlayerSnapshot[] = [...anchored.players, ...additiveRoster];
+  const immobilePlayerIds = new Set(
+    effectiveRoster
+      .filter((p) => additiveHints.immobileTeams.has(p.equipo))
+      .map((p) => p.id)
+  );
 
   const shieldedFrames: GeminiScenario['fotogramas'] = rawFrames.map((fg, frameIdx) => {
     const rawPlayers = Array.isArray(fg.jugadores) ? fg.jugadores : [];
@@ -876,14 +1053,18 @@ export function shieldVariantScenarioAgainstAnchor(
     });
 
     // Map anchored.players (1..N) + approved additive players, discarding unrequested phantom players.
-    // Paso 1 (frameIdx === 0) locks base players to exact base coords; Pasos 2..30 move freely!
+    // Enforce strict per-step immobility for teams/players NOT mentioned to move!
     const rawShieldedPlayers = effectiveRoster.map((baseP) => {
       const isBasePlayer = anchoredIdSet.has(baseP.id);
+      const isImmobile = frameIdx > 0 && immobilePlayerIds.has(baseP.id);
       const prev = prevCoords.get(baseP.id) ?? { x: baseP.x, y: baseP.y };
       let nextX = baseP.x;
       let nextY = baseP.y;
 
-      if (frameIdx > 0 || !isBasePlayer) {
+      if (isImmobile) {
+        nextX = prev.x;
+        nextY = prev.y;
+      } else if (frameIdx > 0 || !isBasePlayer) {
         const ordinal = teamOrdinalMap.get(baseP.id) ?? 0;
         const teamCandidates = byTeamList.get(baseP.equipo);
         const rawAliasId = canonicalToRawId.get(baseP.id);
@@ -913,8 +1094,6 @@ export function shieldVariantScenarioAgainstAnchor(
         }
       }
 
-      prevCoords.set(baseP.id, { x: nextX, y: nextY });
-
       return {
         id: baseP.id,
         dorsal: baseP.dorsal,
@@ -930,14 +1109,25 @@ export function shieldVariantScenarioAgainstAnchor(
       };
     });
 
-    // Anti-overlap pass: guarantee >= 6.5 separation on every frame when additive players are
-    // introduced or on Pasos 2..30 (preserve bit-exact Paso 1 when no additive players exist).
+    // Lock immobile players during collision resolution when they don't collide among themselves
+    const lockSet =
+      frameIdx === 0 && additiveRoster.length === 0
+        ? anchoredIdSet
+        : frameIdx > 0 && immobilePlayerIds.size > 0
+          ? immobilePlayerIds
+          : undefined;
+
     const shieldedPlayers = resolveFramePlayerCollisions(
       rawShieldedPlayers,
       anchoredZonesForScenario,
       MIN_PLAYER_SEPARATION,
-      frameIdx === 0 && additiveRoster.length === 0 ? anchoredIdSet : undefined
+      lockSet
     );
+
+    // Sync prevCoords from post-collision resolved coordinates so frame[t] -> frame[t+1] stays exact
+    shieldedPlayers.forEach((sp) => {
+      prevCoords.set(sp.id, { x: sp.x, y: sp.y });
+    });
 
     const dynamicArrows = (Array.isArray(fg.flechas) ? fg.flechas : [])
       .filter((a) => a.tipo === 'pase' || a.tipo === 'movimiento')
@@ -990,14 +1180,47 @@ export function shieldVariantScenarioAgainstAnchor(
       (existing) => existing.tipo === item.tipo && Math.hypot(existing.x - x, existing.y - y) < 2.5
     );
     if (!alreadyExists) {
+      const normalizedRotation =
+        item.tipo === 'arco'
+          ? normalizeMovableGoalRotation(x, y, item.rotation)
+          : item.rotation;
       additiveEquipment.push({
         tipo: item.tipo,
         x,
         y,
         color: item.color || (item.tipo === 'arco' ? '#ffffff' : '#f97316'),
         ...(typeof item.scale === 'number' ? { scale: item.scale } : {}),
-        ...(typeof item.rotation === 'number' ? { rotation: item.rotation } : {}),
+        ...(typeof normalizedRotation === 'number' ? { rotation: normalizedRotation } : {}),
       });
+    }
+  }
+
+  // Deterministic synthesis for requested movable goals if AI omitted any, always oriented inward!
+  const currentAdditiveGoals = additiveEquipment.filter((e) => e.tipo === 'arco').length;
+  const missingGoals = Math.max(0, additiveHints.requestedGoalsCount - currentAdditiveGoals);
+  if (missingGoals > 0) {
+    const defaultGoalSpots: Array<{ x: number; y: number }> = [
+      { x: 6, y: 50 },
+      { x: 94, y: 50 },
+      { x: 50, y: 8 },
+      { x: 50, y: 92 },
+    ];
+    let addedGoals = 0;
+    for (const spot of defaultGoalSpots) {
+      if (addedGoals >= missingGoals) break;
+      const dup = [...baseEquipmentList, ...additiveEquipment].some(
+        (existing) => existing.tipo === 'arco' && Math.hypot(existing.x - spot.x, existing.y - spot.y) < 10
+      );
+      if (!dup) {
+        additiveEquipment.push({
+          tipo: 'arco',
+          x: spot.x,
+          y: spot.y,
+          color: '#ffffff',
+          rotation: normalizeMovableGoalRotation(spot.x, spot.y),
+        });
+        addedGoals += 1;
+      }
     }
   }
 
@@ -1093,16 +1316,27 @@ export function anchoredScenarioToBaseGeminiScenario(anchored: AnchoredScenario)
 }
 
 /**
- * Cleanly appends a shielded variant to the existing `GeminiExerciseResponse` without ever
- * overwriting the Base Exercise or previous variants (Base -> Variante 1 -> Variante 2 -> Variante 3...).
+ * Updates an active variant in-place (when `targetVariantIndex >= 1` and exists) OR appends a new
+ * variant cleanly underneath Base without ever overwriting the Base Exercise.
  */
-export function appendVariantToExerciseResponse(
+export function upsertVariantInExerciseResponse(
   existingResponse: GeminiExerciseResponse | null,
   variantResponse: GeminiExerciseResponse,
   anchored: AnchoredScenario,
-  variantNumber: number,
+  targetVariantIndex: number | null,
   userVariantInstruction?: string
 ): GeminiExerciseResponse {
+  const baseList: GeminiScenario[] =
+    existingResponse && existingResponse.escenarios.length > 0
+      ? [...existingResponse.escenarios]
+      : [anchoredScenarioToBaseGeminiScenario(anchored)];
+
+  const isInPlaceUpdate =
+    targetVariantIndex !== null &&
+    targetVariantIndex >= 1 &&
+    targetVariantIndex < baseList.length;
+
+  const variantNumber = isInPlaceUpdate ? targetVariantIndex : baseList.length;
   const rawCandidate = variantResponse.escenarios[0];
   const shieldedVariant = shieldVariantScenarioAgainstAnchor(
     rawCandidate ?? anchoredScenarioToBaseGeminiScenario(anchored),
@@ -1111,10 +1345,9 @@ export function appendVariantToExerciseResponse(
     userVariantInstruction
   );
 
-  const baseList: GeminiScenario[] =
-    existingResponse && existingResponse.escenarios.length > 0
-      ? [...existingResponse.escenarios]
-      : [anchoredScenarioToBaseGeminiScenario(anchored)];
+  const nextEscenarios = isInPlaceUpdate
+    ? baseList.map((item, idx) => (idx === targetVariantIndex ? shieldedVariant : item))
+    : [...baseList, shieldedVariant];
 
   const mergedMetodologia = existingResponse
     ? {
@@ -1137,10 +1370,30 @@ export function appendVariantToExerciseResponse(
   return {
     titulo: existingResponse?.titulo || anchored.title,
     metodologia: mergedMetodologia,
-    escenarios: [...baseList, shieldedVariant],
+    escenarios: nextEscenarios,
     modelUsed: variantResponse.modelUsed || existingResponse?.modelUsed,
     usedFallback: variantResponse.usedFallback,
   };
+}
+
+/**
+ * Cleanly appends a shielded variant to the existing `GeminiExerciseResponse` without ever
+ * overwriting the Base Exercise or previous variants (Base -> Variante 1 -> Variante 2 -> Variante 3...).
+ */
+export function appendVariantToExerciseResponse(
+  existingResponse: GeminiExerciseResponse | null,
+  variantResponse: GeminiExerciseResponse,
+  anchored: AnchoredScenario,
+  _variantNumber: number,
+  userVariantInstruction?: string
+): GeminiExerciseResponse {
+  return upsertVariantInExerciseResponse(
+    existingResponse,
+    variantResponse,
+    anchored,
+    null,
+    userVariantInstruction
+  );
 }
 
 /**

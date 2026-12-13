@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Lock,
   Unlock,
+  Plus,
 } from 'lucide-react';
 import {
   BoardState,
@@ -51,11 +52,11 @@ import {
 } from '../engine/aiScenarioMapper';
 import {
   AnchoredScenario,
-  appendVariantToExerciseResponse,
   buildAnchoredVariantPrompt,
   captureAnchoredScenarioFromBoard,
   readAnchoredScenarioFromStorage,
   saveAnchoredScenarioToStorage,
+  upsertVariantInExerciseResponse,
 } from '../engine/anchoredScenarioMemory';
 import {
   ParsedVoiceTactics,
@@ -270,12 +271,15 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   );
   const [isVariantMode, setIsVariantMode] = useState(false);
   const [variantCount, setVariantCount] = useState(0);
+  const [activeScenarioIndex, setActiveScenarioIndex] = useState<number>(0);
 
   useEffect(() => {
     if (!externalProgression) return;
     if (externalProgression.response) {
       setResult(externalProgression.response);
-      setVariantCount(Math.max(0, externalProgression.response.escenarios.length - 1));
+      const count = Math.max(0, externalProgression.response.escenarios.length - 1);
+      setVariantCount(count);
+      setActiveScenarioIndex(0);
     }
     if (externalProgression.anchored) {
       setAnchoredScenario(externalProgression.anchored);
@@ -344,16 +348,25 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     onAnchoredScenarioChange?.(captured);
     setIsVariantMode(true);
     setVariantCount(0);
+    setActiveScenarioIndex(0);
     setPrompt('');
     showTimedToast(`Base anclada: "${captured.title}"`);
   };
 
   const handleReleaseAnchoredBase = () => {
     setIsVariantMode(false);
+    setActiveScenarioIndex(0);
     showTimedToast('Base liberada — Modo Nuevo Ejercicio');
   };
 
-  const handleLoadScenarioCard = (esc: GeminiScenario) => {
+  const handleStartNewVariant = () => {
+    setActiveScenarioIndex(0);
+    setPrompt('');
+    showTimedToast(`Listo para crear Variante ${variantCount + 1}`);
+  };
+
+  const handleLoadScenarioCard = (esc: GeminiScenario, idx: number) => {
+    setActiveScenarioIndex(idx);
     if (esc.anchoredVariantLock) {
       onLoadScenario(esc);
       return;
@@ -792,9 +805,15 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         mapMaterialLabelsToEquipmentTypes(selectedMaterials);
 
       const activeVariantAnchor = isVariantMode ? anchoredScenario : null;
-      const nextVariantNumber = variantCount + 1;
+      const isEditingExistingVariant =
+        Boolean(activeVariantAnchor) &&
+        activeScenarioIndex >= 1 &&
+        Boolean(result && activeScenarioIndex < result.escenarios.length);
+      const targetVariantNumber = isEditingExistingVariant
+        ? activeScenarioIndex
+        : variantCount + 1;
       const effectivePrompt = activeVariantAnchor
-        ? buildAnchoredVariantPrompt(activeVariantAnchor, nextVariantNumber, cleanPrompt)
+        ? buildAnchoredVariantPrompt(activeVariantAnchor, targetVariantNumber, cleanPrompt)
         : contextPrefix +
           (cleanPrompt ||
             (analyzeBoard
@@ -864,19 +883,30 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
       setRetryStatus(null);
       if (activeVariantAnchor) {
-        const stackedResult = appendVariantToExerciseResponse(
+        const targetIndex = isEditingExistingVariant ? activeScenarioIndex : null;
+        const stackedResult = upsertVariantInExerciseResponse(
           result,
           data,
           activeVariantAnchor,
-          nextVariantNumber,
+          targetIndex,
           cleanPrompt
         );
         setResult(stackedResult);
-        setVariantCount(nextVariantNumber);
+        const totalVariants = Math.max(0, stackedResult.escenarios.length - 1);
+        setVariantCount(totalVariants);
+        const resultingIndex = isEditingExistingVariant
+          ? activeScenarioIndex
+          : stackedResult.escenarios.length - 1;
+        setActiveScenarioIndex(resultingIndex);
         onResultGenerated?.(stackedResult);
-        showTimedToast(`Variante ${nextVariantNumber} agregada sobre la base anclada`);
+        showTimedToast(
+          isEditingExistingVariant
+            ? `Variante ${activeScenarioIndex} actualizada in-place`
+            : `Variante ${resultingIndex} agregada sobre la base anclada`
+        );
       } else {
         setResult(data);
+        setActiveScenarioIndex(0);
         onResultGenerated?.(data);
         if (uploadedVideo && data.escenarios.length > 0) {
           onLoadScenario({
@@ -1284,20 +1314,39 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
           {/* Anchored Base Exercise Lock Switch (Tablet & Desktop Touch-Friendly) */}
           {isVariantMode && anchoredScenario ? (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/60 border border-amber-500/60 text-amber-200">
-              <div className="flex items-center gap-2 min-w-0">
-                <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span className="text-[11px] font-bold truncate">
-                  🔒 Base anclada: {anchoredScenario.title} — Modo Variante
-                </span>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-950/60 border border-amber-500/60 text-amber-200">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="text-[11px] font-bold truncate">
+                    🔒 Base anclada: {anchoredScenario.title} —{' '}
+                    {activeScenarioIndex >= 1
+                      ? `Editando Variante ${activeScenarioIndex}`
+                      : 'Modo Variante'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleReleaseAnchoredBase}
+                  className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-100 text-[11px] font-bold touch-manipulation"
+                >
+                  ✕ Soltar base
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleReleaseAnchoredBase}
-                className="shrink-0 min-h-[30px] px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-100 text-[11px] font-bold touch-manipulation"
-              >
-                ✕ Soltar base
-              </button>
+              {variantCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleStartNewVariant}
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
+                    activeScenarioIndex === 0
+                      ? 'bg-emerald-700/30 border-emerald-500/70 text-emerald-200'
+                      : 'bg-slate-800/90 hover:bg-emerald-700/25 border-slate-700 hover:border-emerald-500/60 text-slate-100'
+                  }`}
+                >
+                  <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>+ Nueva Variante (Variante {variantCount + 1})</span>
+                </button>
+              )}
             </div>
           ) : (
             <button
@@ -1554,14 +1603,25 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 Escenarios Animables ({result.escenarios.length})
               </h4>
-              {result.escenarios.map((esc, idx) => (
+              {result.escenarios.map((esc, idx) => {
+                const isActiveCard = isVariantMode && idx === activeScenarioIndex;
+                return (
                 <div
                   key={idx}
-                  className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-2"
+                  className={`bg-slate-950 border rounded-xl p-2.5 space-y-2 transition-colors ${
+                    isActiveCard ? 'border-amber-500/80 ring-1 ring-amber-500/30' : 'border-slate-800'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-white">{esc.nombre}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase font-semibold">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-white truncate">{esc.nombre}</span>
+                      {isActiveCard && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9px] font-extrabold uppercase">
+                          Activa
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase font-semibold shrink-0">
                       {esc.tipoCancha}
                       {esc.dividirEnTercios ? ' + 3 Zonas' : ''} • {esc.fotogramas.length} pasos
                     </span>
@@ -1572,7 +1632,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <div className="flex gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleLoadScenarioCard(esc)}
+                      onClick={() => handleLoadScenarioCard(esc, idx)}
                       className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
                     >
                       <PlayCircle className="w-4 h-4" />
@@ -1589,7 +1649,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
