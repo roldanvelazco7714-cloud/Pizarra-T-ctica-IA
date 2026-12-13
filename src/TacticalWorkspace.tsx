@@ -539,6 +539,48 @@ export function TacticalWorkspace() {
     showToast('Comodines quitados de la cancha');
   }, [setBoardState, showToast]);
 
+  const handleRecolorJokersOnPitch = useCallback(
+    (indices: number[], color: JokerColorOption) => {
+      const targetAll = indices.length === 0;
+      const targetSet = new Set(indices);
+      setBoardState((prev) => ({
+        ...prev,
+        frames: prev.frames.map((f) => ({
+          ...f,
+          jugadores: f.jugadores.map((p) => {
+            if (p.equipo !== 'neutral') return p;
+            const matches =
+              targetAll ||
+              targetSet.has(p.dorsal) ||
+              indices.some((idx) => p.sigla === `C${idx}` || p.id === `neutral-c${idx}`);
+            if (!matches) return p;
+            return {
+              ...p,
+              customColor: color.fill,
+              customTextColor: color.text,
+            };
+          }),
+        })),
+      }));
+    },
+    [setBoardState]
+  );
+
+  const handleLoadBoardSnapshot = useCallback(
+    (snapshot: BoardState, label?: string) => {
+      stopPlayback();
+      setSelectedItem(null);
+      const clean = sanitizeBoardState(JSON.parse(JSON.stringify(snapshot)) as BoardState);
+      setBoardState({
+        ...clean,
+        boardMode: clean.frames.length >= 2 ? 'animation' : clean.boardMode,
+        activeFrameIndex: 0,
+      });
+      if (label) showToast(`Patrón "${label}" cargado en la pizarra`);
+    },
+    [stopPlayback, setBoardState, showToast]
+  );
+
   const addEquipmentAt = useCallback(
     (eqType: EquipmentType, x: number, y: number) => {
       const safeX = clampNormX(x);
@@ -1728,6 +1770,7 @@ export function TacticalWorkspace() {
             onOpenSquadModal={handleOpenSquadModal}
             activeJokerColor={activeJokerColor}
             onChangeJokerColor={setActiveJokerColor}
+            onRecolorJokersOnPitch={handleRecolorJokersOnPitch}
             onToggleJokerOnPitch={handleToggleJokerOnPitch}
             onClearJokersFromPitch={handleClearJokersFromPitch}
           />
@@ -2139,6 +2182,7 @@ export function TacticalWorkspace() {
               trainerContextMemory={activeProfile.preferences.aiContextualMemory}
               onCaptureBoard={handleCaptureBoardForAi}
               onLoadScenario={handleLoadScenario}
+              onLoadBoardSnapshot={handleLoadBoardSnapshot}
               onApplyVoiceTactics={handleApplyVoiceTactics}
               onSaveToLibrary={handleSaveAiToLibrary}
               onResultGenerated={setLastAiResult}

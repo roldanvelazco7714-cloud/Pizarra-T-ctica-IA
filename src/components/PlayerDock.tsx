@@ -23,6 +23,7 @@ interface PlayerDockProps {
   onOpenSquadModal: () => void;
   activeJokerColor?: JokerColorOption;
   onChangeJokerColor?: (color: JokerColorOption) => void;
+  onRecolorJokersOnPitch?: (indices: number[], color: JokerColorOption) => void;
   onToggleJokerOnPitch?: (index: number, color: JokerColorOption) => void;
   onClearJokersFromPitch?: () => void;
 }
@@ -45,6 +46,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   onOpenSquadModal,
   activeJokerColor,
   onChangeJokerColor,
+  onRecolorJokersOnPitch,
   onToggleJokerOnPitch,
   onClearJokersFromPitch,
 }) => {
@@ -354,6 +356,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
             playersOnPitch={playersOnPitch}
             activeColor={activeJokerColor}
             onChangeColor={onChangeJokerColor}
+            onRecolorJokers={onRecolorJokersOnPitch}
             onToggleJoker={onToggleJokerOnPitch}
             onClearJokers={onClearJokersFromPitch}
           />

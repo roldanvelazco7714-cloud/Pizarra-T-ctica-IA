@@ -14,6 +14,7 @@ import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
 import {
   MIN_PLAYER_SEPARATION,
   normalizeMovableGoalRotation,
+  resolveContrastingJokerColor,
   resolveFramePlayerCollisions,
 } from '../engine/anchoredScenarioMemory';
 import { sanitizeZones } from '../engine/polygonValidation';
@@ -456,7 +457,6 @@ function sanitizeVideoInventory(raw: unknown): GeminiVideoInventory | undefined 
   };
 }
 
-const DEFAULT_JOKER_COLOR = '#fb923c';
 const DEFAULT_JOKER_TEXT_COLOR = '#0F172A';
 
 function isJokerLikePlayer(j: {
@@ -556,6 +556,15 @@ function sanitizeExerciseResponse(
       fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => {
         const frameZones = sanitizeGeminiZones(fg.zonas);
         const scenarioZones = sanitizeGeminiZones(esc.zonasEnCancha);
+        const hasYellowInFrame = (Array.isArray(fg.jugadores) ? fg.jugadores : []).some((jp) => {
+          const t = String(jp.equipo ?? '').trim().toLowerCase();
+          const c = String(jp.customColor ?? '').trim().toLowerCase();
+          return t === 'c' || t.startsWith('amarill') || c === '#eab308' || c === '#facc15';
+        });
+        const frameDefaultJokerColor = resolveContrastingJokerColor(
+          null,
+          hasYellowInFrame ? [{ equipo: 'C' }] : []
+        );
         let neutralCounter = 0;
         const rawFramePlayers = (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
           const rawTeam = String(j.equipo ?? 'A').trim().toLowerCase();
@@ -580,8 +589,8 @@ function sanitizeExerciseResponse(
             const jokerIndex = Math.max(1, Math.min(8, neutralCounter));
             const jokerColor =
               typeof j.customColor === 'string' && j.customColor.trim()
-                ? sanitizeSafeColor(j.customColor, DEFAULT_JOKER_COLOR)
-                : DEFAULT_JOKER_COLOR;
+                ? sanitizeSafeColor(j.customColor, frameDefaultJokerColor)
+                : frameDefaultJokerColor;
             const jokerTextColor =
               typeof j.customTextColor === 'string' && j.customTextColor.trim()
                 ? sanitizeSafeColor(j.customTextColor, DEFAULT_JOKER_TEXT_COLOR)
@@ -684,7 +693,7 @@ function sanitizeExerciseResponse(
 export function buildAiGeneratePayload(
   input: CoachAiPromptInput
 ): Record<string, unknown> {
-  const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 1500);
+  const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 2900);
   const mentionsJokers = /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(
     input.prompt
   );

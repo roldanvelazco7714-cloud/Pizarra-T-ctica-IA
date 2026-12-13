@@ -22,6 +22,7 @@ interface JokersPopoverProps {
   playersOnPitch: PitchPlayer[];
   activeColor: JokerColorOption;
   onChangeColor: (color: JokerColorOption) => void;
+  onRecolorJokers?: (indices: number[], color: JokerColorOption) => void;
   onToggleJoker: (index: number, color: JokerColorOption) => void;
   onClearJokers: () => void;
 }
@@ -30,10 +31,12 @@ export const JokersPopover: React.FC<JokersPopoverProps> = ({
   playersOnPitch,
   activeColor,
   onChangeColor,
+  onRecolorJokers,
   onToggleJoker,
   onClearJokers,
 }) => {
   const [open, setOpen] = useState(false);
+  const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [coords, setCoords] = useState<{ top: number; left: number }>({ top: 44, left: 12 });
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -46,6 +49,24 @@ export const JokersPopover: React.FC<JokersPopoverProps> = ({
     return neutralPlayers.find(
       (p) => p.sigla === sigla || p.id === `neutral-c${idx}` || p.dorsal === idx
     );
+  };
+
+  const activeJokerIndices = Array.from({ length: MAX_MANUAL_JOKERS }, (_, i) => i + 1).filter(
+    (idx) => Boolean(findJokerByIndex(idx))
+  );
+
+  const toggleSelectForColor = (idx: number) => {
+    setSelectedIndices((prev) =>
+      prev.includes(idx) ? prev.filter((v) => v !== idx) : [...prev, idx]
+    );
+  };
+
+  const handleSelectColorSwatch = (opt: JokerColorOption) => {
+    onChangeColor(opt);
+    if (onRecolorJokers && activeCount > 0) {
+      const validSelection = selectedIndices.filter((idx) => activeJokerIndices.includes(idx));
+      onRecolorJokers(validSelection, opt);
+    }
   };
 
   const updatePosition = () => {
@@ -130,6 +151,52 @@ export const JokersPopover: React.FC<JokersPopoverProps> = ({
             </span>
           </div>
 
+          {/* Target selector for individual or all-joker color changes */}
+          {activeJokerIndices.length > 0 && (
+            <div className="space-y-1">
+              <span className="block text-[10px] uppercase tracking-wider font-bold text-slate-400">
+                Aplicar color a:
+              </span>
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedIndices([])}
+                  aria-pressed={selectedIndices.length === 0}
+                  className={`min-h-[28px] px-2 py-0.5 rounded-lg border text-[10px] font-bold touch-manipulation transition-colors ${
+                    selectedIndices.length === 0
+                      ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                      : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                  }`}
+                >
+                  Todos
+                </button>
+                {activeJokerIndices.map((idx) => {
+                  const isSel = selectedIndices.includes(idx);
+                  const joker = findJokerByIndex(idx);
+                  return (
+                    <button
+                      key={`sel-${idx}`}
+                      type="button"
+                      onClick={() => toggleSelectForColor(idx)}
+                      aria-pressed={isSel}
+                      className={`min-h-[28px] px-2 py-0.5 rounded-lg border text-[10px] font-extrabold flex items-center gap-1 touch-manipulation transition-colors ${
+                        isSel
+                          ? 'bg-emerald-600/35 border-emerald-400 text-emerald-100 ring-1 ring-emerald-400/50'
+                          : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full border border-white/70 shrink-0"
+                        style={{ backgroundColor: joker?.customColor || activeColor.fill }}
+                      />
+                      <span>C{idx}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 4-Color Tactile Palette */}
           <div className="space-y-1.5">
             <span className="block text-[10px] uppercase tracking-wider font-bold text-slate-400">
@@ -142,7 +209,7 @@ export const JokersPopover: React.FC<JokersPopoverProps> = ({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => onChangeColor(opt)}
+                    onClick={() => handleSelectColorSwatch(opt)}
                     title={opt.label}
                     aria-label={`Color ${opt.label}`}
                     aria-pressed={selected}

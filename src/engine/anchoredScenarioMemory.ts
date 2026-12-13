@@ -200,6 +200,59 @@ export function saveAnchoredScenarioToStorage(scenario: AnchoredScenario | null)
   }
 }
 
+/**
+ * Resolves a high-contrast joker color:
+ * - Respects any color explicitly requested in the prompt.
+ * - If no color was specified and Yellow players (team 'C' or yellow customColor) exist on pitch,
+ *   automatically assigns lime green (#a3e635) so jokers never blend with yellow/orange field players.
+ * - Otherwise defaults to orange (#fb923c).
+ */
+export function resolveContrastingJokerColor(
+  explicitColor: string | null,
+  existingPlayers: ReadonlyArray<{ equipo: PitchTeamId; customColor?: string }>
+): string {
+  if (explicitColor) return explicitColor;
+  const hasYellowPlayers = existingPlayers.some((p) => {
+    if (p.equipo === 'C') return true;
+    const c = (p.customColor || '').trim().toLowerCase();
+    return c === '#eab308' || c === '#facc15' || c === '#fde047';
+  });
+  return hasYellowPlayers ? '#a3e635' : '#fb923c';
+}
+
+/**
+ * Pure helper to recolor selected neutral jokers (or all neutral jokers when `indices` is empty)
+ * across every animation frame of a BoardState.
+ */
+export function recolorJokersInBoardState(
+  boardState: BoardState,
+  indices: ReadonlyArray<number>,
+  fill: string,
+  text: string
+): BoardState {
+  const targetAll = indices.length === 0;
+  const targetSet = new Set(indices);
+  return {
+    ...boardState,
+    frames: boardState.frames.map((f) => ({
+      ...f,
+      jugadores: f.jugadores.map((p) => {
+        if (p.equipo !== 'neutral') return p;
+        const matches =
+          targetAll ||
+          targetSet.has(p.dorsal) ||
+          indices.some((idx) => p.sigla === `C${idx}` || p.id === `neutral-c${idx}`);
+        if (!matches) return p;
+        return {
+          ...p,
+          customColor: fill,
+          customTextColor: text,
+        };
+      }),
+    })),
+  };
+}
+
 export const ANCHORED_VARIANT_SYSTEM_RULE =
   'MODO VARIANTE UNIVERSAL ADITIVA SOBRE BASE ANCLADA: Está terminantemente PROHIBIDO cambiar el `pitchType`, borrar o mover los arcos, conos, materiales o líneas demarcadas originales de la base, o eliminar jugadores de la base. Debes partir exactamente de los mismos jugadores, arqueros, colores, dorsales (`1..N`) y coordenadas iniciales `(x, y)` del Paso 1 del JSON base entregado. SÍ ESTÁ PERMITIDO SUMAR elementos aditivos encima de la base cuando la variante lo solicite: comodines neutrales (`equipo: "neutral"`, `sigla: "C1".."C8"`), jugadores adicionales de Equipo A/B, materiales extra (conos, platos, pelotas, vallas, escaleras, picas) y arcos móviles adicionales para finalización. Estos elementos aditivos pertenecen solo a esta variante y no alteran la base original.';
 
@@ -448,8 +501,12 @@ interface AdditivePromptHints {
   extraBTargetSide: 'left' | 'right' | 'center';
   requestedNeutralCount: number;
   perSidePlacement: boolean;
+  explicitJokerColor: string | null;
   jokerColor: string;
   requestedGoalsCount: number;
+  placeGkLeft: boolean;
+  placeGkRight: boolean;
+  gkLeavesGoal: boolean;
   immobileTeams: ReadonlySet<PitchTeamId>;
 }
 
@@ -575,8 +632,12 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
       extraBTargetSide: 'center',
       requestedNeutralCount: 0,
       perSidePlacement: false,
+      explicitJokerColor: null,
       jokerColor: '#fb923c',
       requestedGoalsCount: 0,
+      placeGkLeft: false,
+      placeGkRight: false,
+      gkLeavesGoal: false,
       immobileTeams: new Set<PitchTeamId>(),
     };
   }
@@ -648,13 +709,31 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     }
   }
 
-  const jokerColor = /\b(?:amarill[oa]s?|neon)\b/.test(raw) && /\bcomodin/.test(raw)
-    ? '#facc15'
-    : /\b(?:verde|lima)\b/.test(raw) && /\bcomodin/.test(raw)
-      ? '#4ade80'
-      : /\b(?:celeste|cian|cyan)\b/.test(raw) && /\bcomodin/.test(raw)
-        ? '#38bdf8'
-        : '#fb923c';
+  const explicitJokerColor: string | null =
+    /\bcomodin/.test(raw) && /\b(?:amarill[oa]s?|neon)\b/.test(raw)
+      ? '#facc15'
+      : /\bcomodin/.test(raw) && /\b(?:verde|lima)\b/.test(raw)
+        ? '#4ade80'
+        : /\bcomodin/.test(raw) && /\b(?:celeste|cian|cyan)\b/.test(raw)
+          ? '#38bdf8'
+          : /\bcomodin/.test(raw) && /\bnaranj[oa]s?\b/.test(raw)
+            ? '#fb923c'
+            : null;
+  const jokerColor = explicitJokerColor ?? '#fb923c';
+
+  // Detect goal-mouth goalkeeper/player placement ("colocar un arquero en cada arco", "bajo los tres palos", etc.)
+  const bothGoalsGk =
+    /\b(?:(?:un\s+)?(?:arquero|portero|jugador)\s+en\s+cada\s+arco|arqueros?\s+en\s+(?:ambos|los\s+dos)\s+arcos?|con\s+arqueros?\s+en\s+(?:cada|ambos)\s+arco|bajo\s+los\s+tres\s+palos)\b/.test(
+      raw
+    );
+  const placeGkLeft =
+    bothGoalsGk ||
+    /\b(?:arquero|portero|jugador)\s+(?:en\s+(?:el\s+|medio\s+del\s+)?)?arco\s+izquierdo\b/.test(raw);
+  const placeGkRight =
+    bothGoalsGk ||
+    /\b(?:arquero|portero|jugador)\s+(?:en\s+(?:el\s+|medio\s+del\s+)?)?arco\s+derecho\b/.test(raw);
+  const gkLeavesGoal =
+    /\b(?:arquero|portero)\s+(?:salga|sale|saliendo|juega|avanza)\b/.test(raw);
 
   const immobileTeams = detectImmobileTeamsFromPrompt(raw);
 
@@ -665,8 +744,12 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     extraBTargetSide,
     requestedNeutralCount,
     perSidePlacement,
+    explicitJokerColor,
     jokerColor,
     requestedGoalsCount,
+    placeGkLeft,
+    placeGkRight,
+    gkLeavesGoal,
     immobileTeams,
   };
 }
@@ -849,6 +932,78 @@ export function shieldVariantScenarioAgainstAnchor(
   let addedNeutral = 0;
   let addedA = 0;
   let addedB = 0;
+  // Compute resolved joker color with automatic contrast when Yellow players exist on pitch
+  const resolvedJokerColor = resolveContrastingJokerColor(
+    additiveHints.explicitJokerColor,
+    anchored.players
+  );
+
+  // Precompute combined base + additive equipment so goal-mouth goalkeeper snap knows exact goal coordinates
+  const baseEquipmentList: GeminiScenario['materialesEnCancha'] = anchored.equipment.map((eq) => ({
+    tipo: eq.tipo,
+    x: eq.x,
+    y: eq.y,
+    color: eq.color,
+    ...(typeof eq.scale === 'number' ? { scale: eq.scale } : {}),
+    ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
+  }));
+
+  const additiveEquipment: GeminiScenario['materialesEnCancha'] = [];
+  for (const item of Array.isArray(rawVariant.materialesEnCancha) ? rawVariant.materialesEnCancha : []) {
+    if (!item || item.tipo === 'pelota') continue;
+    const x = Number(clampNormX(item.x).toFixed(2));
+    const y = Number(clampNormY(item.y).toFixed(2));
+    const alreadyExists = [...baseEquipmentList, ...additiveEquipment].some(
+      (existing) => existing.tipo === item.tipo && Math.hypot(existing.x - x, existing.y - y) < 2.5
+    );
+    if (!alreadyExists) {
+      const normalizedRotation =
+        item.tipo === 'arco'
+          ? normalizeMovableGoalRotation(x, y, item.rotation)
+          : item.rotation;
+      additiveEquipment.push({
+        tipo: item.tipo,
+        x,
+        y,
+        color: item.color || (item.tipo === 'arco' ? '#ffffff' : '#f97316'),
+        ...(typeof item.scale === 'number' ? { scale: item.scale } : {}),
+        ...(typeof normalizedRotation === 'number' ? { rotation: normalizedRotation } : {}),
+      });
+    }
+  }
+
+  const currentAdditiveGoals = additiveEquipment.filter((e) => e.tipo === 'arco').length;
+  const missingGoals = Math.max(0, additiveHints.requestedGoalsCount - currentAdditiveGoals);
+  if (missingGoals > 0) {
+    const defaultGoalSpots: Array<{ x: number; y: number }> = [
+      { x: 6, y: 50 },
+      { x: 94, y: 50 },
+      { x: 50, y: 8 },
+      { x: 50, y: 92 },
+    ];
+    let addedGoals = 0;
+    for (const spot of defaultGoalSpots) {
+      if (addedGoals >= missingGoals) break;
+      const dup = [...baseEquipmentList, ...additiveEquipment].some(
+        (existing) => existing.tipo === 'arco' && Math.hypot(existing.x - spot.x, existing.y - spot.y) < 10
+      );
+      if (!dup) {
+        additiveEquipment.push({
+          tipo: 'arco',
+          x: spot.x,
+          y: spot.y,
+          color: '#ffffff',
+          rotation: normalizeMovableGoalRotation(spot.x, spot.y),
+        });
+        addedGoals += 1;
+      }
+    }
+  }
+
+  const allVariantEquipment = [...baseEquipmentList, ...additiveEquipment];
+  const leftGoalEq = allVariantEquipment.find((e) => e.tipo === 'arco' && e.x < 25);
+  const rightGoalEq = allVariantEquipment.find((e) => e.tipo === 'arco' && e.x > 75);
+
   const occupiedADorsals = new Set(
     anchored.players.filter((p) => p.equipo === 'A').map((p) => p.dorsal)
   );
@@ -888,7 +1043,13 @@ export function shieldVariantScenarioAgainstAnchor(
           dorsal: d,
           nombre: `Comodín ${d}`,
           equipo: 'neutral',
-          customColor: rp.customColor || additiveHints.jokerColor,
+          customColor: additiveHints.explicitJokerColor
+            ? additiveHints.explicitJokerColor
+            : rp.customColor &&
+                rp.customColor.toLowerCase() !== '#fb923c' &&
+                rp.customColor.toLowerCase() !== '#f97316'
+              ? rp.customColor
+              : resolvedJokerColor,
           customTextColor: rp.customTextColor || '#0F172A',
           sigla,
           isGK: false,
@@ -968,7 +1129,7 @@ export function shieldVariantScenarioAgainstAnchor(
         dorsal: d,
         nombre: `Comodín ${d}`,
         equipo: 'neutral',
-        customColor: additiveHints.jokerColor,
+        customColor: resolvedJokerColor,
         customTextColor: '#0F172A',
         sigla: `C${d}`,
         isGK: false,
@@ -1025,6 +1186,80 @@ export function shieldVariantScenarioAgainstAnchor(
     addedB += 1;
   }
 
+  // Deterministic goal-mouth goalkeeper snap ("colocar un arquero en cada arco" / "bajo los tres palos")
+  const pinnedGoalGkIds = new Set<string>();
+  const pinnedGoalCoords = new Map<string, { x: number; y: number }>();
+
+  if (additiveHints.placeGkLeft) {
+    const snapX = Number(clampNormX(leftGoalEq ? Math.min(10, leftGoalEq.x + 3) : 6).toFixed(2));
+    const snapY = Number(clampNormY(leftGoalEq ? leftGoalEq.y : 50).toFixed(2));
+    const existingLeftGk = [...anchored.players, ...additiveRoster].find(
+      (p) => p.equipo === 'A' && p.isGK
+    );
+    if (existingLeftGk) {
+      if (!additiveHints.gkLeavesGoal) {
+        pinnedGoalGkIds.add(existingLeftGk.id);
+        pinnedGoalCoords.set(existingLeftGk.id, { x: snapX, y: snapY });
+      }
+    } else {
+      const d = findLowestFreeDorsal(occupiedADorsals, 11);
+      if (d !== null) {
+        occupiedADorsals.add(d);
+        const id = `A-gk-goal-${d}`;
+        additiveRoster.push({
+          id,
+          dorsal: d,
+          nombre: `Arquero A`,
+          equipo: 'A',
+          posicion: 'POR',
+          isGK: true,
+          x: snapX,
+          y: snapY,
+        });
+        prevCoords.set(id, { x: snapX, y: snapY });
+        if (!additiveHints.gkLeavesGoal) {
+          pinnedGoalGkIds.add(id);
+          pinnedGoalCoords.set(id, { x: snapX, y: snapY });
+        }
+      }
+    }
+  }
+
+  if (additiveHints.placeGkRight) {
+    const snapX = Number(clampNormX(rightGoalEq ? Math.max(90, rightGoalEq.x - 3) : 94).toFixed(2));
+    const snapY = Number(clampNormY(rightGoalEq ? rightGoalEq.y : 50).toFixed(2));
+    const existingRightGk = [...anchored.players, ...additiveRoster].find(
+      (p) => p.equipo === 'B' && p.isGK
+    );
+    if (existingRightGk) {
+      if (!additiveHints.gkLeavesGoal) {
+        pinnedGoalGkIds.add(existingRightGk.id);
+        pinnedGoalCoords.set(existingRightGk.id, { x: snapX, y: snapY });
+      }
+    } else {
+      const d = findLowestFreeDorsal(occupiedBDorsals, 11);
+      if (d !== null) {
+        occupiedBDorsals.add(d);
+        const id = `B-gk-goal-${d}`;
+        additiveRoster.push({
+          id,
+          dorsal: d,
+          nombre: `Arquero B`,
+          equipo: 'B',
+          posicion: 'POR',
+          isGK: true,
+          x: snapX,
+          y: snapY,
+        });
+        prevCoords.set(id, { x: snapX, y: snapY });
+        if (!additiveHints.gkLeavesGoal) {
+          pinnedGoalGkIds.add(id);
+          pinnedGoalCoords.set(id, { x: snapX, y: snapY });
+        }
+      }
+    }
+  }
+
   const effectiveRoster: AnchoredPlayerSnapshot[] = [...anchored.players, ...additiveRoster];
   const immobilePlayerIds = new Set(
     effectiveRoster
@@ -1053,15 +1288,19 @@ export function shieldVariantScenarioAgainstAnchor(
     });
 
     // Map anchored.players (1..N) + approved additive players, discarding unrequested phantom players.
-    // Enforce strict per-step immobility for teams/players NOT mentioned to move!
+    // Enforce strict per-step immobility for teams/players NOT mentioned to move and pinned goal GKs!
     const rawShieldedPlayers = effectiveRoster.map((baseP) => {
       const isBasePlayer = anchoredIdSet.has(baseP.id);
+      const pinnedGoalPos = pinnedGoalCoords.get(baseP.id);
       const isImmobile = frameIdx > 0 && immobilePlayerIds.has(baseP.id);
       const prev = prevCoords.get(baseP.id) ?? { x: baseP.x, y: baseP.y };
       let nextX = baseP.x;
       let nextY = baseP.y;
 
-      if (isImmobile) {
+      if (pinnedGoalPos) {
+        nextX = pinnedGoalPos.x;
+        nextY = pinnedGoalPos.y;
+      } else if (isImmobile) {
         nextX = prev.x;
         nextY = prev.y;
       } else if (frameIdx > 0 || !isBasePlayer) {
@@ -1109,19 +1348,20 @@ export function shieldVariantScenarioAgainstAnchor(
       };
     });
 
-    // Lock immobile players during collision resolution when they don't collide among themselves
-    const lockSet =
-      frameIdx === 0 && additiveRoster.length === 0
-        ? anchoredIdSet
-        : frameIdx > 0 && immobilePlayerIds.size > 0
-          ? immobilePlayerIds
-          : undefined;
+    // Lock immobile players and pinned goal-mouth goalkeepers during collision resolution
+    const combinedLockSet = new Set<string>();
+    if (frameIdx === 0 && additiveRoster.length === 0) {
+      anchoredIdSet.forEach((id) => combinedLockSet.add(id));
+    } else if (frameIdx > 0) {
+      immobilePlayerIds.forEach((id) => combinedLockSet.add(id));
+    }
+    pinnedGoalGkIds.forEach((id) => combinedLockSet.add(id));
 
     const shieldedPlayers = resolveFramePlayerCollisions(
       rawShieldedPlayers,
       anchoredZonesForScenario,
       MIN_PLAYER_SEPARATION,
-      lockSet
+      combinedLockSet.size > 0 ? combinedLockSet : undefined
     );
 
     // Sync prevCoords from post-collision resolved coordinates so frame[t] -> frame[t+1] stays exact
@@ -1161,69 +1401,6 @@ export function shieldVariantScenarioAgainstAnchor(
     };
   });
 
-  // Preserve 100% of base equipment + append any additive equipment (goals, cones, platos, vallas, etc.)
-  const baseEquipmentList: GeminiScenario['materialesEnCancha'] = anchored.equipment.map((eq) => ({
-    tipo: eq.tipo,
-    x: eq.x,
-    y: eq.y,
-    color: eq.color,
-    ...(typeof eq.scale === 'number' ? { scale: eq.scale } : {}),
-    ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
-  }));
-
-  const additiveEquipment: GeminiScenario['materialesEnCancha'] = [];
-  for (const item of Array.isArray(rawVariant.materialesEnCancha) ? rawVariant.materialesEnCancha : []) {
-    if (!item || item.tipo === 'pelota') continue;
-    const x = Number(clampNormX(item.x).toFixed(2));
-    const y = Number(clampNormY(item.y).toFixed(2));
-    const alreadyExists = [...baseEquipmentList, ...additiveEquipment].some(
-      (existing) => existing.tipo === item.tipo && Math.hypot(existing.x - x, existing.y - y) < 2.5
-    );
-    if (!alreadyExists) {
-      const normalizedRotation =
-        item.tipo === 'arco'
-          ? normalizeMovableGoalRotation(x, y, item.rotation)
-          : item.rotation;
-      additiveEquipment.push({
-        tipo: item.tipo,
-        x,
-        y,
-        color: item.color || (item.tipo === 'arco' ? '#ffffff' : '#f97316'),
-        ...(typeof item.scale === 'number' ? { scale: item.scale } : {}),
-        ...(typeof normalizedRotation === 'number' ? { rotation: normalizedRotation } : {}),
-      });
-    }
-  }
-
-  // Deterministic synthesis for requested movable goals if AI omitted any, always oriented inward!
-  const currentAdditiveGoals = additiveEquipment.filter((e) => e.tipo === 'arco').length;
-  const missingGoals = Math.max(0, additiveHints.requestedGoalsCount - currentAdditiveGoals);
-  if (missingGoals > 0) {
-    const defaultGoalSpots: Array<{ x: number; y: number }> = [
-      { x: 6, y: 50 },
-      { x: 94, y: 50 },
-      { x: 50, y: 8 },
-      { x: 50, y: 92 },
-    ];
-    let addedGoals = 0;
-    for (const spot of defaultGoalSpots) {
-      if (addedGoals >= missingGoals) break;
-      const dup = [...baseEquipmentList, ...additiveEquipment].some(
-        (existing) => existing.tipo === 'arco' && Math.hypot(existing.x - spot.x, existing.y - spot.y) < 10
-      );
-      if (!dup) {
-        additiveEquipment.push({
-          tipo: 'arco',
-          x: spot.x,
-          y: spot.y,
-          color: '#ffffff',
-          rotation: normalizeMovableGoalRotation(spot.x, spot.y),
-        });
-        addedGoals += 1;
-      }
-    }
-  }
-
   const rawTitle = (rawVariant.nombre || userVariantInstruction || '').trim();
   const variantPrefixRegex = new RegExp(`^variante\\s+${variantNumber}\\b`, 'i');
   const cleanTitle = variantPrefixRegex.test(rawTitle)
@@ -1240,7 +1417,7 @@ export function shieldVariantScenarioAgainstAnchor(
     dividirEnTercios: anchored.showThirdsZones,
     anchoredVariantLock: true,
     zonasEnCancha: anchoredZonesForScenario,
-    materialesEnCancha: [...baseEquipmentList, ...additiveEquipment],
+    materialesEnCancha: allVariantEquipment,
     fotogramas: shieldedFrames,
   };
 }

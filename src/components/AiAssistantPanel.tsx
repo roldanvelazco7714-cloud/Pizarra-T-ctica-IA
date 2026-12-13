@@ -27,6 +27,10 @@ import {
   Lock,
   Unlock,
   Plus,
+  Star,
+  ThumbsDown,
+  Check,
+  Trash2,
 } from 'lucide-react';
 import {
   BoardState,
@@ -58,6 +62,15 @@ import {
   saveAnchoredScenarioToStorage,
   upsertVariantInExerciseResponse,
 } from '../engine/anchoredScenarioMemory';
+import {
+  CoachProfileMemory,
+  addCorrectedAntipatternToProfile,
+  addModelPatternToProfile,
+  readCoachProfileMemory,
+  resetBaseRulesInProfile,
+  saveCoachProfileMemory,
+  serializeCoachProfileForPrompt,
+} from '../engine/coachProfileMemory';
 import {
   ParsedVoiceTactics,
   parseTacticalVoiceCommand,
@@ -95,6 +108,7 @@ interface AiAssistantPanelProps {
   trainerContextMemory?: string;
   onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
   onLoadScenario: (scenario: GeminiScenario) => void;
+  onLoadBoardSnapshot?: (snapshot: BoardState, label?: string) => void;
   onApplyVoiceTactics?: (parsed: ParsedVoiceTactics) => void;
   onSaveToLibrary: (
     response: GeminiExerciseResponse,
@@ -213,6 +227,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   trainerContextMemory,
   onCaptureBoard,
   onLoadScenario,
+  onLoadBoardSnapshot,
   onApplyVoiceTactics,
   onSaveToLibrary,
   onResultGenerated,
@@ -265,7 +280,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [parsedVoice, setParsedVoice] = useState<ParsedVoiceTactics | null>(null);
   const [showDtRules, setShowDtRules] = useState(false);
   const [dtRules, setDtRules] = useState<string>(() => readStoredDtRules());
-  const [savedDtRules, setSavedDtRules] = useState<string>(() => readStoredDtRules());
+  const [, setSavedDtRules] = useState<string>(() => readStoredDtRules());
+  const [coachProfile, setCoachProfile] = useState<CoachProfileMemory>(() =>
+    readCoachProfileMemory()
+  );
+  const [showSavePatternInput, setShowSavePatternInput] = useState(false);
+  const [patternTitle, setPatternTitle] = useState('');
+  const [isCorrectingAi, setIsCorrectingAi] = useState(false);
+  const [correctionErrorNote, setCorrectionErrorNote] = useState('');
   const [anchoredScenario, setAnchoredScenario] = useState<AnchoredScenario | null>(() =>
     readAnchoredScenarioFromStorage()
   );
@@ -363,6 +385,44 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     setActiveScenarioIndex(0);
     setPrompt('');
     showTimedToast(`Listo para crear Variante ${variantCount + 1}`);
+  };
+
+  const updateCoachProfile = (updater: (prev: CoachProfileMemory) => CoachProfileMemory) => {
+    setCoachProfile((prev) => {
+      const next = updater(prev);
+      saveCoachProfileMemory(next);
+      return next;
+    });
+  };
+
+  const handleSaveModelPattern = () => {
+    if (!currentBoardState) {
+      showTimedToast('No hay ejercicio en cancha para guardar como patrón');
+      return;
+    }
+    const cleanTitle = patternTitle.trim() || result?.titulo || `Patrón ${coachProfile.patronesModelo.length + 1}`;
+    updateCoachProfile((prev) => addModelPatternToProfile(prev, cleanTitle, currentBoardState));
+    setPatternTitle('');
+    setShowSavePatternInput(false);
+    showTimedToast(`⭐ Patrón "${cleanTitle}" guardado en Reglas del DT`);
+  };
+
+  const handleConfirmAiCorrection = () => {
+    if (!currentBoardState) {
+      showTimedToast('Ajusta la pizarra antes de confirmar la corrección');
+      return;
+    }
+    const cleanErr =
+      correctionErrorNote.trim() || 'Disposición o movimiento incorrecto corregido por el DT';
+    updateCoachProfile((prev) => addCorrectedAntipatternToProfile(prev, cleanErr, currentBoardState));
+    setCorrectionErrorNote('');
+    setIsCorrectingAi(false);
+    showTimedToast('✅ Corrección enseñada a la IA (Base anclada intacta)');
+  };
+
+  const handleRestoreBaseRules = () => {
+    updateCoachProfile((prev) => resetBaseRulesInProfile(prev));
+    showTimedToast('10 reglas metodológicas base restauradas');
   };
 
   const handleLoadScenarioCard = (esc: GeminiScenario, idx: number) => {
@@ -844,7 +904,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           objetivoTactico: cleanObjetivo,
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
-          coachMethodologyRules: cleanDtRules,
+          coachMethodologyRules: serializeCoachProfileForPrompt(coachProfile, cleanDtRules),
           allowedEquipmentTypes,
           pitchModeActual: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
           isPitchFlipped: activeVariantAnchor
@@ -970,8 +1030,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const modelBadgeText = isVisionBadge
     ? `${GEMINI_VISION_MODEL_ID} • Visión Táctica`
     : activeModelRouting.badgeLabel;
-  const hasUnsavedDtRules = dtRules !== savedDtRules;
-  const hasSavedActiveDtRules = sanitizeMultilineText(savedDtRules, 1500).length > 0;
 
   return (
     <aside className="fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full shadow-2xl">
@@ -1086,69 +1144,324 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           )}
         </div>
 
-        {/* Libreta Metodológica del DT ("Entrenar a mi IA") */}
+        {/* Libreta Metodológica del DT ("Entrenar a mi IA" — 10 Reglas Base + ⭐ + 👎) */}
         <div className="bg-slate-950/65 border border-slate-800 rounded-xl overflow-hidden">
           <button
             type="button"
             onClick={() => setShowDtRules((v) => !v)}
-            className="w-full min-h-[38px] px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-200 hover:bg-slate-800/40 touch-manipulation"
+            className="w-full min-h-[42px] px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold text-slate-200 hover:bg-slate-800/40 touch-manipulation"
           >
-            <span className="flex items-center gap-2">
-              <span>🧠 Reglas del DT</span>
+            <span className="flex items-center gap-1.5 min-w-0">
+              <span className="shrink-0">🧠 Reglas del DT</span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
-                  hasUnsavedDtRules
-                    ? 'bg-amber-950/70 border-amber-600/60 text-amber-300'
-                    : hasSavedActiveDtRules
-                      ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border truncate ${
+                  coachProfile.enabled
+                    ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
                 }`}
               >
-                {hasUnsavedDtRules
-                  ? 'Sin guardar'
-                  : hasSavedActiveDtRules
-                    ? 'Activo'
-                    : 'Vacío'}
+                {coachProfile.enabled
+                  ? `Activo • ${coachProfile.reglasBase.filter((r) => r.enabled).length} Base + ${coachProfile.patronesModelo.length} ⭐ • ${coachProfile.antipatronesCorregidos.filter((a) => a.enabled).length} 🚫`
+                  : 'Inactivo'}
               </span>
             </span>
             {showDtRules ? (
-              <ChevronUp className="w-4 h-4 text-slate-400" />
+              <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
             ) : (
-              <ChevronDown className="w-4 h-4 text-slate-400" />
+              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
             )}
           </button>
 
+          {/* Touch-friendly Learning Bar: ⭐ Guardar Patrón Modelo & 👎 No es así / Corregir */}
+          <div className="px-2.5 pb-2.5 pt-1 border-t border-slate-800/60 space-y-2">
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsCorrectingAi(false);
+                  setShowSavePatternInput((v) => !v);
+                }}
+                disabled={!hasBoardContent}
+                className="min-h-[44px] px-2.5 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 disabled:opacity-40 border border-amber-500/50 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1.5 touch-manipulation"
+              >
+                <Star className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span className="truncate">⭐ Guardar Patrón</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSavePatternInput(false);
+                  setIsCorrectingAi((v) => !v);
+                }}
+                disabled={!hasBoardContent}
+                className={`min-h-[44px] px-2.5 py-1.5 rounded-xl disabled:opacity-40 border text-[11px] font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
+                  isCorrectingAi
+                    ? 'bg-rose-600/35 border-rose-400 text-rose-100'
+                    : 'bg-slate-800/90 hover:bg-rose-950/60 border-slate-700 hover:border-rose-500/60 text-slate-200 hover:text-rose-200'
+                }`}
+              >
+                <ThumbsDown className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span className="truncate">👎 No es así / Corregir</span>
+              </button>
+            </div>
+
+            {showSavePatternInput && (
+              <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/50 space-y-2">
+                <p className="text-[11px] font-bold text-amber-200">
+                  ⭐ Guardar disposición actual como Patrón Modelo
+                </p>
+                <input
+                  type="text"
+                  value={patternTitle}
+                  onChange={(e) => setPatternTitle(e.target.value)}
+                  maxLength={80}
+                  placeholder="Título breve (ej: Salida 3+2 con comodines altos)"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white"
+                />
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSaveModelPattern}
+                    className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1 touch-manipulation"
+                  >
+                    <Check className="w-3.5 h-3.5" /> Guardar Patrón
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSavePatternInput(false)}
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold touch-manipulation"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isCorrectingAi && (
+              <div className="p-2.5 rounded-xl bg-rose-950/45 border border-rose-500/60 space-y-2">
+                <p className="text-[11px] font-bold text-rose-200 leading-snug">
+                  👎 ¿Qué hizo mal la IA? Mueve fichas, comodines o arcos en la pizarra (tu Base Anclada 🔒 sigue intacta) y confirma para enseñarle:
+                </p>
+                <input
+                  type="text"
+                  value={correctionErrorNote}
+                  onChange={(e) => setCorrectionErrorNote(e.target.value)}
+                  maxLength={160}
+                  placeholder="Ej: Movió a los amarillos sin pedirlo / puso arco al revés..."
+                  className="w-full bg-slate-950 border border-rose-500/50 rounded-lg px-2.5 py-2 text-xs text-white"
+                />
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleConfirmAiCorrection}
+                    className="flex-1 min-h-[44px] px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>✅ Confirmar Corrección y Enseñar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCorrectingAi(false)}
+                    className="min-h-[44px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold touch-manipulation"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           {showDtRules && (
-            <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 space-y-2">
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Principios tácticos permanentes que la IA aplicará automáticamente en cada consulta.
-              </p>
-              <textarea
-                value={dtRules}
-                onChange={(e) => setDtRules(e.target.value)}
-                rows={4}
-                maxLength={1500}
-                placeholder="Ej: Ocupar los 5 carriles, perfilarse hacia adelante, apoyo-ruptura constante..."
-                className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-lg p-2 text-[11px] text-slate-100 placeholder:text-slate-500 resize-y"
-              />
-              <div className="flex items-center gap-2">
+            <div className="px-3 pb-3 pt-2 border-t border-slate-800/80 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={coachProfile.enabled}
+                    onChange={(e) =>
+                      updateCoachProfile((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="accent-emerald-500 w-3.5 h-3.5"
+                  />
+                  <span>Inyectar memoria del DT en cada consulta IA</span>
+                </label>
                 <button
                   type="button"
-                  onClick={handleSaveDtRules}
-                  className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
+                  onClick={handleRestoreBaseRules}
+                  title="Restaurar las 10 reglas metodológicas base"
+                  className="min-h-[30px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[10px] font-bold flex items-center gap-1 touch-manipulation"
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>Guardar criterio táctico</span>
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restaurar reglas base</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={handleResetDtRules}
-                  title="Restaurar ejemplo metodológico por defecto"
-                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1 touch-manipulation"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Ejemplo</span>
-                </button>
+              </div>
+
+              {/* 10 Reglas Base editables y activables */}
+              <div className="space-y-1.5 max-h-52 overflow-y-auto custom-scrollbar pr-0.5">
+                {coachProfile.reglasBase.map((rule, rIdx) => (
+                  <div
+                    key={rule.id}
+                    className={`p-2 rounded-lg border text-[11px] space-y-1 ${
+                      rule.enabled
+                        ? 'bg-slate-900/90 border-slate-700/80'
+                        : 'bg-slate-950/60 border-slate-800 opacity-60'
+                    }`}
+                  >
+                    <label className="flex items-center gap-1.5 font-bold text-emerald-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        onChange={(e) =>
+                          updateCoachProfile((prev) => ({
+                            ...prev,
+                            reglasBase: prev.reglasBase.map((r) =>
+                              r.id === rule.id ? { ...r, enabled: e.target.checked } : r
+                            ),
+                          }))
+                        }
+                        className="accent-emerald-500 w-3.5 h-3.5 shrink-0"
+                      />
+                      <span>
+                        {rIdx + 1}. {rule.title}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      value={rule.text}
+                      onChange={(e) =>
+                        updateCoachProfile((prev) => ({
+                          ...prev,
+                          reglasBase: prev.reglasBase.map((r) =>
+                            r.id === rule.id ? { ...r, text: e.target.value } : r
+                          ),
+                        }))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 focus:border-emerald-500 rounded px-2 py-1 text-[10px] text-slate-200 focus:outline-none"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Patrones Modelo ⭐ */}
+              {coachProfile.patronesModelo.length > 0 && (
+                <div className="space-y-1">
+                  <h5 className="text-[10px] uppercase tracking-wider font-bold text-amber-300">
+                    ⭐ Patrones Modelo ({coachProfile.patronesModelo.length})
+                  </h5>
+                  {coachProfile.patronesModelo.map((pat) => (
+                    <div
+                      key={pat.id}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900 border border-amber-500/30 text-[11px]"
+                    >
+                      <span className="truncate font-semibold text-amber-100">{pat.title}</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {pat.boardSnapshot && onLoadBoardSnapshot && (
+                          <button
+                            type="button"
+                            onClick={() => onLoadBoardSnapshot(pat.boardSnapshot!, pat.title)}
+                            className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-bold touch-manipulation"
+                          >
+                            Cargar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateCoachProfile((prev) => ({
+                              ...prev,
+                              patronesModelo: prev.patronesModelo.filter((p) => p.id !== pat.id),
+                            }))
+                          }
+                          aria-label={`Eliminar patrón ${pat.title}`}
+                          className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 touch-manipulation"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Antipatrones Corregidos 🚫 */}
+              {coachProfile.antipatronesCorregidos.length > 0 && (
+                <div className="space-y-1">
+                  <h5 className="text-[10px] uppercase tracking-wider font-bold text-rose-300">
+                    🚫 Prohibiciones Aprendidas ({coachProfile.antipatronesCorregidos.length})
+                  </h5>
+                  {coachProfile.antipatronesCorregidos.map((anti) => (
+                    <div
+                      key={anti.id}
+                      className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900 border border-rose-500/30 text-[10px]"
+                    >
+                      <label className="flex items-center gap-1.5 min-w-0 cursor-pointer text-rose-100">
+                        <input
+                          type="checkbox"
+                          checked={anti.enabled}
+                          onChange={(e) =>
+                            updateCoachProfile((prev) => ({
+                              ...prev,
+                              antipatronesCorregidos: prev.antipatronesCorregidos.map((a) =>
+                                a.id === anti.id ? { ...a, enabled: e.target.checked } : a
+                              ),
+                            }))
+                          }
+                          className="accent-rose-500 w-3 h-3 shrink-0"
+                        />
+                        <span className="truncate">{anti.errorDetectado}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCoachProfile((prev) => ({
+                            ...prev,
+                            antipatronesCorregidos: prev.antipatronesCorregidos.filter(
+                              (a) => a.id !== anti.id
+                            ),
+                          }))
+                        }
+                        aria-label={`Eliminar prohibición ${anti.errorDetectado}`}
+                        className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 shrink-0 touch-manipulation"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Notas adicionales libres del DT */}
+              <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                <span className="block text-[10px] uppercase tracking-wider font-bold text-slate-400">
+                  Notas tácticas adicionales (opcional)
+                </span>
+                <textarea
+                  value={dtRules}
+                  onChange={(e) => setDtRules(e.target.value)}
+                  rows={2}
+                  maxLength={1500}
+                  placeholder="Ej: Priorizar salidas de 3+2 con laterales interiores..."
+                  className="w-full bg-slate-950 border border-slate-700 focus:border-emerald-500 focus:outline-none rounded-lg p-2 text-[11px] text-slate-100 placeholder:text-slate-500 resize-y"
+                />
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleSaveDtRules}
+                    className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Guardar notas</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetDtRules}
+                    title="Restaurar ejemplo de notas"
+                    className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1 touch-manipulation"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Ejemplo</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
