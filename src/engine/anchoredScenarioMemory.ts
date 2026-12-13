@@ -421,24 +421,83 @@ export function resolveFramePlayerCollisions<T extends CollisionPlayerLike>(
 interface AdditivePromptHints {
   allowExtraA: number;
   allowExtraB: number;
+  requestedNeutralCount: number;
+  perSidePlacement: boolean;
+  jokerColor: string;
 }
 
-function parseAdditivePromptHints(instruction?: string): AdditivePromptHints {
+const SPANISH_NUM_MAP: Readonly<Record<string, number>> = {
+  un: 1,
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+};
+
+function parseSmallCountToken(tok?: string): number {
+  if (!tok) return 0;
+  const clean = tok.trim().toLowerCase();
+  if (SPANISH_NUM_MAP[clean] !== undefined) return SPANISH_NUM_MAP[clean];
+  const n = Number(clean);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+}
+
+function isJokerLikeRawEntry(rp: {
+  id?: string;
+  equipo?: string;
+  nombre?: string;
+  sigla?: string;
+}): boolean {
+  const rawTeam = String(rp.equipo ?? '').trim().toLowerCase();
+  if (
+    rawTeam === 'neutral' ||
+    rawTeam === 'n' ||
+    rawTeam.startsWith('comodin') ||
+    rawTeam.startsWith('comodín') ||
+    rawTeam.startsWith('joker') ||
+    rawTeam.startsWith('apoyo')
+  ) {
+    return true;
+  }
+  const rawSigla = String(rp.sigla ?? '').trim();
+  if (/^c[1-8]$/i.test(rawSigla)) return true;
+  const rawName = String(rp.nombre ?? '').trim().toLowerCase();
+  if (/\b(?:comodin|comodín|joker)\b/.test(rawName)) return true;
+  const rawId = String(rp.id ?? '').trim().toLowerCase();
+  if (/^(?:neutral-c|comodin|joker)[-_]?[1-8]$|^c[1-8]$/.test(rawId)) return true;
+  return false;
+}
+
+export function parseAdditivePromptHints(instruction?: string): AdditivePromptHints {
   const raw = (instruction || '')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
-  if (!raw) return { allowExtraA: 0, allowExtraB: 0 };
+  if (!raw) {
+    return {
+      allowExtraA: 0,
+      allowExtraB: 0,
+      requestedNeutralCount: 0,
+      perSidePlacement: false,
+      jokerColor: '#fb923c',
+    };
+  }
 
   let allowExtraA = 0;
   let allowExtraB = 0;
+  let requestedNeutralCount = 0;
 
   const extraAMatch = raw.match(
     /(?:agreg|sum|anad|incorpor|con|mas|\+)\w*\s+(?:un|una|uno|dos|tres|cuatro|cinco|[1-5])\s+(?:jugadores?\s+)?(?:azul(?:es)?|equipo\s*a)\b/
   );
   if (extraAMatch) {
     const numTok = extraAMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
-    allowExtraA = numTok === 'dos' ? 2 : numTok === 'tres' ? 3 : numTok === 'cuatro' ? 4 : numTok === 'cinco' ? 5 : Number(numTok) || 1;
+    allowExtraA = parseSmallCountToken(numTok) || 1;
   }
 
   const extraBMatch = raw.match(
@@ -446,10 +505,101 @@ function parseAdditivePromptHints(instruction?: string): AdditivePromptHints {
   );
   if (extraBMatch) {
     const numTok = extraBMatch[0].match(/\b(un|una|uno|dos|tres|cuatro|cinco|[1-5])\b/)?.[1];
-    allowExtraB = numTok === 'dos' ? 2 : numTok === 'tres' ? 3 : numTok === 'cuatro' ? 4 : numTok === 'cinco' ? 5 : Number(numTok) || 1;
+    allowExtraB = parseSmallCountToken(numTok) || 1;
   }
 
-  return { allowExtraA, allowExtraB };
+  // Detect per-side jokers: "2 comodines por lado", "2 comodines en cada lado/zona", "1 comodin por lado"
+  const perSideMatch = raw.match(
+    /\b(un|una|uno|dos|tres|cuatro|[1-4])\s+(?:comodin(?:es)?|apoyos?\s+neutral(?:es)?|jokers?)\s+(?:por\s+(?:cada\s+)?lado|en\s+cada\s+(?:lado|zona|rectangulo|banda)|a\s+cada\s+lado)\b/
+  );
+  const mentionsBothSides =
+    /\b(?:por\s+(?:cada\s+)?lado|en\s+cada\s+(?:lado|zona|rectangulo|banda)|ambos\s+lados|zona\s+derecha\s+y\s+zona\s+izquierda|zona\s+izquierda\s+y\s+zona\s+derecha|izquierda\s+y\s+derecha|derecha\s+e\s+izquierda)\b/.test(
+      raw
+    );
+  const perSidePlacement = Boolean(perSideMatch) || mentionsBothSides;
+
+  if (perSideMatch) {
+    const perSide = parseSmallCountToken(perSideMatch[1]);
+    requestedNeutralCount = Math.min(8, perSide * 2);
+  } else {
+    const totalJokerMatch = raw.match(
+      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:comodin(?:es)?|apoyos?\s+neutral(?:es)?|jokers?)\b/
+    );
+    if (totalJokerMatch) {
+      requestedNeutralCount = Math.min(8, parseSmallCountToken(totalJokerMatch[1]));
+    } else if (/\b(?:comodin(?:es)?|apoyos?\s+neutral(?:es)?|jokers?)\b/.test(raw)) {
+      requestedNeutralCount = perSidePlacement ? 2 : 1;
+    }
+  }
+
+  const jokerColor = /\b(?:amarill[oa]s?|neon)\b/.test(raw) && /\bcomodin/.test(raw)
+    ? '#facc15'
+    : /\b(?:verde|lima)\b/.test(raw) && /\bcomodin/.test(raw)
+      ? '#4ade80'
+      : /\b(?:celeste|cian|cyan)\b/.test(raw) && /\bcomodin/.test(raw)
+        ? '#38bdf8'
+        : '#fb923c';
+
+  return {
+    allowExtraA,
+    allowExtraB,
+    requestedNeutralCount,
+    perSidePlacement,
+    jokerColor,
+  };
+}
+
+function computeSyntheticJokerPositions(
+  count: number,
+  perSide: boolean,
+  zones: ReadonlyArray<CollisionZoneLike>
+): Array<{ x: number; y: number }> {
+  if (count <= 0) return [];
+  const positions: Array<{ x: number; y: number }> = [];
+
+  if (perSide && count >= 2) {
+    const sortedZones = [...zones].sort((a, b) => a.x - b.x);
+    const leftZone = sortedZones[0];
+    const rightZone = sortedZones.length >= 2 ? sortedZones[sortedZones.length - 1] : undefined;
+    const leftCount = Math.ceil(count / 2);
+    const rightCount = count - leftCount;
+
+    const placeOnZonePerimeter = (
+      zone: CollisionZoneLike | undefined,
+      n: number,
+      fallbackX: number
+    ) => {
+      const cx = zone ? zone.x + zone.width * 0.5 : fallbackX;
+      const topY = zone ? Math.max(6, zone.y - 3) : 14;
+      const botY = zone ? Math.min(94, zone.y + zone.height + 3) : 86;
+      for (let i = 0; i < n; i++) {
+        if (n === 1) {
+          positions.push({ x: clampNormX(cx), y: clampNormY(topY) });
+        } else if (n === 2) {
+          positions.push({ x: clampNormX(cx), y: clampNormY(i === 0 ? topY : botY) });
+        } else {
+          const isTop = i % 2 === 0;
+          const spread = zone ? zone.width * 0.25 : 8;
+          const offsetX = (Math.floor(i / 2) % 2 === 0 ? -1 : 1) * spread;
+          positions.push({ x: clampNormX(cx + offsetX), y: clampNormY(isTop ? topY : botY) });
+        }
+      }
+    };
+
+    placeOnZonePerimeter(leftZone, leftCount, 22);
+    placeOnZonePerimeter(rightZone, rightCount, 78);
+    return positions;
+  }
+
+  for (let i = 0; i < count; i++) {
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    positions.push({
+      x: clampNormX(38 + col * 8),
+      y: clampNormY(row === 0 ? 12 : 88),
+    });
+  }
+  return positions;
 }
 
 /**
@@ -572,6 +722,7 @@ export function shieldVariantScenarioAgainstAnchor(
   const maxAdditiveNeutral = Math.max(0, 8 - baseNeutralCount);
 
   const additiveRoster: AnchoredPlayerSnapshot[] = [];
+  const canonicalToRawId = new Map<string, string>();
   const addedKeys = new Set<string>();
   let addedNeutral = 0;
   let addedA = 0;
@@ -591,7 +742,9 @@ export function shieldVariantScenarioAgainstAnchor(
 
   for (const fg of rawFrames) {
     for (const rp of Array.isArray(fg.jugadores) ? fg.jugadores : []) {
-      const team = normalizeVariantTeamId(rp.equipo);
+      const team: PitchTeamId = isJokerLikeRawEntry(rp)
+        ? 'neutral'
+        : normalizeVariantTeamId(rp.equipo);
       const dorsalNum = Number(rp.dorsal);
       const key = rp.id || `${team}:${Number.isFinite(dorsalNum) ? Math.round(dorsalNum) : 0}`;
       if (
@@ -604,21 +757,24 @@ export function shieldVariantScenarioAgainstAnchor(
 
       if (team === 'neutral' && addedNeutral < maxAdditiveNeutral) {
         const d = nextNeutralDorsal++;
-        const id = rp.id || `neutral-c${d}`;
-        const sigla = rp.sigla || `C${d}`;
+        const canonicalId = `neutral-c${d}`;
+        const sigla = `C${d}`;
+        if (rp.id && rp.id !== canonicalId) {
+          canonicalToRawId.set(canonicalId, rp.id);
+        }
         additiveRoster.push({
-          id,
+          id: canonicalId,
           dorsal: d,
-          nombre: rp.nombre || `Comodín ${d}`,
+          nombre: `Comodín ${d}`,
           equipo: 'neutral',
-          customColor: rp.customColor || '#fb923c',
+          customColor: rp.customColor || additiveHints.jokerColor,
           customTextColor: rp.customTextColor || '#0F172A',
           sigla,
           isGK: false,
           x: Number(clampNormX(Number.isFinite(rp.x) ? rp.x : 50).toFixed(2)),
           y: Number(clampNormY(Number.isFinite(rp.y) ? rp.y : 50).toFixed(2)),
         });
-        prevCoords.set(id, {
+        prevCoords.set(canonicalId, {
           x: clampNormX(Number.isFinite(rp.x) ? rp.x : 50),
           y: clampNormY(Number.isFinite(rp.y) ? rp.y : 50),
         });
@@ -664,6 +820,39 @@ export function shieldVariantScenarioAgainstAnchor(
     }
   }
 
+  // Deterministic synthesis: if the DT asked for N comodines (e.g. "2 comodines por lado") and AI
+  // emitted fewer than N, synthesize the missing C1..Ck jokers with canonical JokersPopover schema!
+  const missingNeutral = Math.min(
+    maxAdditiveNeutral - addedNeutral,
+    Math.max(0, additiveHints.requestedNeutralCount - addedNeutral)
+  );
+  if (missingNeutral > 0) {
+    const synthPositions = computeSyntheticJokerPositions(
+      missingNeutral,
+      additiveHints.perSidePlacement,
+      anchoredZonesForScenario
+    );
+    for (let i = 0; i < missingNeutral; i++) {
+      const d = nextNeutralDorsal++;
+      const canonicalId = `neutral-c${d}`;
+      const pos = synthPositions[i] ?? { x: 50, y: 12 };
+      additiveRoster.push({
+        id: canonicalId,
+        dorsal: d,
+        nombre: `Comodín ${d}`,
+        equipo: 'neutral',
+        customColor: additiveHints.jokerColor,
+        customTextColor: '#0F172A',
+        sigla: `C${d}`,
+        isGK: false,
+        x: Number(pos.x.toFixed(2)),
+        y: Number(pos.y.toFixed(2)),
+      });
+      prevCoords.set(canonicalId, { x: pos.x, y: pos.y });
+      addedNeutral += 1;
+    }
+  }
+
   const effectiveRoster: AnchoredPlayerSnapshot[] = [...anchored.players, ...additiveRoster];
 
   const shieldedFrames: GeminiScenario['fotogramas'] = rawFrames.map((fg, frameIdx) => {
@@ -673,7 +862,9 @@ export function shieldVariantScenarioAgainstAnchor(
     const byTeamList = new Map<PitchTeamId, Array<(typeof rawPlayers)[number]>>();
 
     rawPlayers.forEach((rp) => {
-      const team = normalizeVariantTeamId(rp.equipo);
+      const team: PitchTeamId = isJokerLikeRawEntry(rp)
+        ? 'neutral'
+        : normalizeVariantTeamId(rp.equipo);
       const dorsalNum = Number(rp.dorsal);
       if (rp.id) byId.set(rp.id, rp);
       if (Number.isFinite(dorsalNum)) {
@@ -695,8 +886,10 @@ export function shieldVariantScenarioAgainstAnchor(
       if (frameIdx > 0 || !isBasePlayer) {
         const ordinal = teamOrdinalMap.get(baseP.id) ?? 0;
         const teamCandidates = byTeamList.get(baseP.equipo);
+        const rawAliasId = canonicalToRawId.get(baseP.id);
         const match =
           byId.get(baseP.id) ??
+          (rawAliasId ? byId.get(rawAliasId) : undefined) ??
           byTeamDorsal.get(`${baseP.equipo}:${baseP.dorsal}`) ??
           (isBasePlayer && teamCandidates && teamCandidates.length === teamCounter[baseP.equipo]
             ? teamCandidates[ordinal]
@@ -737,12 +930,13 @@ export function shieldVariantScenarioAgainstAnchor(
       };
     });
 
-    // Anti-overlap pass: on Paso 1 lock base players & separate additive players; on Pasos 2..30 resolve all >= 6.5
+    // Anti-overlap pass: guarantee >= 6.5 separation on every frame when additive players are
+    // introduced or on Pasos 2..30 (preserve bit-exact Paso 1 when no additive players exist).
     const shieldedPlayers = resolveFramePlayerCollisions(
       rawShieldedPlayers,
       anchoredZonesForScenario,
       MIN_PLAYER_SEPARATION,
-      frameIdx === 0 ? anchoredIdSet : undefined
+      frameIdx === 0 && additiveRoster.length === 0 ? anchoredIdSet : undefined
     );
 
     const dynamicArrows = (Array.isArray(fg.flechas) ? fg.flechas : [])

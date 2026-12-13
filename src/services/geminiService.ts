@@ -455,6 +455,35 @@ function sanitizeVideoInventory(raw: unknown): GeminiVideoInventory | undefined 
   };
 }
 
+const DEFAULT_JOKER_COLOR = '#fb923c';
+const DEFAULT_JOKER_TEXT_COLOR = '#0F172A';
+
+function isJokerLikePlayer(j: {
+  id?: string;
+  equipo?: string;
+  nombre?: string;
+  sigla?: string;
+}): boolean {
+  const rawTeam = String(j.equipo ?? '').trim().toLowerCase();
+  if (
+    rawTeam === 'neutral' ||
+    rawTeam === 'n' ||
+    rawTeam.startsWith('comodin') ||
+    rawTeam.startsWith('comodín') ||
+    rawTeam.startsWith('joker') ||
+    rawTeam.startsWith('apoyo')
+  ) {
+    return true;
+  }
+  const rawSigla = String(j.sigla ?? '').trim();
+  if (/^c[1-8]$/i.test(rawSigla)) return true;
+  const rawName = String(j.nombre ?? '').trim().toLowerCase();
+  if (/\b(?:comodin|comodín|joker)\b/.test(rawName)) return true;
+  const rawId = String(j.id ?? '').trim().toLowerCase();
+  if (/^(?:neutral-c|comodin|joker)[-_]?[1-8]$|^c[1-8]$/.test(rawId)) return true;
+  return false;
+}
+
 function sanitizeExerciseResponse(
   raw: GeminiExerciseResponse,
   allowedEquipmentTypes?: EquipmentType[]
@@ -512,31 +541,54 @@ function sanitizeExerciseResponse(
       fotogramas: (Array.isArray(esc.fotogramas) ? esc.fotogramas : []).slice(0, 30).map((fg, idx) => {
         const frameZones = sanitizeGeminiZones(fg.zonas);
         const scenarioZones = sanitizeGeminiZones(esc.zonasEnCancha);
+        let neutralCounter = 0;
         const rawFramePlayers = (Array.isArray(fg.jugadores) ? fg.jugadores : []).map((j, jIdx) => {
           const rawTeam = String(j.equipo ?? 'A').trim().toLowerCase();
-          const team: PitchTeamId =
-            rawTeam === 'b' || rawTeam.startsWith('roj')
+          const team: PitchTeamId = isJokerLikePlayer(j)
+            ? 'neutral'
+            : rawTeam === 'b' || rawTeam.startsWith('roj')
               ? 'B'
               : rawTeam === 'c' || rawTeam.startsWith('amarill')
                 ? 'C'
                 : rawTeam === 'd' || rawTeam.startsWith('violet') || rawTeam.startsWith('morad')
                   ? 'D'
-                  : rawTeam === 'neutral' || rawTeam.startsWith('comodin') || rawTeam.startsWith('comodín')
-                    ? 'neutral'
-                    : 'A';
+                  : 'A';
           const parsedDorsal =
             typeof j.dorsal === 'number' && Number.isFinite(j.dorsal)
               ? j.dorsal
               : Number.isFinite(Number(j.dorsal))
                 ? Number(j.dorsal)
                 : jIdx + 1;
+
+          if (team === 'neutral') {
+            neutralCounter += 1;
+            const jokerIndex = Math.max(1, Math.min(8, neutralCounter));
+            const jokerColor =
+              typeof j.customColor === 'string' && j.customColor.trim()
+                ? sanitizeSafeColor(j.customColor, DEFAULT_JOKER_COLOR)
+                : DEFAULT_JOKER_COLOR;
+            const jokerTextColor =
+              typeof j.customTextColor === 'string' && j.customTextColor.trim()
+                ? sanitizeSafeColor(j.customTextColor, DEFAULT_JOKER_TEXT_COLOR)
+                : DEFAULT_JOKER_TEXT_COLOR;
+            return {
+              id: `neutral-c${jokerIndex}`,
+              dorsal: jokerIndex,
+              sigla: `C${jokerIndex}`,
+              nombre: `Comodín ${jokerIndex}`,
+              equipo: 'neutral' as PitchTeamId,
+              customColor: jokerColor,
+              customTextColor: jokerTextColor,
+              x: clampNormX(j.x),
+              y: clampNormY(j.y),
+            };
+          }
+
           const dorsal = Math.max(1, Math.round(parsedDorsal));
           const nombre =
             team === 'A' || team === 'B'
               ? sanitizeAiPlayerName(j.nombre, team, dorsal)
-              : team === 'neutral'
-                ? `Comodín ${dorsal}`
-                : `Equipo ${team} ${dorsal}`;
+              : `Equipo ${team} ${dorsal}`;
           return {
             id: sanitizeText(j.id, 40) || `${team}${dorsal}-${jIdx}`,
             dorsal,
@@ -618,8 +670,14 @@ export function buildAiGeneratePayload(
   input: CoachAiPromptInput
 ): Record<string, unknown> {
   const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 1500);
+  const mentionsJokers = /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(
+    input.prompt
+  );
+  const promptWithJokerSchema = mentionsJokers
+    ? `${input.prompt}\n\n[ESQUEMA CANÓNICO COMODINES]: Representa cada comodín o apoyo neutral exactamente con equipo="neutral", id="neutral-c1".."neutral-c8", dorsal=1..8, sigla="C1".."C8", nombre="Comodín 1".."Comodín 8", customColor="#fb923c" (salvo otro color pedido explícitamente) y customTextColor="#0F172A".`
+    : input.prompt;
   return {
-    prompt: input.prompt,
+    prompt: promptWithJokerSchema,
     modalidad: input.modalidad,
     cantidadJugadores: input.cantidadJugadores,
     espacio: input.espacio,
