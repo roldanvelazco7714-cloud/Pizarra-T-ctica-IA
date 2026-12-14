@@ -100,6 +100,17 @@ interface SpeechRecognitionInstance {
   stop: () => void;
 }
 
+export type CoachModalityOption = 'Fútbol 11' | 'Fútbol 9' | 'Fútbol 7' | 'Fútbol 5';
+
+export const DEFAULT_QUICK_TACTICAL_PARAMS = {
+  modalidad: 'Fútbol 11' as CoachModalityOption,
+  espacio: 'Cancha completa',
+  lineasTrabajo: 'Todo el equipo',
+  cantidadJugadores: '',
+  objetivoTactico: '',
+  selectedMaterials: ['Conos', 'Platos', 'Pelotas', 'Arcos móviles'] as string[],
+};
+
 interface AiAssistantPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -119,6 +130,8 @@ interface AiAssistantPanelProps {
   ) => Promise<boolean> | boolean | void;
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
   onAnchoredScenarioChange?: (anchored: AnchoredScenario | null) => void;
+  onModalityChange?: (modality: CoachModalityOption) => void;
+  projectResetKey?: number;
   externalProgression?: {
     response: GeminiExerciseResponse | null;
     anchored: AnchoredScenario | null;
@@ -151,7 +164,7 @@ function readStoredDtRules(): string {
 function applySpaceSelectionToScenario(
   scenario: GeminiScenario,
   espacioSelection: string,
-  modalidadSelection?: 'Fútbol 11' | 'Fútbol 9',
+  modalidadSelection?: CoachModalityOption,
   context?: { currentPitchMode?: PitchMode; promptText?: string }
 ): GeminiScenario {
   let tipoCancha = scenario.tipoCancha;
@@ -239,11 +252,11 @@ function applySpaceSelectionToScenario(
 function resolvePromptPriorityOverrides(
   cleanPrompt: string,
   fallbackCantidad: string,
-  fallbackModalidad: 'Fútbol 11' | 'Fútbol 9',
+  fallbackModalidad: CoachModalityOption,
   fallbackEspacio: string
 ): {
   cantidadJugadores: string;
-  modalidad: 'Fútbol 11' | 'Fútbol 9';
+  modalidad: CoachModalityOption;
   espacio: string;
 } {
   const norm = cleanPrompt
@@ -267,21 +280,27 @@ function resolvePromptPriorityOverrides(
     ? 'Según consigna escrita del entrenador (prioridad absoluta al texto)'
     : fallbackCantidad;
 
-  const modalidad: 'Fútbol 11' | 'Fútbol 9' = /\b(?:futbol\s*9|f9|9\s*(?:v|vs\.?)\s*9)\b/.test(norm)
-    ? 'Fútbol 9'
-    : /\b(?:futbol\s*11|f11|11\s*(?:v|vs\.?)\s*11)\b/.test(norm)
-      ? 'Fútbol 11'
-      : fallbackModalidad;
+  const modalidad: CoachModalityOption = /\b(?:futbol\s*5|f5|5\s*(?:v|vs\.?)\s*5)\b/.test(norm)
+    ? 'Fútbol 5'
+    : /\b(?:futbol\s*7|f7|7\s*(?:v|vs\.?)\s*7)\b/.test(norm)
+      ? 'Fútbol 7'
+      : /\b(?:futbol\s*9|f9|9\s*(?:v|vs\.?)\s*9)\b/.test(norm)
+        ? 'Fútbol 9'
+        : /\b(?:futbol\s*11|f11|11\s*(?:v|vs\.?)\s*11)\b/.test(norm)
+          ? 'Fútbol 11'
+          : fallbackModalidad;
 
   const espacio = /\bcampo\s+liso\b/.test(norm)
     ? 'Campo liso'
     : /\bfutbol\s*9\b.*\bcarriles\b|\bf9\b.*\bcarriles\b/.test(norm)
       ? 'Fútbol 9 (5 Carriles)'
-      : /\bmedia\s+cancha\b/.test(norm)
-        ? 'Media cancha'
-        : /\bcancha\s+completa\b/.test(norm)
-          ? 'Cancha completa'
-          : fallbackEspacio;
+      : /\bmedia\s+cancha\b.*\bcarriles\b/.test(norm)
+        ? 'Media Cancha (5 Carriles)'
+        : /\bmedia\s+cancha\b/.test(norm)
+          ? 'Media cancha'
+          : /\bcancha\s+completa\b/.test(norm)
+            ? 'Cancha completa'
+            : fallbackEspacio;
 
   return { cantidadJugadores, modalidad, espacio };
 }
@@ -302,23 +321,28 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onSaveToLibrary,
   onResultGenerated,
   onAnchoredScenarioChange,
+  onModalityChange,
+  projectResetKey = 0,
   externalProgression,
 }) => {
   const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [showFilters, setShowFilters] = useState(true);
-  const [modalidad, setModalidad] = useState<'Fútbol 11' | 'Fútbol 9'>(
-    pitchMode === 'f9' || pitchMode === 'f9_carriles' ? 'Fútbol 9' : 'Fútbol 11'
+  const [modalidad, setModalidad] = useState<CoachModalityOption>(
+    DEFAULT_QUICK_TACTICAL_PARAMS.modalidad
   );
-  const [cantidadJugadores, setCantidadJugadores] = useState('6v6 + 2 comodines');
-  const [espacio, setEspacio] = useState('Media cancha');
-  const [objetivoTactico, setObjetivoTactico] = useState('Salida de balón y progresión');
-  const [lineasTrabajo, setLineasTrabajo] = useState('Defensa + Mediocampo');
+  const [cantidadJugadores, setCantidadJugadores] = useState(
+    DEFAULT_QUICK_TACTICAL_PARAMS.cantidadJugadores
+  );
+  const [espacio, setEspacio] = useState(DEFAULT_QUICK_TACTICAL_PARAMS.espacio);
+  const [objetivoTactico, setObjetivoTactico] = useState(
+    DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico
+  );
+  const [lineasTrabajo, setLineasTrabajo] = useState(
+    DEFAULT_QUICK_TACTICAL_PARAMS.lineasTrabajo
+  );
   const [selectedMaterials, setSelectedMaterials] = useState<string[]>([
-    'Conos',
-    'Platos',
-    'Pelotas',
-    'Arcos móviles',
+    ...DEFAULT_QUICK_TACTICAL_PARAMS.selectedMaterials,
   ]);
 
   const [uploadedImg, setUploadedImg] = useState<{
@@ -372,6 +396,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   const lastAiSnapshotRef = useRef<BoardState | null>(null);
   const stageTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    if (projectResetKey <= 0) return;
+    setModalidad(DEFAULT_QUICK_TACTICAL_PARAMS.modalidad);
+    setEspacio(DEFAULT_QUICK_TACTICAL_PARAMS.espacio);
+    setLineasTrabajo(DEFAULT_QUICK_TACTICAL_PARAMS.lineasTrabajo);
+    setCantidadJugadores(DEFAULT_QUICK_TACTICAL_PARAMS.cantidadJugadores);
+    setObjetivoTactico(DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico);
+    setSelectedMaterials([...DEFAULT_QUICK_TACTICAL_PARAMS.selectedMaterials]);
+    setPrompt('');
+    onModalityChange?.(DEFAULT_QUICK_TACTICAL_PARAMS.modalidad);
+  }, [projectResetKey, onModalityChange]);
 
   useEffect(() => {
     if (!externalProgression) return;
@@ -947,6 +983,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         modalidad,
         espacio
       );
+      if (promptOverrides.modalidad !== modalidad) {
+        setModalidad(promptOverrides.modalidad);
+        onModalityChange?.(promptOverrides.modalidad);
+      }
 
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
       const spaceIsExplicitFullPitch =
@@ -981,7 +1021,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           (cleanPrompt ||
             (analyzeBoard
               ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-              : `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`));
+              : cleanObjetivo
+                ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
+                : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
 
       const variantBoardSnapshot = activeVariantAnchor
         ? buildCompactBoardSnapshot({
@@ -1728,11 +1770,17 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   </label>
                   <select
                     value={modalidad}
-                    onChange={(e) => setModalidad(e.target.value as 'Fútbol 11' | 'Fútbol 9')}
+                    onChange={(e) => {
+                      const nextMod = e.target.value as CoachModalityOption;
+                      setModalidad(nextMod);
+                      onModalityChange?.(nextMod);
+                    }}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
                   >
                     <option value="Fútbol 11">Fútbol 11</option>
                     <option value="Fútbol 9">Fútbol 9</option>
+                    <option value="Fútbol 7">Fútbol 7</option>
+                    <option value="Fútbol 5">Fútbol 5</option>
                   </select>
                 </div>
 
@@ -1762,6 +1810,10 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       setEspacio(nextSpace);
                       if (/f[uú]tbol\s*9/i.test(nextSpace)) {
                         setModalidad('Fútbol 9');
+                        onModalityChange?.('Fútbol 9');
+                      } else if (/f[uú]tbol\s*11/i.test(nextSpace)) {
+                        setModalidad('Fútbol 11');
+                        onModalityChange?.('Fútbol 11');
                       }
                     }}
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"

@@ -27,7 +27,10 @@ import {
 } from './polygonValidation';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
 import { buildRondoFrames, parseRondoRequest } from './rondoEngine';
-import { compileAnchoredVariantToBoardState } from './anchoredScenarioMemory';
+import {
+  compileAnchoredVariantToBoardState,
+  normalizeMovableGoalRotation,
+} from './anchoredScenarioMemory';
 import {
   CoachProfileMemory,
   extractActiveAntipatternConstraints,
@@ -704,6 +707,185 @@ const VALID_ARROW_STYLES = new Set<ArrowStyleType>([
   'zigzag',
 ]);
 
+function isGoalkeeperEntity(p: Pick<PitchPlayer, 'dorsal' | 'posicion' | 'nombre' | 'rolEntidad'>): boolean {
+  if (p.rolEntidad === 'staff') return false;
+  if (p.posicion && /^(?:POR|ARQ|GK)$/i.test(p.posicion.trim())) return true;
+  if (p.dorsal === 1) return true;
+  return /\b(?:arquero|portero|gk)\b/i.test(p.nombre || '');
+}
+
+/**
+ * Horizontally mirrors ONLY the tactical entities (x -> 100 - x) across all frames and equipment,
+ * preserving vertical Y coordinates (5 tactical lanes) and NEVER mutating `isPitchFlipped`.
+ */
+function mirrorEntitiesHorizontally(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>
+): { frames: AnimationFrame[]; equipment: PitchEquipment[] } {
+  const mirrorX = (x: number): number => round2(Math.max(2, Math.min(98, 100 - x)));
+
+  const mirroredFrames: AnimationFrame[] = frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({
+      ...p,
+      x: mirrorX(p.x),
+    })),
+    pelotas: fg.pelotas.map((b) => ({
+      ...b,
+      x: mirrorX(b.x),
+    })),
+    flechas: fg.flechas.map((a) => ({
+      ...a,
+      x1: mirrorX(a.x1),
+      x2: mirrorX(a.x2),
+      ...(typeof a.cx === 'number' && Number.isFinite(a.cx) ? { cx: mirrorX(a.cx) } : {}),
+    })),
+    zonas: fg.zonas.map((z) => {
+      if (z.forma === 'polygon' && Array.isArray(z.points)) {
+        return {
+          ...z,
+          points: z.points.map((pt) => ({ x: mirrorX(pt.x), y: pt.y })),
+        };
+      }
+      return {
+        ...z,
+        x: round2(Math.max(0, Math.min(100 - z.width, 100 - (z.x + z.width)))),
+      };
+    }),
+    textos: (fg.textos || []).map((t) => ({
+      ...t,
+      x: mirrorX(t.x),
+    })),
+  }));
+
+  const mirroredEquipment: PitchEquipment[] = equipment.map((eq) => {
+    const nextX = mirrorX(eq.x);
+    return {
+      ...eq,
+      x: nextX,
+      ...(eq.tipo === 'arco'
+        ? { rotation: normalizeMovableGoalRotation(nextX, eq.y, eq.rotation) }
+        : {}),
+    };
+  });
+
+  return { frames: mirroredFrames, equipment: mirroredEquipment };
+}
+
+/**
+ * Universal Half-Pitch Real-Goal Alignment (smooth & 5-lane half-pitch across F11/F9/F7/F5):
+ * - When `isPitchFlipped = false`, the real regulation goal is on the RIGHT (X ≈ 94).
+ * - When `isPitchFlipped = true`, the real regulation goal is on the LEFT (X ≈ 6).
+ * - For Salida de Balón / Inicio de Juego / Patrones Modelo ⭐, if the initiating GK is placed
+ *   at the wrong end (X <= 22 when goal is on right, or X >= 78 when goal is on left), mirrors
+ *   ONLY the entities (x = 100 - x) without flipping `isPitchFlipped` or altering Y lanes.
+ * - For Presión Alta / Pressing en Campo Rival, ensures the pressed GK/defensive line anchors
+ *   around the real goal & penalty box rather than the halfway line.
+ */
+export function alignHalfPitchEntitiesToRealGoal(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  options: {
+    pitchMode: PitchMode;
+    isPitchFlipped?: boolean;
+    tacticalPrompt?: string;
+    hasMatchedModelPattern?: boolean;
+  }
+): { frames: AnimationFrame[]; equipment: PitchEquipment[]; mirrored: boolean } {
+  if (!isHalfOrAreaMode(options.pitchMode) || frames.length === 0) {
+    return {
+      frames: frames as AnimationFrame[],
+      equipment: equipment as PitchEquipment[],
+      mirrored: false,
+    };
+  }
+
+  const frame0 = frames[0];
+  if (!frame0 || frame0.jugadores.length === 0) {
+    return {
+      frames: frames as AnimationFrame[],
+      equipment: equipment as PitchEquipment[],
+      mirrored: false,
+    };
+  }
+
+  const goalOnRight = !Boolean(options.isPitchFlipped);
+  const normPrompt = (options.tacticalPrompt || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const isBuildOutOrPattern =
+    Boolean(options.hasMatchedModelPattern) ||
+    /\b(?:salida|iniciacion|inicio\s+de\s+juego|construccion\s+desde\s+atras|saque\s+de\s+arco|saque\s+de\s+meta)\b/.test(
+      normPrompt
+    );
+  const isHighPress =
+    /\b(?:presion\s+alta|pressing|bloque\s+alto|presionar\s+(?:la\s+)?salida|presion\s+en\s+campo\s+rival|achique\s+alto)\b/.test(
+      normPrompt
+    );
+
+  const players0 = frame0.jugadores.filter((p) => p.rolEntidad !== 'staff');
+  const gkA = players0.find((p) => p.equipo === 'A' && isGoalkeeperEntity(p));
+  const gkB = players0.find((p) => p.equipo === 'B' && isGoalkeeperEntity(p));
+
+  let shouldMirror = false;
+
+  if (isBuildOutOrPattern) {
+    // Initiating goalkeeper (Team A GK, or the only GK on pitch) must anchor to the real goal
+    const anchorGk = gkA ?? gkB;
+    if (anchorGk) {
+      if (goalOnRight && anchorGk.x <= 22) {
+        shouldMirror = true;
+      } else if (!goalOnRight && anchorGk.x >= 78) {
+        shouldMirror = true;
+      }
+    }
+  } else if (isHighPress) {
+    // Pressed goalkeeper (or deepest defending block) must anchor around the real goal & penalty box
+    const pressedGk = gkB ?? gkA;
+    if (pressedGk) {
+      if (goalOnRight && pressedGk.x <= 28) {
+        shouldMirror = true;
+      } else if (!goalOnRight && pressedGk.x >= 72) {
+        shouldMirror = true;
+      }
+    } else {
+      // No GK present: check if the average X of the defending/pressed team sits at the halfway line
+      const teamB = players0.filter((p) => p.equipo === 'B');
+      const refGroup = teamB.length > 0 ? teamB : players0;
+      const avgX = refGroup.reduce((sum, p) => sum + p.x, 0) / refGroup.length;
+      if (goalOnRight && avgX < 38) {
+        shouldMirror = true;
+      } else if (!goalOnRight && avgX > 62) {
+        shouldMirror = true;
+      }
+    }
+  } else {
+    // Generic half-pitch scenario with a single goalkeeper placed at the wrong end
+    const allGks = players0.filter(isGoalkeeperEntity);
+    if (allGks.length === 1) {
+      const singleGk = allGks[0];
+      if (goalOnRight && singleGk.x <= 22) {
+        shouldMirror = true;
+      } else if (!goalOnRight && singleGk.x >= 78) {
+        shouldMirror = true;
+      }
+    }
+  }
+
+  if (!shouldMirror) {
+    return {
+      frames: frames as AnimationFrame[],
+      equipment: equipment as PitchEquipment[],
+      mirrored: false,
+    };
+  }
+
+  const mirrored = mirrorEntitiesHorizontally(frames, equipment);
+  return { ...mirrored, mirrored: true };
+}
+
 /**
  * Compiles an AI-generated scenario into a spatially exact, surface-projected,
  * inventory-compliant BoardState with zero fixed-goal duplication and dynamic
@@ -1148,7 +1330,11 @@ export function compileAiScenarioToBoardState(
       (p) => p.equipo === 'A'
     );
     if (patternTeamA.length > 0) {
+      // On full pitch, mirror X only when isPitchFlipped differs from saved pattern.
+      // On half-pitch (smooth or 5-lane), keep raw pattern coords here so alignHalfPitchEntitiesToRealGoal
+      // deterministically aligns ALL entities (Team A, Team B, ball, arrows, zones, equipment) to the real goal.
       const shouldMirrorX =
+        !isHalfOrAreaMode(pitchMode) &&
         Boolean(isPitchFlipped) !== Boolean(matchedModelPattern.isPitchFlipped ?? false);
       const patternCoordsByDorsal = new Map<number, { x: number; y: number }>();
       patternTeamA.forEach((p) => {
@@ -1261,13 +1447,26 @@ export function compileAiScenarioToBoardState(
         ? promptExplicitlyRequestsThirds
         : Boolean(scenario.dividirEnTercios || options.showThirdsZones);
 
+  // Universal Half-Pitch Real-Goal Alignment (smooth & 5-lane half-pitch across F11/F9/F7/F5)
+  let finalEquipment = equipment;
+  if (!rondoBuild && isHalfOrAreaMode(pitchMode)) {
+    const aligned = alignHalfPitchEntitiesToRealGoal(safeFrames, equipment, {
+      pitchMode,
+      isPitchFlipped,
+      tacticalPrompt: effectiveMatrixPrompt,
+      hasMatchedModelPattern: Boolean(matchedModelPattern),
+    });
+    safeFrames = aligned.frames;
+    finalEquipment = aligned.equipment;
+  }
+
   return sanitizeBoardState({
     pitchMode,
     isPitchFlipped,
     showThirdsZones: effectiveShowThirdsZones,
     showPlayerNames: Boolean(options.showPlayerNames),
     boardMode: safeFrames.length > 1 ? 'animation' : 'static',
-    equipment,
+    equipment: finalEquipment,
     frames: safeFrames,
     activeFrameIndex: 0,
     teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,

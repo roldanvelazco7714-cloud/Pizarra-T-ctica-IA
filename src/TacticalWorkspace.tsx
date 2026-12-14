@@ -261,6 +261,14 @@ export function TacticalWorkspace() {
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
+  const [activeModality, setActiveModality] = useState<
+    'Fútbol 11' | 'Fútbol 9' | 'Fútbol 7' | 'Fútbol 5'
+  >(() =>
+    boardState.pitchMode === 'f9' || boardState.pitchMode === 'f9_carriles'
+      ? 'Fútbol 9'
+      : 'Fútbol 11'
+  );
+  const [projectResetKey, setProjectResetKey] = useState(0);
 
   // Misc UI Feedback
   const [toast, setToast] = useState<ToastPayload | null>(null);
@@ -1225,6 +1233,8 @@ export function TacticalWorkspace() {
     setSelectedItem(null);
     setExternalDrag(null);
     setToolMode('mover');
+    setActiveModality('Fútbol 11');
+    setProjectResetKey((k) => k + 1);
     setBoardState((prev) => {
       const pristine = createPristineBoardState(
         prev.teamAppearance,
@@ -1530,13 +1540,18 @@ export function TacticalWorkspace() {
                 value={boardState.pitchMode}
                 isPitchFlipped={Boolean(boardState.isPitchFlipped)}
                 showThirdsZones={Boolean(boardState.showThirdsZones)}
-                onChange={(mode: PitchMode) =>
+                onChange={(mode: PitchMode) => {
+                  if (mode === 'f9' || mode === 'f9_carriles') {
+                    setActiveModality('Fútbol 9');
+                  } else if (mode === 'f11' || mode === 'f11_carriles') {
+                    setActiveModality('Fútbol 11');
+                  }
                   setBoardState((prev) => ({
                     ...prev,
                     pitchMode: mode,
                     ...(isHalfOrAreaMode(mode) ? {} : { isPitchFlipped: false }),
-                  }))
-                }
+                  }));
+                }}
                 onTogglePitchFlip={handleTogglePitchFlip}
                 onToggleThirdsZones={handleToggleThirdsZones}
               />
@@ -1759,6 +1774,7 @@ export function TacticalWorkspace() {
           <PlayerDock
             variant="top"
             pitchMode={boardState.pitchMode}
+            activeModality={activeModality}
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}
@@ -2117,6 +2133,7 @@ export function TacticalWorkspace() {
           <PlayerDock
             variant="bottom"
             pitchMode={boardState.pitchMode}
+            activeModality={activeModality}
             squad={squad}
             playersOnPitch={currentFrame.jugadores}
             teamAppearance={boardState.teamAppearance}
@@ -2187,6 +2204,8 @@ export function TacticalWorkspace() {
               onSaveToLibrary={handleSaveAiToLibrary}
               onResultGenerated={setLastAiResult}
               onAnchoredScenarioChange={setCurrentAnchoredScenario}
+              onModalityChange={setActiveModality}
+              projectResetKey={projectResetKey}
               externalProgression={restoredProgression}
             />
           </Suspense>

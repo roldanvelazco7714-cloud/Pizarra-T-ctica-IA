@@ -3,9 +3,29 @@ import { Eye, EyeOff, UserMinus } from 'lucide-react';
 import { PitchMode, PitchPlayer, SquadPlayer, TeamAppearance, TeamId } from '../types/tactical';
 import { JokerColorOption, JokersPopover } from './JokersPopover';
 
+/**
+ * Resolves the maximum squad cap per team (11, 9, 7, or 5) dynamically from the active modality
+ * and pitch mode so both smooth and 5-lane half-pitches show exact counters (e.g. X/9, X/7, X/5).
+ */
+export function resolveMaxTeamPlayersForModality(
+  pitchMode?: PitchMode,
+  activeModality?: string
+): number {
+  const normMod = (activeModality || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (/\b(?:futbol\s*5|f5)\b/.test(normMod)) return 5;
+  if (/\b(?:futbol\s*7|f7)\b/.test(normMod)) return 7;
+  if (/\b(?:futbol\s*9|f9)\b/.test(normMod)) return 9;
+  if (pitchMode === 'f9' || pitchMode === 'f9_carriles') return 9;
+  return 11;
+}
+
 interface PlayerDockProps {
   variant: 'top' | 'bottom';
   pitchMode?: PitchMode;
+  activeModality?: string;
   squad: SquadPlayer[];
   playersOnPitch: PitchPlayer[];
   teamAppearance: TeamAppearance;
@@ -35,6 +55,7 @@ const DIRECTION_THRESHOLD_PX = 10;
 const PlayerDockInner: React.FC<PlayerDockProps> = ({
   variant,
   pitchMode,
+  activeModality,
   squad,
   playersOnPitch,
   teamAppearance,
@@ -270,7 +291,7 @@ const PlayerDockInner: React.FC<PlayerDockProps> = ({
   const teamColor = isTop ? teamAppearance.colorA : teamAppearance.colorB;
   const fixedTeamLabel = isTop ? 'Equipo A' : 'Equipo B';
   const customTeamName = isTop ? teamAppearance.nombreA : teamAppearance.nombreB;
-  const maxTeamPlayers = pitchMode === 'f9' || pitchMode === 'f9_carriles' ? 9 : 11;
+  const maxTeamPlayers = resolveMaxTeamPlayersForModality(pitchMode, activeModality);
 
   return (
     <div
