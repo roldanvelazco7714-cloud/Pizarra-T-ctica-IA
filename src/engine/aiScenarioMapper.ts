@@ -887,6 +887,119 @@ export function alignHalfPitchEntitiesToRealGoal(
 }
 
 /**
+ * Returns the normalized X coordinate of the front edge of the penalty box + medialuna
+ * in Media Cancha / Área modes:
+ * - `media` / `media_carriles`: box front is 68.0 and penalty arc extends to 65.0 (right goal)
+ *   or 35.0 when `isPitchFlipped = true` (left goal).
+ * - `area`: box front is 39.5 (normal) or 60.5 (flipped).
+ */
+export function getHalfPitchPenaltyBoxFrontX(
+  pitchMode: PitchMode,
+  isPitchFlipped = false
+): number | null {
+  const base = getBasePitchMode(pitchMode);
+  const flipped = Boolean(isPitchFlipped);
+  if (base === 'media') {
+    return flipped ? 35.0 : 65.0;
+  }
+  if (base === 'area') {
+    return flipped ? 60.5 : 39.5;
+  }
+  return null;
+}
+
+/**
+ * Prevents pressing Equipo B outfield players from standing inside the opponent's penalty box
+ * or penalty arc (medialuna) during open-play high press / build-out drills on Media Cancha.
+ */
+export function enforceHalfPitchPressingOutsideBox(
+  frames: ReadonlyArray<AnimationFrame>,
+  options: {
+    pitchMode: PitchMode;
+    isPitchFlipped?: boolean;
+    tacticalPrompt?: string;
+  }
+): AnimationFrame[] {
+  const boxFrontX = getHalfPitchPenaltyBoxFrontX(options.pitchMode, options.isPitchFlipped);
+  if (boxFrontX === null || frames.length === 0) {
+    return frames as AnimationFrame[];
+  }
+
+  const normPrompt = (options.tacticalPrompt || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  // Allow players inside the box on explicit set-pieces (corners, free kicks, penalties)
+  if (/\b(?:corner|tiro\s+de\s+esquina|pelota\s+parada|balon\s+parado|tiro\s+libre|penal)\b/.test(normPrompt)) {
+    return frames as AnimationFrame[];
+  }
+
+  const goalOnRight = !Boolean(options.isPitchFlipped);
+  const frame0 = frames[0];
+  if (!frame0) return frames as AnimationFrame[];
+
+  // Identify whether Equipo B is the pressing team (Team A has GK at the visible goal, or Team B has no GK)
+  const gkA = frame0.jugadores.find((p) => p.equipo === 'A' && isGoalkeeperEntity(p));
+  const gkB = frame0.jugadores.find((p) => p.equipo === 'B' && isGoalkeeperEntity(p));
+  const teamAIsAtGoal =
+    Boolean(gkA) && (goalOnRight ? gkA!.x >= 72 : gkA!.x <= 28);
+  const teamBIsPressing =
+    teamAIsAtGoal ||
+    (!gkB && /\b(?:presion|pressing|salida|rivales?)\b/.test(normPrompt));
+
+  if (!teamBIsPressing) {
+    return frames as AnimationFrame[];
+  }
+
+  // Safe front-of-box boundary just outside the penalty box & medialuna
+  const safeLimitX = goalOnRight ? boxFrontX - 1.5 : boxFrontX + 1.5;
+
+  return frames.map((fg) => {
+    let anyAdjusted = false;
+    const nextPlayers = fg.jugadores.map((p) => {
+      if (p.equipo !== 'B' || p.rolEntidad === 'staff' || isGoalkeeperEntity(p)) {
+        return p;
+      }
+      const insideBox = goalOnRight ? p.x > safeLimitX : p.x < safeLimitX;
+      if (!insideBox) return p;
+      anyAdjusted = true;
+      return {
+        ...p,
+        x: round2(safeLimitX),
+      };
+    });
+
+    if (!anyAdjusted) return fg;
+
+    // Ensure pressing Team B players clamped near the front line don't overlap each other
+    const pressers = nextPlayers.filter(
+      (p) => p.equipo === 'B' && p.rolEntidad !== 'staff' && !isGoalkeeperEntity(p)
+    );
+    for (let i = 0; i < pressers.length; i++) {
+      for (let j = i + 1; j < pressers.length; j++) {
+        const a = pressers[i];
+        const b = pressers[j];
+        const dist = Math.hypot(b.x - a.x, b.y - a.y);
+        if (dist < 6.8) {
+          const pushY = b.y >= a.y ? 4.2 : -4.2;
+          a.y = round2(Math.max(10, Math.min(90, a.y - pushY * 0.5)));
+          b.y = round2(Math.max(10, Math.min(90, b.y + pushY * 0.5)));
+          // Slightly stagger X outward away from the box if still close
+          const outward = goalOnRight ? -3.5 : 3.5;
+          b.x = round2(Math.max(6, Math.min(94, b.x + outward)));
+        }
+      }
+    }
+
+    return {
+      ...fg,
+      jugadores: nextPlayers,
+    };
+  });
+}
+
+/**
  * Compiles an AI-generated scenario into a spatially exact, surface-projected,
  * inventory-compliant BoardState with zero fixed-goal duplication and dynamic
  * per-frame timing.
@@ -1456,7 +1569,11 @@ export function compileAiScenarioToBoardState(
       tacticalPrompt: effectiveMatrixPrompt,
       hasMatchedModelPattern: Boolean(matchedModelPattern),
     });
-    safeFrames = aligned.frames;
+    safeFrames = enforceHalfPitchPressingOutsideBox(aligned.frames, {
+      pitchMode,
+      isPitchFlipped,
+      tacticalPrompt: effectiveMatrixPrompt,
+    });
     finalEquipment = aligned.equipment;
   }
 

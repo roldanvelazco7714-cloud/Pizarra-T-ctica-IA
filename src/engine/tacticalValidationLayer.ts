@@ -973,6 +973,57 @@ export function validateTacticalFrames(
           (p) => p.equipo !== 'B' || p.rolEntidad === 'staff' || keepBIds.has(p.id)
         );
       }
+    } else if (teamB0.length < explicitRivalCap) {
+      // Synthesize missing rival(s) so Equipo B matches the EXACT requested count N (e.g. 4, never 3)
+      const missingCount = explicitRivalCap - teamB0.length;
+      const usedDorsals = new Set(teamB0.map((p) => p.dorsal));
+      const candidateDorsals = [9, 7, 11, 10, 8, 5, 4, 3, 2, 6];
+      const baseX =
+        teamB0.length > 0
+          ? teamB0.reduce((sum, p) => sum + p.x, 0) / teamB0.length
+          : isHalfOrAreaPitchMode(options.pitchMode)
+            ? options.isPitchFlipped
+              ? 42
+              : 58
+            : 46;
+      const candidateYs = [50, 32, 68, 22, 78, 42, 58, 16, 84];
+      const occupiedYs = teamB0.map((p) => p.y);
+      const addedPlayers: PitchPlayer[] = [];
+
+      for (let i = 0; i < missingCount; i++) {
+        const dorsal =
+          candidateDorsals.find((d) => !usedDorsals.has(d)) ??
+          Math.min(11, Math.max(2, teamB0.length + i + 2));
+        usedDorsals.add(dorsal);
+        // Pick the Y slot farthest from existing Team B players
+        let bestY = candidateYs[i % candidateYs.length];
+        let bestMinDist = -1;
+        for (const cy of candidateYs) {
+          const minD =
+            occupiedYs.length === 0
+              ? 100
+              : Math.min(...occupiedYs.map((oy) => Math.abs(oy - cy)));
+          if (minD > bestMinDist) {
+            bestMinDist = minD;
+            bestY = cy;
+          }
+        }
+        occupiedYs.push(bestY);
+        const shiftX = i % 2 === 0 ? -5 : 5;
+        const px = Number(clampCoordinate(baseX + shiftX, 10, 90).toFixed(2));
+        addedPlayers.push({
+          id: `B-exact-${dorsal}-${i}`,
+          dorsal,
+          nombre: sanitizeAiPlayerName(undefined, 'B', dorsal),
+          equipo: 'B',
+          x: px,
+          y: Number(bestY.toFixed(2)),
+        });
+      }
+
+      for (const fg of workingFrames) {
+        fg.jugadores.push(...addedPlayers.map((p) => ({ ...p })));
+      }
     }
   }
 

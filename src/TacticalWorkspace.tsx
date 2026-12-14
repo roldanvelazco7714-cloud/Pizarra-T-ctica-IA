@@ -54,6 +54,7 @@ import {
   createPristineBoardState,
   deleteTextAnnotationInState,
   flipBoardState180,
+  remapBoardStateForPitchModeChange,
   moveBallInState,
   moveEquipmentInState,
   movePlayerInState,
@@ -1546,11 +1547,7 @@ export function TacticalWorkspace() {
                   } else if (mode === 'f11' || mode === 'f11_carriles') {
                     setActiveModality('Fútbol 11');
                   }
-                  setBoardState((prev) => ({
-                    ...prev,
-                    pitchMode: mode,
-                    ...(isHalfOrAreaMode(mode) ? {} : { isPitchFlipped: false }),
-                  }));
+                  setBoardState((prev) => remapBoardStateForPitchModeChange(prev, mode));
                 }}
                 onTogglePitchFlip={handleTogglePitchFlip}
                 onToggleThirdsZones={handleToggleThirdsZones}

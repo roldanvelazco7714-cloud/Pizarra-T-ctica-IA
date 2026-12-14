@@ -936,87 +936,211 @@ export function rotateEquipmentInState(
   };
 }
 
+function mirrorHorizontalEquipmentRotation(
+  tipo: BoardState['equipment'][number]['tipo'],
+  rotation?: number
+): number | undefined {
+  if (typeof rotation !== 'number' || !Number.isFinite(rotation)) {
+    return rotation;
+  }
+  // Cones, platos, vallas, escaleras and estacas MUST remain upright (never rotated 180°).
+  // Only movable goals ('arco') mirror their left/right opening horizontally (90° <-> 270°).
+  if (tipo === 'arco') {
+    const norm = ((Math.round(rotation) % 360) + 360) % 360;
+    return (360 - norm) % 360;
+  }
+  return rotation;
+}
+
 /**
- * Toggles `isPitchFlipped` and rotates all active board entities 180 degrees
- * (`newX = 100 - x`, `newY = 100 - y`) across all frames so players (Teams A & B),
- * balls, equipment, arrows, zones, and text annotations stay synchronized with the flipped pitch.
+ * Toggles `isPitchFlipped` and applies a PURE horizontal mirror (`newX = 100 - x`, `Y` untouched)
+ * across all frames and equipment so cones/platos/vallas stay upright and left/right wingers
+ * preserve their upper/lower tactical lanes.
  */
 export function flipBoardState180(state: BoardState): BoardState {
   const flipX = (x: number) => clampNormX(100 - x);
-  const flipY = (y: number) => clampNormY(100 - y);
 
-  const rotateZone180 = (z: PitchZone): PitchZone => {
+  const mirrorZoneHorizontal = (z: PitchZone): PitchZone => {
     if (Array.isArray(z.points) && z.points.length > 0) {
-      const rotatedPoints = z.points.map((pt) => ({
+      const mirroredPoints = z.points.map((pt) => ({
         x: flipX(pt.x),
-        y: flipY(pt.y),
+        y: pt.y,
       }));
-      const xs = rotatedPoints.map((pt) => pt.x);
-      const ys = rotatedPoints.map((pt) => pt.y);
+      const xs = mirroredPoints.map((pt) => pt.x);
       const minX = Math.min(...xs);
       const maxX = Math.max(...xs);
-      const minY = Math.min(...ys);
-      const maxY = Math.max(...ys);
       return {
         ...z,
         x: Number(minX.toFixed(2)),
-        y: Number(minY.toFixed(2)),
         width: Number(Math.max(1, maxX - minX).toFixed(2)),
-        height: Number(Math.max(1, maxY - minY).toFixed(2)),
-        points: rotatedPoints,
+        points: mirroredPoints,
       };
     }
 
     const nextX = Math.max(0, Math.min(100 - z.width, 100 - (z.x + z.width)));
-    const nextY = Math.max(0, Math.min(100 - z.height, 100 - (z.y + z.height)));
     return {
       ...z,
       x: Number(nextX.toFixed(2)),
-      y: Number(nextY.toFixed(2)),
     };
   };
 
   return {
     ...state,
     isPitchFlipped: !Boolean(state.isPitchFlipped),
-    equipment: state.equipment.map((eq) => ({
-      ...eq,
-      x: flipX(eq.x),
-      y: flipY(eq.y),
-      ...(typeof eq.rotation === 'number' && Number.isFinite(eq.rotation)
-        ? { rotation: (((eq.rotation + 180) % 360) + 360) % 360 }
-        : {}),
-    })),
+    equipment: state.equipment.map((eq) => {
+      const nextRot = mirrorHorizontalEquipmentRotation(eq.tipo, eq.rotation);
+      return {
+        ...eq,
+        x: flipX(eq.x),
+        ...(typeof nextRot === 'number' ? { rotation: nextRot } : {}),
+      };
+    }),
     frames: state.frames.map((frame) => ({
       ...frame,
       jugadores: frame.jugadores.map((p) => ({
         ...p,
         x: flipX(p.x),
-        y: flipY(p.y),
       })),
       pelotas: frame.pelotas.map((b) => ({
         ...b,
         x: flipX(b.x),
-        y: flipY(b.y),
       })),
       flechas: frame.flechas.map((a) => ({
         ...a,
         x1: flipX(a.x1),
-        y1: flipY(a.y1),
         x2: flipX(a.x2),
-        y2: flipY(a.y2),
         ...(typeof a.cx === 'number' && Number.isFinite(a.cx)
           ? { cx: flipX(a.cx) }
           : {}),
-        ...(typeof a.cy === 'number' && Number.isFinite(a.cy)
-          ? { cy: flipY(a.cy) }
-          : {}),
       })),
-      zonas: sanitizeZones(frame.zonas).map(rotateZone180),
+      zonas: sanitizeZones(frame.zonas).map(mirrorZoneHorizontal),
       textos: sanitizeTextAnnotations(frame.textos).map((t) => ({
         ...t,
         x: flipX(t.x),
-        y: flipY(t.y),
+      })),
+    })),
+  };
+}
+
+function isFullSymmetricPitchMode(mode: PitchMode): boolean {
+  return mode === 'f11' || mode === 'f11_carriles' || mode === 'f9' || mode === 'f9_carriles';
+}
+
+function isHalfPitchSurfaceMode(mode: PitchMode): boolean {
+  return mode === 'media' || mode === 'media_carriles' || mode === 'area';
+}
+
+/**
+ * Bidirectional proportional coordinate remapper between Half-Pitch (Media Cancha / 5 Carriles)
+ * and Full-Pitch (Fútbol 11 & Fútbol 9, smooth & 5-lane):
+ * - Half -> Full: resets `isPitchFlipped = false` and maps `0..100` into left half `0..50`
+ *   (`x_full = (100 - x_half) * 0.5` when `!wasFlipped`, or `x_full = x_half * 0.5` when `wasFlipped`),
+ *   keeping vertical `Y` coordinates of the 5 lanes intact.
+ * - Full -> Half: sets `isPitchFlipped = false` and projects left half `0..50` back to `0..100`
+ *   (`x_half = 100 - x_full * 2`), preserving exact proportions on round-trip.
+ */
+export function remapBoardStateForPitchModeChange(
+  prev: BoardState,
+  nextMode: PitchMode
+): BoardState {
+  const prevIsHalf = isHalfPitchSurfaceMode(prev.pitchMode);
+  const nextIsHalf = isHalfPitchSurfaceMode(nextMode);
+  const prevIsFull = isFullSymmetricPitchMode(prev.pitchMode);
+  const nextIsFull = isFullSymmetricPitchMode(nextMode);
+
+  const hasAnyEntities =
+    prev.equipment.length > 0 ||
+    prev.frames.some(
+      (f) =>
+        f.jugadores.length > 0 ||
+        f.pelotas.length > 0 ||
+        f.flechas.length > 0 ||
+        f.zonas.length > 0 ||
+        (f.textos && f.textos.length > 0)
+    );
+
+  // Only rescale horizontally on Half <-> Full transitions when entities exist
+  const isHalfToFull = prevIsHalf && nextIsFull;
+  const isFullToHalf = prevIsFull && nextIsHalf;
+
+  if (!hasAnyEntities || (!isHalfToFull && !isFullToHalf)) {
+    return {
+      ...prev,
+      pitchMode: nextMode,
+      ...(nextIsHalf ? {} : { isPitchFlipped: false }),
+    };
+  }
+
+  const wasFlipped = Boolean(prev.isPitchFlipped);
+  const mapX = (x: number): number => {
+    if (isHalfToFull) {
+      const mapped = wasFlipped ? x * 0.5 : (100 - x) * 0.5;
+      return Number(clampNormX(mapped).toFixed(2));
+    }
+    // Full -> Half (active left half 0..50 -> 0..100 with goal on right, isPitchFlipped = false)
+    const mapped = 100 - x * 2;
+    return Number(clampNormX(mapped).toFixed(2));
+  };
+  const flipGoalOrientation = isFullToHalf || (isHalfToFull && !wasFlipped);
+
+  const mapZoneX = (z: PitchZone): PitchZone => {
+    if (Array.isArray(z.points) && z.points.length > 0) {
+      const nextPoints = z.points.map((pt) => ({ x: mapX(pt.x), y: pt.y }));
+      const xs = nextPoints.map((pt) => pt.x);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      return {
+        ...z,
+        x: Number(minX.toFixed(2)),
+        width: Number(Math.max(1, maxX - minX).toFixed(2)),
+        points: nextPoints,
+      };
+    }
+    const x1 = mapX(z.x);
+    const x2 = mapX(z.x + z.width);
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    return {
+      ...z,
+      x: Number(minX.toFixed(2)),
+      width: Number(Math.max(1, maxX - minX).toFixed(2)),
+    };
+  };
+
+  return {
+    ...prev,
+    pitchMode: nextMode,
+    isPitchFlipped: false,
+    equipment: prev.equipment.map((eq) => {
+      const nextRot = flipGoalOrientation
+        ? mirrorHorizontalEquipmentRotation(eq.tipo, eq.rotation)
+        : eq.rotation;
+      return {
+        ...eq,
+        x: mapX(eq.x),
+        ...(typeof nextRot === 'number' ? { rotation: nextRot } : {}),
+      };
+    }),
+    frames: prev.frames.map((frame) => ({
+      ...frame,
+      jugadores: frame.jugadores.map((p) => ({
+        ...p,
+        x: mapX(p.x),
+      })),
+      pelotas: frame.pelotas.map((b) => ({
+        ...b,
+        x: mapX(b.x),
+      })),
+      flechas: frame.flechas.map((a) => ({
+        ...a,
+        x1: mapX(a.x1),
+        x2: mapX(a.x2),
+        ...(typeof a.cx === 'number' && Number.isFinite(a.cx) ? { cx: mapX(a.cx) } : {}),
+      })),
+      zonas: sanitizeZones(frame.zonas).map(mapZoneX),
+      textos: sanitizeTextAnnotations(frame.textos).map((t) => ({
+        ...t,
+        x: mapX(t.x),
       })),
     })),
   };

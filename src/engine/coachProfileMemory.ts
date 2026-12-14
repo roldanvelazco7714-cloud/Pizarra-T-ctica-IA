@@ -508,7 +508,15 @@ export function extractActiveAntipatternConstraints(
     ) {
       forbidAutoFillRivals = true;
     }
-    const capMatch = norm.match(/\b(?:solo|unicamente|maximo|exactamente)\s+(\d{1,2})\s+rivales?\b/);
+    // Only extract a total rival cap if the prohibition doesn't describe split sub-groups
+    // (e.g. ignore partial counts like "ubicar 3 rojos arriba y un rojo atrás").
+    const describesSplitSubgroup =
+      /\b(?:y\s+(?:un|una|uno|dos|tres|\d)\s+(?:roj[oa]s?|rivales?|jugadores?)|mas\s+(?:un|una|uno|\d)\s+(?:roj[oa]s?|rivales?|jugadores?))\b/.test(
+        norm
+      );
+    const capMatch = describesSplitSubgroup
+      ? null
+      : norm.match(/\b(?:solo|unicamente|maximo|exactamente)\s+(\d{1,2})\s+rivales?\b/);
     if (capMatch) {
       const n = parseInt(capMatch[1], 10);
       if (Number.isFinite(n) && n >= 1 && n <= 10) {
