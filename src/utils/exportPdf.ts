@@ -425,7 +425,7 @@ export async function exportTacticalMethodologyPdf(
       const gridCardH = ((contentW - 6) / 2) * (650 / 1000);
       ensureSpace(headerHeight + (frames.length <= 1 ? singleDiagramH + 10 : gridCardH + 14));
 
-      // Variant Title & Modality Badge
+      // Variant Title & Modality Badge (render full descriptive title without truncation)
       doc.setTextColor(15, 23, 42);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
@@ -433,19 +433,28 @@ export async function exportTacticalMethodologyPdf(
       doc.setFontSize(8);
       const badgeW = doc.getTextWidth(badgeText) + 6;
       doc.setFontSize(10.5);
-      const varTitleLines = doc.splitTextToSize(
+      const varTitleLines: string[] = doc.splitTextToSize(
         sanitizePdfText(variante.nombre) || 'Variante Táctica',
         contentW - badgeW - 6
       );
-      doc.text(varTitleLines[0], margin, y);
-
+      const badgeTopY = y;
       doc.setFillColor(226, 232, 240);
       doc.setFontSize(8);
-      doc.roundedRect(margin + contentW - badgeW, y - 4, badgeW, 5.5, 1.5, 1.5, 'F');
+      doc.roundedRect(margin + contentW - badgeW, badgeTopY - 4, badgeW, 5.5, 1.5, 1.5, 'F');
       doc.setTextColor(51, 65, 85);
-      doc.text(badgeText, margin + contentW - badgeW + 3, y - 0.3);
+      doc.text(badgeText, margin + contentW - badgeW + 3, badgeTopY - 0.3);
 
-      y += 5;
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      varTitleLines.forEach((line, lineIdx) => {
+        if (lineIdx > 0) {
+          ensureSpace(5);
+        }
+        doc.text(line, margin, y);
+        y += 4.8;
+      });
+      y += 0.6;
 
       if (descLines.length > 0) {
         doc.setTextColor(71, 85, 105);
@@ -472,13 +481,27 @@ export async function exportTacticalMethodologyPdf(
         const f0 = frames[0];
         const countA = f0.jugadores.filter((p) => p.equipo === 'A').length;
         const countB = f0.jugadores.filter((p) => p.equipo === 'B').length;
+        const countC = f0.jugadores.filter((p) => p.equipo === 'C').length;
+        const countD = f0.jugadores.filter((p) => p.equipo === 'D').length;
+        const countJokers = f0.jugadores.filter((p) => p.equipo === 'neutral').length;
         const passes = f0.flechas.filter((a) => a.tipo === 'pase').length;
         const moves = f0.flechas.filter((a) => a.tipo === 'movimiento').length;
+        const extraCounts = [
+          countC > 0 ? `Equipo C: ${countC}` : '',
+          countD > 0 ? `Equipo D: ${countD}` : '',
+          countJokers > 0 ? `Comodines: ${countJokers}` : '',
+        ].filter(Boolean);
         doc.setTextColor(100, 116, 139);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.text(
-          `${sanitizePdfText(teamAppearance.nombreA)}: ${countA} jug.  |  ${sanitizePdfText(teamAppearance.nombreB)}: ${countB} jug.  |  Pases: ${passes}  |  Desmarques: ${moves}`,
+          [
+            `${sanitizePdfText(teamAppearance.nombreA)}: ${countA} jug.`,
+            `${sanitizePdfText(teamAppearance.nombreB)}: ${countB} jug.`,
+            ...extraCounts,
+            `Pases: ${passes}`,
+            `Desmarques: ${moves}`,
+          ].join('  |  '),
           margin + imgW / 2,
           y + imgH + 4.2,
           { align: 'center' }

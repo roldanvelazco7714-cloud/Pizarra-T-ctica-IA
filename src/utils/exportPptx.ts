@@ -147,13 +147,14 @@ export async function exportBoardToPptx(
 
       slide.addText(deckTitle, {
         x: 0.55,
-        y: 0.26,
+        y: 0.24,
         w: 8.8,
-        h: 0.36,
-        fontSize: 18,
+        h: 0.38,
+        fontSize: 16,
         bold: true,
         color: 'F8FAFC',
         fontFace: 'Arial',
+        fit: 'shrink',
         margin: 0,
       });
 
@@ -284,10 +285,19 @@ export async function exportBoardToPptx(
         margin: 0,
       });
 
+      const countC = frame.jugadores.filter((p) => p.equipo === 'C').length;
+      const countD = frame.jugadores.filter((p) => p.equipo === 'D').length;
+      const countJokers = frame.jugadores.filter((p) => p.equipo === 'neutral').length;
+      const extraTeamParts = [
+        countC > 0 ? `Equipo C: ${countC}` : '',
+        countD > 0 ? `Equipo D: ${countD}` : '',
+        countJokers > 0 ? `Comodines: ${countJokers}` : '',
+      ].filter(Boolean);
       const passesCount = frame.flechas.filter((a) => a.tipo === 'pase').length;
       const movesCount = frame.flechas.filter((a) => a.tipo === 'movimiento').length;
       const metricsLines = [
         `• Modalidad: ${pitchLabel}`,
+        ...(extraTeamParts.length > 0 ? [`• ${extraTeamParts.join('   |   ')}`] : []),
         `• Balones: ${frame.pelotas.length}   |   Zonas: ${frame.zonas.length}`,
         `• Pases: ${passesCount}   |   Movimientos: ${movesCount}`,
         equipmentSummary ? `• Material: ${equipmentSummary}` : '• Material: Sin equipamiento adicional',

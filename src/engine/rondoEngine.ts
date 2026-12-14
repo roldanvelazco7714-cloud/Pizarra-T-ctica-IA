@@ -12,6 +12,11 @@ import {
 } from '../types/tactical';
 import { getBasePitchMode, getCorridorOrientation } from '../utils/pitchOverlays';
 import { sanitizeAiPlayerName } from './tacticalValidationLayer';
+import {
+  MIN_PLAYER_SEPARATION,
+  normalizeMovableGoalRotation,
+  resolveFramePlayerCollisions,
+} from './anchoredScenarioMemory';
 
 /* -------------------------------------------------------------------------- */
 /* Rondo, perimeter possession & multizone reduced-space engine               */
@@ -86,6 +91,12 @@ export interface RondoSpec {
   finalization: boolean;
   pitchHint: 'f11' | 'f9' | null;
   explicitPitchRequested: boolean; // true only if user explicitly asked for f11/f9/media cancha/cancha completa
+  noJokersExplicit?: boolean;
+  jokerColor?: string;
+  withGoalkeepers?: boolean;
+  goalkeepersIncluded?: boolean;
+  allInsideBox?: boolean;
+  jokerSides?: Array<'top' | 'bottom' | 'left' | 'right'>;
   gridSpec?: GridQuadrantsSpec;
   horizontalZonesSpec?: HorizontalZonesSpec;
 }
@@ -380,6 +391,11 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     !hasHorizontalZonesTrigger &&
     (hasValidMatrixDim || quadrantCountMatch !== null || hasGridPhrase);
 
+  const hasReducedVsDrill =
+    hasReducedContext &&
+    /(?<!\d)\d{1,2}\s*(?:v|vs\.?|contra)\s*\d{1,2}(?!\d)/.test(raw) &&
+    !/(?<!\d)(?:9\s*(?:v|vs\.?)\s*9|11\s*(?:v|vs\.?)\s*11)(?!\d)/.test(raw);
+
   if (
     !hasRondoWord &&
     !hasThreeRects &&
@@ -387,7 +403,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     !hasInteriorVsWithExterior &&
     !hasExplicitInsideOutside &&
     !hasGridTrigger &&
-    !hasHorizontalZonesTrigger
+    !hasHorizontalZonesTrigger &&
+    !hasReducedVsDrill
   ) {
     return null;
   }
@@ -418,31 +435,72 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   );
   const modules = clampInt(moduleMatch ? wordToNumber(moduleMatch[1]) : 1, 1, MAX_RONDO_MODULES);
 
+  const noJokersExplicit =
+    /\b(?:sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ningun\s+comodin|no\s+(?:usar|poner|colocar)\s+comodines?)\b/.test(
+      raw
+    );
+  const jokerSides: Array<'top' | 'bottom' | 'left' | 'right'> = [];
+  if (/\b(?:arriba|superior|borde\s+superior|lado\s+superior)\b/.test(raw)) jokerSides.push('top');
+  if (/\b(?:abajo|inferior|borde\s+inferior|lado\s+inferior)\b/.test(raw)) jokerSides.push('bottom');
+  if (/\b(?:izquierda|lado\s+izquierdo|borde\s+izquierdo)\b/.test(raw)) jokerSides.push('left');
+  if (/\b(?:derecha|lado\s+derecho|borde\s+derecho)\b/.test(raw)) jokerSides.push('right');
+
+  const withGoalkeepers =
+    /(?:\+\s*(?:2\s+)?(?:arqueros?|porteros?)\b|\bcon\s+(?:2\s+)?(?:arqueros?|porteros?)\b|\b(?:un\s+)?(?:arquero|portero)\s+en\s+cada\s+arco\b|\barqueros?\s+en\s+(?:cada|ambos|los\s+dos)\s+arcos?\b)/.test(
+      raw
+    );
+  const goalkeepersIncluded = /\b(?:arqueros?|porteros?)\s+incluid[oa]s?\b/.test(raw);
+  const allInsideBox =
+    /\btodos\s+(?:los\s+jugadores\s+)?(?:dentro|adentro)\s+del\s+(?:cuadro|rectangulo|espacio)\b/.test(
+      raw
+    );
+
   // Neutral jokers placed INSIDE ("+ 1 por dentro", "+ 2 comodines por dentro", "1 comodin adentro")
   // Do NOT misread "rondo 4 afuera y 2 adentro" (where "2 adentro" already defined inner defenders) as inside jokers.
   const consumedExplicitInsideOutside = !countMatch && Boolean(explicitOutMatch && explicitInMatch);
-  const insideJokerMatch = consumedExplicitInsideOutside
-    ? stripped.match(
-        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
-      )
-    : stripped.match(
-        /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
-      );
+  const insideJokerMatch = noJokersExplicit
+    ? null
+    : consumedExplicitInsideOutside
+      ? stripped.match(
+          /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+        )
+      : stripped.match(
+          /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
+        );
   const insideJokerToken = insideJokerMatch ? (insideJokerMatch[1] ?? insideJokerMatch[2] ?? '') : '';
   let insideJokers =
-    !hasInteriorVsWithExterior && insideJokerToken
+    !noJokersExplicit && !hasInteriorVsWithExterior && insideJokerToken
       ? clampInt(wordToNumber(insideJokerToken), 0, 11)
       : 0;
 
-  // Outside jokers (e.g. "4 comodines por fuera", "+ 2 comodines", "1 comodin")
-  const jokerMatch = stripped.match(
-    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+comodin(?:es)?\b/
-  );
-  let jokers = jokerMatch
-    ? clampInt(wordToNumber(jokerMatch[1]), 0, 11)
-    : /\bcomodin(?:es)?\b/.test(stripped)
-      ? 1
-      : 0;
+  // Outside jokers: "sin comodines"/"0 comodines" -> 0; "un comodín"/"con comodín" -> 1; "con comodines" -> 2 (or side count); "N comodines" -> N
+  const jokerMatch = noJokersExplicit
+    ? null
+    : stripped.match(
+        /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+comodin(?:es)?\b/
+      );
+  let jokers = noJokersExplicit
+    ? 0
+    : jokerMatch
+      ? clampInt(wordToNumber(jokerMatch[1]), 0, 11)
+      : /\bcomodines\b/.test(stripped)
+        ? Math.max(2, jokerSides.length)
+        : /\bcomodin\b/.test(stripped)
+          ? 1
+          : 0;
+
+  const jokerColor: string | undefined =
+    !noJokersExplicit && /\bcomodin/.test(raw)
+      ? /\b(?:celestes?|cian|cyan)\b/.test(raw)
+        ? '#38bdf8'
+        : /\b(?:verdes?|lima)\b/.test(raw)
+          ? '#4ade80'
+          : /\b(?:amarill[oa]s?|neon)\b/.test(raw)
+            ? '#facc15'
+            : /\bnaranj[oa]s?\b/.test(raw)
+              ? '#fb923c'
+              : undefined
+      : undefined;
 
   // Avoid double-counting when the only joker mentioned was "+ 1 comodin por dentro"
   if (insideJokers > 0 && jokerMatch && insideJokerMatch) {
@@ -523,8 +581,20 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     /(que\s+(?:toca|pasa)[^.,;]{0,25}sale|de\s+afuera\s+entra|el\s+de\s+afuera|intercambi)/.test(
       raw
     );
-  if (swapRule && jokers === 0 && insideJokers === 0 && exteriorColoredSequence.length === 0) {
+  if (
+    !noJokersExplicit &&
+    swapRule &&
+    jokers === 0 &&
+    insideJokers === 0 &&
+    exteriorColoredSequence.length === 0
+  ) {
     jokers = 1;
+  }
+
+  // Convention "N vs N + arqueros": N outfield + 1 GK per team, UNLESS "arqueros incluidos" is stated
+  if (withGoalkeepers && goalkeepersIncluded && outer >= 2 && inner >= 2) {
+    outer = Math.max(1, outer - 1);
+    inner = Math.max(1, inner - 1);
   }
 
   const pressureRotation = /(presion|presiona|pierde|pierden|recuper)/.test(raw);
@@ -587,7 +657,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       );
 
     // Capture "+ 2" jokers when written without the word "comodin" (e.g. "2v2 + 2 en 2x2")
-    if (jokers === 0 && !centerJoker) {
+    if (!noJokersExplicit && jokers === 0 && !centerJoker) {
       const plusNumMatch = stripped.match(/\+\s*(un|una|uno|dos|tres|cuatro|cinco|seis|[1-6])\b/);
       if (plusNumMatch) {
         jokers = clampInt(wordToNumber(plusNumMatch[1]), 0, 6);
@@ -595,14 +665,18 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     }
 
     // Parse exterior supports count and optional colored/interleaved sequence for grids
-    const extSupportMatch = stripped.match(
-      /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d{1,2})\s+(?:apoyos?|comodines?)\s+(?:por\s+fuera|afuera|exteriores?|en\s+los\s+lados)\b/
-    );
-    const exteriorSupportsCount = extSupportMatch
-      ? clampInt(wordToNumber(extSupportMatch[1]), 0, 12)
-      : /\b(?:comodines?\s+en\s+los\s+lados|apoyos?\s+(?:por\s+fuera|afuera))\b/.test(raw)
-        ? Math.max(jokers, 4)
-        : 0;
+    const extSupportMatch = noJokersExplicit
+      ? null
+      : stripped.match(
+          /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d{1,2})\s+(?:apoyos?|comodines?)\s+(?:por\s+fuera|afuera|exteriores?|en\s+los\s+lados)\b/
+        );
+    const exteriorSupportsCount = noJokersExplicit
+      ? 0
+      : extSupportMatch
+        ? clampInt(wordToNumber(extSupportMatch[1]), 0, 12)
+        : /\b(?:comodines?\s+en\s+los\s+lados|apoyos?\s+(?:por\s+fuera|afuera))\b/.test(raw)
+          ? Math.max(jokers, 4)
+          : 0;
 
     if (exteriorColoredSequence.length === 0) {
       const exteriorTailMatch = raw.match(/(?:por\s+fuera|afuera|en\s+los\s+lados)(.*)$/);
@@ -688,6 +762,12 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     finalization,
     pitchHint,
     explicitPitchRequested,
+    ...(noJokersExplicit ? { noJokersExplicit: true } : {}),
+    ...(jokerColor ? { jokerColor } : {}),
+    ...(withGoalkeepers ? { withGoalkeepers: true } : {}),
+    ...(goalkeepersIncluded ? { goalkeepersIncluded: true } : {}),
+    ...(allInsideBox ? { allInsideBox: true } : {}),
+    ...(jokerSides.length > 0 ? { jokerSides } : {}),
     ...(gridSpec ? { gridSpec } : {}),
     ...(horizontalZonesSpec ? { horizontalZonesSpec } : {}),
   };
@@ -1498,7 +1578,7 @@ function buildInteriorVsWithExteriorFrames(
     `${exteriorEntries.length} ${
       spec.exteriorColoredSequence.length > 0 ? 'apoyos exteriores' : 'comodines neutros'
     } por fuera`;
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }
 
 /**
@@ -1844,7 +1924,7 @@ function buildThreeRectanglesCorridorFrames(
   const summary = `3 rectángulos con pasillo vertical central (${teams.length} equipos${
     spec.jokers > 0 ? ` + ${spec.jokers} comodines` : ''
   })`;
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }
 
 /**
@@ -2029,7 +2109,7 @@ function buildMultiTeamReducedFrames(
   const summary = `Espacio reducido ${teams.length} ${teams.length === 1 ? 'equipo' : 'equipos'}${
     spec.jokers > 0 ? ` + ${spec.jokers} ${spec.jokers === 1 ? 'comodín' : 'comodines'}` : ''
   }`;
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }
 
 /**
@@ -2484,7 +2564,7 @@ function buildGridQuadrantsFrames(
   const summary = `Grilla ${rows}x${cols} (${totalCells} cuadrantes) — ${countA}v${countB}${
     totalNeutral > 0 ? ` + ${totalNeutral} ${totalNeutral === 1 ? 'comodín' : 'comodines'}` : ''
   }`;
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }
 
 /**
@@ -2762,7 +2842,7 @@ function buildHorizontalZonesFrames(
   const summary = `${hz.zoneCount} zonas horizontales${
     hz.withCenterVerticalLine ? ' + línea vertical central' : ''
   }${hz.withGoalkeepers ? ' (con arqueros)' : ''}`;
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }
 
 /**
@@ -2770,6 +2850,247 @@ function buildHorizontalZonesFrames(
  * circuits, up to 4 teams + orange neutral jokers) with exact per-team counts, cones
  * strictly at vertices, and ball/pass arrows anchored to real player coordinates.
  */
+function applyRondoSpecRefinements(
+  result: RondoBuildResult,
+  spec: RondoSpec,
+  options: RondoBuildOptions
+): RondoBuildResult {
+  const needsJokerColor = Boolean(spec.jokerColor);
+  const needsAllInside = Boolean(spec.allInsideBox);
+  const needsSidePlacement = Boolean(spec.jokerSides && spec.jokerSides.length > 0 && spec.jokers > 0);
+  const needsGks = Boolean(spec.withGoalkeepers);
+  if (!needsJokerColor && !needsAllInside && !needsSidePlacement && !needsGks) {
+    return result;
+  }
+
+  let equipment = result.equipment.map((eq) => ({ ...eq }));
+  let frames = result.frames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+    zonas: fg.zonas.map((z) => ({ ...z })),
+  }));
+
+  // Compute active box from existing cones or zones
+  const cones = equipment.filter((e) => e.tipo === 'cono' || e.tipo === 'plato');
+  let boxMinX = 24;
+  let boxMaxX = 76;
+  let boxMinY = 20;
+  let boxMaxY = 80;
+  if (cones.length >= 2) {
+    boxMinX = Math.min(...cones.map((c) => c.x));
+    boxMaxX = Math.max(...cones.map((c) => c.x));
+    boxMinY = Math.min(...cones.map((c) => c.y));
+    boxMaxY = Math.max(...cones.map((c) => c.y));
+  } else if (frames[0]?.zonas?.length) {
+    const z0 = frames[0].zonas[0];
+    if (z0.width > 0 && z0.height > 0) {
+      boxMinX = z0.x;
+      boxMaxX = z0.x + z0.width;
+      boxMinY = z0.y;
+      boxMaxY = z0.y + z0.height;
+    }
+  }
+
+  // 1. "todos los jugadores dentro del cuadro": proportional box (>= 20x20 for 8+ players) & >= 6.5 separation
+  if (needsAllInside && frames[0]) {
+    const totalPlayers = frames[0].jugadores.length;
+    const minSide = totalPlayers >= 8 ? Math.max(24, Math.min(62, totalPlayers * 3.8)) : 22;
+    const curW = boxMaxX - boxMinX;
+    const curH = boxMaxY - boxMinY;
+    const cx = (boxMinX + boxMaxX) / 2;
+    const cy = (boxMinY + boxMaxY) / 2;
+    const targetW = Math.max(curW, minSide);
+    const targetH = Math.max(curH, minSide);
+    boxMinX = clampNum(cx - targetW / 2, options.surface.minX + 4, 42);
+    boxMaxX = clampNum(cx + targetW / 2, 58, options.surface.maxX - 4);
+    boxMinY = clampNum(cy - targetH / 2, options.surface.minY + 4, 42);
+    boxMaxY = clampNum(cy + targetH / 2, 58, options.surface.maxY - 4);
+
+    // Update 4 corner cones to match expanded box
+    const nonCones = equipment.filter((e) => e.tipo !== 'cono');
+    equipment = [
+      ...nonCones,
+      { id: 'ai-box-c0', tipo: 'cono', x: Number(boxMinX.toFixed(2)), y: Number(boxMinY.toFixed(2)), color: '#f97316', rotation: 0, scale: 0.8 },
+      { id: 'ai-box-c1', tipo: 'cono', x: Number(boxMaxX.toFixed(2)), y: Number(boxMinY.toFixed(2)), color: '#f97316', rotation: 0, scale: 0.8 },
+      { id: 'ai-box-c2', tipo: 'cono', x: Number(boxMaxX.toFixed(2)), y: Number(boxMaxY.toFixed(2)), color: '#f97316', rotation: 0, scale: 0.8 },
+      { id: 'ai-box-c3', tipo: 'cono', x: Number(boxMinX.toFixed(2)), y: Number(boxMaxY.toFixed(2)), color: '#f97316', rotation: 0, scale: 0.8 },
+    ];
+
+    const padX = Math.max(3, (boxMaxX - boxMinX) * 0.1);
+    const padY = Math.max(3, (boxMaxY - boxMinY) * 0.1);
+    const ix1 = boxMinX + padX;
+    const ix2 = boxMaxX - padX;
+    const iy1 = boxMinY + padY;
+    const iy2 = boxMaxY - padY;
+
+    frames = frames.map((fg) => {
+      const placedInside = fg.jugadores.map((p, idx) => {
+        const cols = Math.max(2, Math.ceil(Math.sqrt(fg.jugadores.length)));
+        const rows = Math.max(2, Math.ceil(fg.jugadores.length / cols));
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const fx = cols <= 1 ? 0.5 : col / (cols - 1);
+        const fy = rows <= 1 ? 0.5 : row / (rows - 1);
+        const jitter = (row % 2 === 0 ? -1 : 1) * 1.2;
+        const nextX =
+          p.x >= ix1 && p.x <= ix2 && p.y >= iy1 && p.y <= iy2
+            ? p.x
+            : clampNum(ix1 + fx * (ix2 - ix1) + jitter, ix1, ix2);
+        const nextY =
+          p.x >= ix1 && p.x <= ix2 && p.y >= iy1 && p.y <= iy2
+            ? p.y
+            : clampNum(iy1 + fy * (iy2 - iy1), iy1, iy2);
+        return {
+          ...p,
+          x: Number(nextX.toFixed(2)),
+          y: Number(nextY.toFixed(2)),
+        };
+      });
+      const separated = resolveFramePlayerCollisions(
+        placedInside,
+        [{ x: boxMinX, y: boxMinY, width: boxMaxX - boxMinX, height: boxMaxY - boxMinY }],
+        MIN_PLAYER_SEPARATION
+      );
+      return {
+        ...fg,
+        jugadores: separated,
+        zonas: [
+          {
+            id: `ai-inside-box-${fg.paso}`,
+            forma: 'rect',
+            x: Number(boxMinX.toFixed(2)),
+            y: Number(boxMinY.toFixed(2)),
+            width: Number((boxMaxX - boxMinX).toFixed(2)),
+            height: Number((boxMaxY - boxMinY).toFixed(2)),
+            color: '#facc15',
+            fillColor: '#facc15',
+            strokeColor: '#facc15',
+            fillOpacity: 0.08,
+            strokeStyle: 'dashed',
+          },
+        ],
+      };
+    });
+  }
+
+  // 2. Apply explicit joker color & deterministic 4-side joker placement (arriba/abajo/izquierda/derecha)
+  if (needsJokerColor || needsSidePlacement) {
+    const cx = (boxMinX + boxMaxX) / 2;
+    const cy = (boxMinY + boxMaxY) / 2;
+    const sides = spec.jokerSides || [];
+    frames = frames.map((fg) => {
+      const neutrals = fg.jugadores.filter((p) => p.equipo === 'neutral');
+      const sideCoords = new Map<string, { x: number; y: number }>();
+      if (needsSidePlacement && neutrals.length > 0 && sides.length > 0) {
+        const perEdge = Math.max(1, Math.ceil(neutrals.length / sides.length));
+        let idx = 0;
+        for (const side of sides) {
+          for (let k = 0; k < perEdge && idx < neutrals.length; k++) {
+            const frac = perEdge === 1 ? 0.5 : (k + 1) / (perEdge + 1);
+            const pos =
+              side === 'top'
+                ? { x: perEdge === 1 ? cx : boxMinX + (boxMaxX - boxMinX) * frac, y: Math.max(5, boxMinY - 3.5) }
+                : side === 'bottom'
+                  ? { x: perEdge === 1 ? cx : boxMinX + (boxMaxX - boxMinX) * frac, y: Math.min(95, boxMaxY + 3.5) }
+                  : side === 'left'
+                    ? { x: Math.max(5, boxMinX - 3.5), y: perEdge === 1 ? cy : boxMinY + (boxMaxY - boxMinY) * frac }
+                    : { x: Math.min(95, boxMaxX + 3.5), y: perEdge === 1 ? cy : boxMinY + (boxMaxY - boxMinY) * frac };
+            sideCoords.set(neutrals[idx].id, {
+              x: Number(clampNum(pos.x, 4, 96).toFixed(2)),
+              y: Number(clampNum(pos.y, 4, 96).toFixed(2)),
+            });
+            idx += 1;
+          }
+        }
+      }
+      return {
+        ...fg,
+        jugadores: fg.jugadores.map((p) => {
+          if (p.equipo !== 'neutral') return p;
+          const sc = sideCoords.get(p.id);
+          return {
+            ...p,
+            ...(spec.jokerColor ? { customColor: spec.jokerColor, customTextColor: '#0F172A' } : {}),
+            ...(sc ? { x: sc.x, y: sc.y } : {}),
+          };
+        }),
+      };
+    });
+  }
+
+  // 3. Convention "N vs N + arqueros": add 2 inward-facing movable goals + 1 GK per side
+  if (needsGks && frames[0]) {
+    const cy = (boxMinY + boxMaxY) / 2;
+    const leftGoalX = Number(clampNum(Math.max(6, boxMinX - 1), 6, 25).toFixed(2));
+    const rightGoalX = Number(clampNum(Math.min(94, boxMaxX + 1), 75, 94).toFixed(2));
+    const hasLeftGoal = equipment.some((e) => e.tipo === 'arco' && e.x < 35);
+    const hasRightGoal = equipment.some((e) => e.tipo === 'arco' && e.x > 65);
+    if (!hasLeftGoal) {
+      equipment.push({
+        id: 'ai-rondo-goal-left',
+        tipo: 'arco',
+        x: leftGoalX,
+        y: Number(cy.toFixed(2)),
+        color: '#ffffff',
+        rotation: normalizeMovableGoalRotation(leftGoalX, cy),
+        scale: 0.9,
+      });
+    }
+    if (!hasRightGoal) {
+      equipment.push({
+        id: 'ai-rondo-goal-right',
+        tipo: 'arco',
+        x: rightGoalX,
+        y: Number(cy.toFixed(2)),
+        color: '#ffffff',
+        rotation: normalizeMovableGoalRotation(rightGoalX, cy),
+        scale: 0.9,
+      });
+    }
+
+    const hasGkA = frames[0].jugadores.some((p) => p.equipo === 'A' && p.posicion === 'POR');
+    const hasGkB = frames[0].jugadores.some((p) => p.equipo === 'B' && p.posicion === 'POR');
+    const gkAX = Number(clampNum(leftGoalX + 3, 7, 28).toFixed(2));
+    const gkBX = Number(clampNum(rightGoalX - 3, 72, 93).toFixed(2));
+    frames = frames.map((fg) => {
+      const nextPlayers = [...fg.jugadores];
+      if (!hasGkA) {
+        const nextDorsalA =
+          nextPlayers.some((p) => p.equipo === 'A' && p.dorsal === 1)
+            ? Math.max(2, ...nextPlayers.filter((p) => p.equipo === 'A').map((p) => p.dorsal)) + 1
+            : 1;
+        nextPlayers.unshift({
+          id: 'A-rondo-gk',
+          dorsal: nextDorsalA,
+          nombre: 'Arquero A',
+          equipo: 'A',
+          posicion: 'POR',
+          x: gkAX,
+          y: Number(cy.toFixed(2)),
+        });
+      }
+      if (!hasGkB) {
+        const nextDorsalB =
+          nextPlayers.some((p) => p.equipo === 'B' && p.dorsal === 1)
+            ? Math.max(2, ...nextPlayers.filter((p) => p.equipo === 'B').map((p) => p.dorsal)) + 1
+            : 1;
+        nextPlayers.push({
+          id: 'B-rondo-gk',
+          dorsal: nextDorsalB,
+          nombre: 'Arquero B',
+          equipo: 'B',
+          posicion: 'POR',
+          x: gkBX,
+          y: Number(cy.toFixed(2)),
+        });
+      }
+      return { ...fg, jugadores: nextPlayers };
+    });
+  }
+
+  return { ...result, equipment, frames };
+}
+
 export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): RondoBuildResult {
   if (spec.layoutMode === 'grid_quadrants') {
     return buildGridQuadrantsFrames(spec, options);
@@ -3160,5 +3481,5 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     `${totalJokers > 0 ? ` + ${totalJokers} ${totalJokers > 1 ? 'comodines' : 'comodín'}` : ''}` +
     ` (${shapeLabel[spec.shape]}, lado ${sideLabel} m)`;
 
-  return { frames, equipment, summary };
+  return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
 }

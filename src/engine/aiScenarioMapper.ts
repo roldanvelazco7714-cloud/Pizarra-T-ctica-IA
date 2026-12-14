@@ -28,6 +28,12 @@ import {
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
 import { buildRondoFrames, parseRondoRequest } from './rondoEngine';
 import { compileAnchoredVariantToBoardState } from './anchoredScenarioMemory';
+import {
+  CoachProfileMemory,
+  extractActiveAntipatternConstraints,
+  findMatchingModelPattern,
+  readCoachProfileMemory,
+} from './coachProfileMemory';
 
 /** Goal line used as the target of the break-run after a rondo circuit (null = no fixed goal). */
 function resolveRondoGoalX(matrix: { fixedGoals: ReadonlyArray<{ lineX: number }> }): number | null {
@@ -89,6 +95,7 @@ import {
   TacticalStructureKind,
   TacticalWingerMode,
   detectDuelTeamIntentsFromPrompt,
+  detectExplicitRivalCountCap,
   detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
@@ -126,6 +133,7 @@ export type {
 export {
   TACTICAL_FIVE_LANES,
   detectDuelTeamIntentsFromPrompt,
+  detectExplicitRivalCountCap,
   detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
@@ -620,6 +628,7 @@ export interface CompileAiScenarioOptions {
   existingEquipment?: ReadonlyArray<PitchEquipment>;
   teamAppearance?: TeamAppearance;
   allowedEquipmentTypes?: ReadonlyArray<EquipmentType>;
+  coachProfile?: CoachProfileMemory;
 }
 
 export interface EnforceTacticalMatrixOptions {
@@ -627,6 +636,8 @@ export interface EnforceTacticalMatrixOptions {
   isPitchFlipped?: boolean;
   tacticalPrompt?: string;
   halfSurface?: HalfPitchSurface;
+  rivalCountCap?: number | null;
+  forbidAutoFillRivals?: boolean;
 }
 
 /**
@@ -657,19 +668,31 @@ export function enforceTacticalMatrixOnFrames(
   frames: ReadonlyArray<AnimationFrame>,
   options: EnforceTacticalMatrixOptions
 ): AnimationFrame[] {
-  if (isElevenVsElevenDuelFrames(frames, options.pitchMode)) {
+  const effectiveRivalCap =
+    options.rivalCountCap ?? detectExplicitRivalCountCap(options.tacticalPrompt);
+  const blockFullSquadAutoFill =
+    Boolean(options.forbidAutoFillRivals) || effectiveRivalCap !== null;
+
+  if (!blockFullSquadAutoFill && isElevenVsElevenDuelFrames(frames, options.pitchMode)) {
     return normalizeElevenVsElevenDuelFrames(frames, options);
   }
-  if (isNineVsNineDuelFrames(frames, options.pitchMode, options.tacticalPrompt)) {
+  if (
+    !blockFullSquadAutoFill &&
+    isNineVsNineDuelFrames(frames, options.pitchMode, options.tacticalPrompt)
+  ) {
     return normalizeNineVsNineDuelFrames(frames, options);
   }
   if (
+    !blockFullSquadAutoFill &&
     options.halfSurface &&
     resolveHalfPitchSquadFormat(frames, options.pitchMode, options.tacticalPrompt)
   ) {
     return normalizeHalfPitchDuelFrames(frames, options);
   }
-  return validateTacticalFrames(frames, options);
+  return validateTacticalFrames(frames, {
+    ...options,
+    rivalCountCap: effectiveRivalCap,
+  });
 }
 
 const VALID_ARROW_STYLES = new Set<ArrowStyleType>([
@@ -1109,17 +1132,101 @@ export function compileAiScenarioToBoardState(
         }
       : undefined;
 
-  const safeFrames = rondoBuild
+  const activeProfile = options.coachProfile ?? readCoachProfileMemory();
+  const antiConstraints = extractActiveAntipatternConstraints(activeProfile);
+  const explicitRivalCap =
+    detectExplicitRivalCountCap(primaryUserPrompt || effectiveMatrixPrompt) ??
+    antiConstraints.exactRivalCap;
+
+  // Inject matching ⭐ Model Pattern Team A coordinates (mirroring X if isPitchFlipped differs)
+  const matchedModelPattern = !rondoBuild
+    ? findMatchingModelPattern(activeProfile, primaryUserPrompt, pitchMode)
+    : null;
+  let preMatrixFrames = rawSafeFrames;
+  if (matchedModelPattern && matchedModelPattern.boardSnapshot?.frames[0]?.jugadores?.length) {
+    const patternTeamA = matchedModelPattern.boardSnapshot.frames[0].jugadores.filter(
+      (p) => p.equipo === 'A'
+    );
+    if (patternTeamA.length > 0) {
+      const shouldMirrorX =
+        Boolean(isPitchFlipped) !== Boolean(matchedModelPattern.isPitchFlipped ?? false);
+      const patternCoordsByDorsal = new Map<number, { x: number; y: number }>();
+      patternTeamA.forEach((p) => {
+        patternCoordsByDorsal.set(p.dorsal, {
+          x: round2(shouldMirrorX ? 100 - p.x : p.x),
+          y: round2(p.y),
+        });
+      });
+
+      const rawFrame0ByDorsal = new Map<number, { x: number; y: number }>();
+      (rawSafeFrames[0]?.jugadores || [])
+        .filter((p) => p.equipo === 'A')
+        .forEach((p) => {
+          rawFrame0ByDorsal.set(p.dorsal, { x: p.x, y: p.y });
+        });
+
+      preMatrixFrames = rawSafeFrames.map((fg, fIdx) => {
+        const nonA = fg.jugadores.filter((p) => p.equipo !== 'A');
+        const currentA = fg.jugadores.filter((p) => p.equipo === 'A');
+        const currentAByDorsal = new Map(currentA.map((p) => [p.dorsal, p]));
+
+        const injectedA: PitchPlayer[] = patternTeamA.map((patP) => {
+          const basePos = patternCoordsByDorsal.get(patP.dorsal) ?? {
+            x: round2(shouldMirrorX ? 100 - patP.x : patP.x),
+            y: round2(patP.y),
+          };
+          if (fIdx === 0) {
+            return {
+              ...patP,
+              x: basePos.x,
+              y: basePos.y,
+            };
+          }
+          const rawF0 = rawFrame0ByDorsal.get(patP.dorsal);
+          const rawFk = currentAByDorsal.get(patP.dorsal);
+          const dx = rawF0 && rawFk ? rawFk.x - rawF0.x : 0;
+          const dy = rawF0 && rawFk ? rawFk.y - rawF0.y : 0;
+          return {
+            ...patP,
+            x: clampRectValue(basePos.x + dx, matrix.innerSafe.minX, matrix.innerSafe.maxX),
+            y: clampRectValue(basePos.y + dy, matrix.innerSafe.minY, matrix.innerSafe.maxY),
+          };
+        });
+
+        return {
+          ...fg,
+          jugadores: [...injectedA, ...nonA],
+        };
+      });
+    }
+  }
+
+  let safeFrames = rondoBuild
     ? rondoBuild.frames.map((frame, idx, arr) => ({
         ...frame,
         durationMs: computeDisplacementPacingMs(frame, arr[idx + 1], arr[idx - 1]),
       }))
-    : enforceTacticalMatrixOnFrames(rawSafeFrames, {
+    : enforceTacticalMatrixOnFrames(preMatrixFrames, {
         pitchMode,
         isPitchFlipped,
         tacticalPrompt: effectiveMatrixPrompt,
         halfSurface,
+        rivalCountCap: explicitRivalCap,
+        forbidAutoFillRivals:
+          antiConstraints.forbidAutoFillRivals || Boolean(matchedModelPattern && explicitRivalCap !== null),
       });
+
+  // Enforce explicit "sin comodines" / "0 comodines" negation strictly across all frames
+  const forbidsJokers =
+    /\b(?:sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ning[uú]n\s+comod[ií]n|no\s+(?:usar|poner|colocar)\s+comodines?)\b/i.test(
+      primaryUserPrompt
+    );
+  if (forbidsJokers) {
+    safeFrames = safeFrames.map((fg) => ({
+      ...fg,
+      jugadores: fg.jugadores.filter((p) => p.equipo !== 'neutral'),
+    }));
+  }
 
   if (!rondoBuild && isElevenVsElevenDuelFrames(safeFrames, pitchMode)) {
     const duelSummary = formatElevenVsElevenDuelSummary(effectiveMatrixPrompt);
@@ -1137,10 +1244,27 @@ export function compileAiScenarioToBoardState(
     }
   }
 
+  // Clean pitch protection: NEVER auto-overlay Zona 1 / Zona 2 / Zona 3 on Campo liso,
+  // F9 • 5 Carriles, or single reduced spaces unless the prompt explicitly asks to divide into zones/thirds.
+  const promptExplicitlyRequestsThirds =
+    /\b(?:dividir\s+(?:el\s+campo\s+|la\s+cancha\s+)?en\s+(?:3\s+|tres\s+)?(?:zonas?|tercios)|3\s+zonas\s+t[aá]cticas|tercios\s+del\s+campo)\b/i.test(
+      primaryUserPrompt
+    );
+  const isCleanPitchSurface =
+    getBasePitchMode(pitchMode) === 'liso' ||
+    pitchMode === 'f9_carriles' ||
+    Boolean(rondoBuild);
+  const effectiveShowThirdsZones =
+    antiConstraints.forbidThirdsZonesOverlay && !promptExplicitlyRequestsThirds
+      ? false
+      : isCleanPitchSurface
+        ? promptExplicitlyRequestsThirds
+        : Boolean(scenario.dividirEnTercios || options.showThirdsZones);
+
   return sanitizeBoardState({
     pitchMode,
     isPitchFlipped,
-    showThirdsZones: Boolean(scenario.dividirEnTercios || options.showThirdsZones),
+    showThirdsZones: effectiveShowThirdsZones,
     showPlayerNames: Boolean(options.showPlayerNames),
     boardMode: safeFrames.length > 1 ? 'animation' : 'static',
     equipment,

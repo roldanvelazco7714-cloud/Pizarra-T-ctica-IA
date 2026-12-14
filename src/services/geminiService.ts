@@ -346,10 +346,13 @@ const VALID_PITCH_MODES = new Set<PitchMode>([
   'f11',
   'f11_carriles',
   'f9',
+  'f9_carriles',
   'media',
   'media_carriles',
   'area',
   'liso',
+  'liso_pasillos_h',
+  'liso_pasillos_v',
 ]);
 const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'pelota',
@@ -512,7 +515,7 @@ function sanitizeExerciseResponse(
       duracionSugerida: sanitizeText(met.duracionSugerida, 80) || '2 x 10 min',
     },
     escenarios: (Array.isArray(raw.escenarios) ? raw.escenarios : []).map((esc, sIdx) => ({
-      nombre: sanitizeText(esc.nombre, 100) || `Escenario ${sIdx + 1}`,
+      nombre: sanitizeText(esc.nombre, 180) || `Escenario ${sIdx + 1}`,
       descripcion: sanitizeMultilineText(esc.descripcion, 800),
       tipoCancha: VALID_PITCH_MODES.has(esc.tipoCancha) ? esc.tipoCancha : 'f11',
       ...(esc.dividirEnTercios ? { dividirEnTercios: true } : {}),
@@ -694,12 +697,18 @@ export function buildAiGeneratePayload(
   input: CoachAiPromptInput
 ): Record<string, unknown> {
   const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 2900);
-  const mentionsJokers = /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(
-    input.prompt
-  );
-  const promptWithJokerSchema = mentionsJokers
-    ? `${input.prompt}\n\n[ESQUEMA CANÓNICO COMODINES]: Representa cada comodín o apoyo neutral exactamente con equipo="neutral", id="neutral-c1".."neutral-c8", dorsal=1..8, sigla="C1".."C8", nombre="Comodín 1".."Comodín 8", customColor="#fb923c" (salvo otro color pedido explícitamente) y customTextColor="#0F172A".`
-    : input.prompt;
+  const forbidsJokers =
+    /\b(?:sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ning[uú]n\s+comod[ií]n|no\s+(?:usar|poner|colocar)\s+comodines?)\b/i.test(
+      input.prompt
+    );
+  const mentionsJokers =
+    !forbidsJokers &&
+    /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(input.prompt);
+  const promptWithJokerSchema = forbidsJokers
+    ? `${input.prompt}\n\n[RESTRICCIÓN COMODINES]: El entrenador pidió explícitamente SIN COMODINES (0 comodines). PROHIBIDO crear jugadores con equipo="neutral" o sigla C1..C8.`
+    : mentionsJokers
+      ? `${input.prompt}\n\n[ESQUEMA CANÓNICO COMODINES]: Representa cada comodín o apoyo neutral exactamente con equipo="neutral", id="neutral-c1".."neutral-c8", dorsal=1..8, sigla="C1".."C8", nombre="Comodín 1".."Comodín 8", customColor="#fb923c" (salvo otro color pedido explícitamente) y customTextColor="#0F172A".`
+      : input.prompt;
   return {
     prompt: promptWithJokerSchema,
     modalidad: input.modalidad,

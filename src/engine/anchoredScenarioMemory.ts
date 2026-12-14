@@ -494,13 +494,23 @@ export function resolveFramePlayerCollisions<T extends CollisionPlayerLike>(
   }));
 }
 
+export type SpatialEdgeSide = 'top' | 'bottom' | 'left' | 'right';
+
+export interface SurgicalRemovalSpec {
+  removeAllJokers: boolean;
+  removedJokerIndices: number[];
+  removedTeamDorsals: Array<{ equipo: PitchTeamId; dorsal: number }>;
+}
+
 interface AdditivePromptHints {
   allowExtraA: number;
   allowExtraB: number;
   extraATargetSide: 'left' | 'right' | 'center';
   extraBTargetSide: 'left' | 'right' | 'center';
   requestedNeutralCount: number;
+  noJokersExplicit: boolean;
   perSidePlacement: boolean;
+  requestedSides: SpatialEdgeSide[];
   explicitJokerColor: string | null;
   jokerColor: string;
   requestedGoalsCount: number;
@@ -508,6 +518,7 @@ interface AdditivePromptHints {
   placeGkRight: boolean;
   gkLeavesGoal: boolean;
   immobileTeams: ReadonlySet<PitchTeamId>;
+  surgicalRemovals: SurgicalRemovalSpec;
 }
 
 const SPANISH_NUM_MAP: Readonly<Record<string, number>> = {
@@ -631,7 +642,9 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
       extraATargetSide: 'center',
       extraBTargetSide: 'center',
       requestedNeutralCount: 0,
+      noJokersExplicit: false,
       perSidePlacement: false,
+      requestedSides: [],
       explicitJokerColor: null,
       jokerColor: '#fb923c',
       requestedGoalsCount: 0,
@@ -639,6 +652,11 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
       placeGkRight: false,
       gkLeavesGoal: false,
       immobileTeams: new Set<PitchTeamId>(),
+      surgicalRemovals: {
+        removeAllJokers: false,
+        removedJokerIndices: [],
+        removedTeamDorsals: [],
+      },
     };
   }
 
@@ -648,6 +666,59 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
   let extraBTargetSide: 'left' | 'right' | 'center' = 'center';
   let requestedNeutralCount = 0;
   let requestedGoalsCount = 0;
+
+  // Surgical removals under Base Anclada 🔒: "quitar comodín C1", "eliminar C2", "quitar jugador azul 4", "sin comodines"
+  const noJokersExplicit =
+    /\b(?:sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ningun\s+comodin|no\s+(?:usar|poner|colocar)\s+comodines?|quitar\s+todos\s+los\s+comodines?|eliminar\s+todos\s+los\s+comodines?)\b/.test(
+      raw
+    );
+  const removedJokerIndices: number[] = [];
+  const removeJokerRe =
+    /\b(?:quitar|eliminar|sacar|borrar|retirar)\s+(?:al\s+|el\s+)?(?:comodin(?:es)?\s+)?(?:c([1-8])|comodin\s*#?([1-8]))\b/g;
+  let rjm: RegExpExecArray | null;
+  while ((rjm = removeJokerRe.exec(raw)) !== null) {
+    const idx = parseInt(rjm[1] || rjm[2] || '', 10);
+    if (Number.isFinite(idx) && idx >= 1 && idx <= 8 && !removedJokerIndices.includes(idx)) {
+      removedJokerIndices.push(idx);
+    }
+  }
+  const removedTeamDorsals: Array<{ equipo: PitchTeamId; dorsal: number }> = [];
+  const removePlayerRe =
+    /\b(?:quitar|eliminar|sacar|borrar|retirar)\s+(?:al\s+|el\s+)?(?:jugador\s+|dorsal\s+)?(azul|equipo\s*a|rojo|rival|equipo\s*b|amarillo|equipo\s*c|violeta|equipo\s*d)\s*#?(\d{1,2})\b/g;
+  let rpm: RegExpExecArray | null;
+  while ((rpm = removePlayerRe.exec(raw)) !== null) {
+    const tWord = rpm[1];
+    const dorsal = parseInt(rpm[2], 10);
+    if (!Number.isFinite(dorsal) || dorsal < 1 || dorsal > 99) continue;
+    const equipo: PitchTeamId = /roj|rival|equipo\s*b/.test(tWord)
+      ? 'B'
+      : /amarill|equipo\s*c/.test(tWord)
+        ? 'C'
+        : /violet|equipo\s*d/.test(tWord)
+          ? 'D'
+          : 'A';
+    removedTeamDorsals.push({ equipo, dorsal });
+  }
+  const surgicalRemovals: SurgicalRemovalSpec = {
+    removeAllJokers: noJokersExplicit,
+    removedJokerIndices,
+    removedTeamDorsals,
+  };
+
+  // Detect explicit 4-side spatial references (arriba/superior, abajo/inferior, izquierda, derecha)
+  const requestedSides: SpatialEdgeSide[] = [];
+  if (/\b(?:arriba|superior|borde\s+superior|lado\s+superior)\b/.test(raw)) {
+    requestedSides.push('top');
+  }
+  if (/\b(?:abajo|inferior|borde\s+inferior|lado\s+inferior)\b/.test(raw)) {
+    requestedSides.push('bottom');
+  }
+  if (/\b(?:izquierda|lado\s+izquierdo|borde\s+izquierdo)\b/.test(raw)) {
+    requestedSides.push('left');
+  }
+  if (/\b(?:derecha|lado\s+derecho|borde\s+derecho)\b/.test(raw)) {
+    requestedSides.push('right');
+  }
 
   // Detect extra Team A players: "1 jugador azul mas", "agregar 2 azules", "sumar un azul en zona derecha", "+ 1 azul"
   const extraARegex =
@@ -695,28 +766,36 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     );
   const perSidePlacement = Boolean(perSideMatch) || mentionsBothSides;
 
-  if (perSideMatch) {
+  if (noJokersExplicit) {
+    requestedNeutralCount = 0;
+  } else if (removedJokerIndices.length > 0 && !/\b(?:agreg|sum|anad|coloc|poner)\w*\s+\w*\s*comodin/.test(raw)) {
+    requestedNeutralCount = 0;
+  } else if (perSideMatch) {
     const perSide = parseSmallCountToken(perSideMatch[1]);
-    requestedNeutralCount = Math.min(8, perSide * 2);
+    requestedNeutralCount = Math.min(8, perSide * Math.max(2, requestedSides.length >= 2 ? requestedSides.length : 2));
   } else {
     const totalJokerMatch = raw.match(
       /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:comodin(?:es)?|apoyos?\s+neutral(?:es)?|jokers?)\b/
     );
     if (totalJokerMatch) {
       requestedNeutralCount = Math.min(8, parseSmallCountToken(totalJokerMatch[1]));
-    } else if (/\b(?:comodin(?:es)?|apoyos?\s+neutral(?:es)?|jokers?)\b/.test(raw)) {
-      requestedNeutralCount = perSidePlacement ? 2 : 1;
+    } else if (/\b(?:comodines|apoyos\s+neutrales|jokers)\b/.test(raw)) {
+      // Plural without explicit number -> default 2 (or count of explicitly listed spatial sides)
+      requestedNeutralCount = Math.min(8, Math.max(2, requestedSides.length));
+    } else if (/\b(?:comodin|apoyo\s+neutral|joker)\b/.test(raw)) {
+      // Singular without explicit number -> 1
+      requestedNeutralCount = 1;
     }
   }
 
   const explicitJokerColor: string | null =
-    /\bcomodin/.test(raw) && /\b(?:amarill[oa]s?|neon)\b/.test(raw)
+    !noJokersExplicit && /\bcomodin/.test(raw) && /\b(?:amarill[oa]s?|neon)\b/.test(raw)
       ? '#facc15'
-      : /\bcomodin/.test(raw) && /\b(?:verde|lima)\b/.test(raw)
+      : !noJokersExplicit && /\bcomodin/.test(raw) && /\b(?:verdes?|lima)\b/.test(raw)
         ? '#4ade80'
-        : /\bcomodin/.test(raw) && /\b(?:celeste|cian|cyan)\b/.test(raw)
+        : !noJokersExplicit && /\bcomodin/.test(raw) && /\b(?:celestes?|cian|cyan)\b/.test(raw)
           ? '#38bdf8'
-          : /\bcomodin/.test(raw) && /\bnaranj[oa]s?\b/.test(raw)
+          : !noJokersExplicit && /\bcomodin/.test(raw) && /\bnaranj[oa]s?\b/.test(raw)
             ? '#fb923c'
             : null;
   const jokerColor = explicitJokerColor ?? '#fb923c';
@@ -743,7 +822,9 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     extraATargetSide,
     extraBTargetSide,
     requestedNeutralCount,
+    noJokersExplicit,
     perSidePlacement,
+    requestedSides,
     explicitJokerColor,
     jokerColor,
     requestedGoalsCount,
@@ -751,16 +832,67 @@ export function parseAdditivePromptHints(instruction?: string): AdditivePromptHi
     placeGkRight,
     gkLeavesGoal,
     immobileTeams,
+    surgicalRemovals,
   };
 }
 
 function computeSyntheticJokerPositions(
   count: number,
   perSide: boolean,
-  zones: ReadonlyArray<CollisionZoneLike>
+  zones: ReadonlyArray<CollisionZoneLike>,
+  requestedSides: ReadonlyArray<SpatialEdgeSide> = []
 ): Array<{ x: number; y: number }> {
   if (count <= 0) return [];
   const positions: Array<{ x: number; y: number }> = [];
+
+  // Deterministic 4-side mapping relative to the active bounding rectangle (or pitch)
+  if (requestedSides.length > 0) {
+    const refBox =
+      zones.length > 0
+        ? zones.reduce(
+            (acc, z) => ({
+              minX: Math.min(acc.minX, z.x),
+              minY: Math.min(acc.minY, z.y),
+              maxX: Math.max(acc.maxX, z.x + z.width),
+              maxY: Math.max(acc.maxY, z.y + z.height),
+            }),
+            { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
+          )
+        : { minX: 16, minY: 16, maxX: 84, maxY: 84 };
+    const cx = (refBox.minX + refBox.maxX) / 2;
+    const cy = (refBox.minY + refBox.maxY) / 2;
+    const spanX = Math.max(12, refBox.maxX - refBox.minX);
+    const spanY = Math.max(12, refBox.maxY - refBox.minY);
+    const perEdge = Math.max(1, Math.ceil(count / requestedSides.length));
+
+    for (const side of requestedSides) {
+      for (let k = 0; k < perEdge && positions.length < count; k++) {
+        const frac = perEdge === 1 ? 0.5 : (k + 1) / (perEdge + 1);
+        if (side === 'top') {
+          positions.push({
+            x: clampNormX(perEdge === 1 ? cx : refBox.minX + spanX * frac),
+            y: clampNormY(Math.max(5, refBox.minY - 3.5)),
+          });
+        } else if (side === 'bottom') {
+          positions.push({
+            x: clampNormX(perEdge === 1 ? cx : refBox.minX + spanX * frac),
+            y: clampNormY(Math.min(95, refBox.maxY + 3.5)),
+          });
+        } else if (side === 'left') {
+          positions.push({
+            x: clampNormX(Math.max(5, refBox.minX - 3.5)),
+            y: clampNormY(perEdge === 1 ? cy : refBox.minY + spanY * frac),
+          });
+        } else {
+          positions.push({
+            x: clampNormX(Math.min(95, refBox.maxX + 3.5)),
+            y: clampNormY(perEdge === 1 ? cy : refBox.minY + spanY * frac),
+          });
+        }
+      }
+    }
+    if (positions.length > 0) return positions;
+  }
 
   if (perSide && count >= 2) {
     const sortedZones = [...zones].sort((a, b) => a.x - b.x);
@@ -1029,7 +1161,7 @@ export function shieldVariantScenarioAgainstAnchor(
         continue;
       }
 
-      if (team === 'neutral' && addedNeutral < maxAdditiveNeutral) {
+      if (team === 'neutral' && !additiveHints.noJokersExplicit && addedNeutral < maxAdditiveNeutral) {
         const d = findLowestFreeDorsal(occupiedNeutralDorsals, 8);
         if (d === null) continue;
         occupiedNeutralDorsals.add(d);
@@ -1108,15 +1240,18 @@ export function shieldVariantScenarioAgainstAnchor(
 
   // Deterministic synthesis: if the DT asked for N comodines (e.g. "2 comodines por lado") and AI
   // emitted fewer than N, synthesize the missing C1..Ck jokers with canonical JokersPopover schema!
-  const missingNeutral = Math.min(
-    maxAdditiveNeutral - addedNeutral,
-    Math.max(0, additiveHints.requestedNeutralCount - addedNeutral)
-  );
+  const missingNeutral = additiveHints.noJokersExplicit
+    ? 0
+    : Math.min(
+        maxAdditiveNeutral - addedNeutral,
+        Math.max(0, additiveHints.requestedNeutralCount - addedNeutral)
+      );
   if (missingNeutral > 0) {
     const synthPositions = computeSyntheticJokerPositions(
       missingNeutral,
       additiveHints.perSidePlacement,
-      anchoredZonesForScenario
+      anchoredZonesForScenario,
+      additiveHints.requestedSides
     );
     for (let i = 0; i < missingNeutral; i++) {
       const d = findLowestFreeDorsal(occupiedNeutralDorsals, 8);
@@ -1260,7 +1395,34 @@ export function shieldVariantScenarioAgainstAnchor(
     }
   }
 
-  const effectiveRoster: AnchoredPlayerSnapshot[] = [...anchored.players, ...additiveRoster];
+  const { removeAllJokers, removedJokerIndices, removedTeamDorsals } =
+    additiveHints.surgicalRemovals;
+  const removedJokerSet = new Set(removedJokerIndices);
+  const removedTeamDorsalSet = new Set(
+    removedTeamDorsals.map((r) => `${r.equipo}:${r.dorsal}`)
+  );
+
+  // Surgical removal under Base Anclada 🔒: filters ONLY the explicitly ordered entities
+  // without mutating `anchored` or resetting animation frames (Paso 1, 2, 3...).
+  const effectiveRoster: AnchoredPlayerSnapshot[] = [
+    ...anchored.players,
+    ...additiveRoster,
+  ].filter((p) => {
+    if (p.equipo === 'neutral') {
+      if (removeAllJokers) return false;
+      if (
+        removedJokerSet.has(p.dorsal) ||
+        (p.sigla && removedJokerIndices.some((idx) => p.sigla?.toUpperCase() === `C${idx}`)) ||
+        removedJokerIndices.some((idx) => p.id === `neutral-c${idx}`)
+      ) {
+        return false;
+      }
+    }
+    if (removedTeamDorsalSet.has(`${p.equipo}:${p.dorsal}`)) {
+      return false;
+    }
+    return true;
+  });
   const immobilePlayerIds = new Set(
     effectiveRoster
       .filter((p) => additiveHints.immobileTeams.has(p.equipo))

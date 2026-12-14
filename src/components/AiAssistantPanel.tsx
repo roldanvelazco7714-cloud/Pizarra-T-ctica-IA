@@ -31,6 +31,7 @@ import {
   ThumbsDown,
   Check,
   Trash2,
+  Pencil,
 } from 'lucide-react';
 import {
   BoardState,
@@ -70,6 +71,8 @@ import {
   resetBaseRulesInProfile,
   saveCoachProfileMemory,
   serializeCoachProfileForPrompt,
+  updateAntipatternInProfile,
+  updateModelPatternTitleInProfile,
 } from '../engine/coachProfileMemory';
 import {
   ParsedVoiceTactics,
@@ -205,8 +208,21 @@ function applySpaceSelectionToScenario(
     tipoCancha = 'f11_carriles';
   }
 
+  const promptWantsThirds =
+    /\b(?:dividir\s+(?:el\s+campo\s+|la\s+cancha\s+)?en\s+(?:3\s+|tres\s+)?(?:zonas?|tercios)|3\s+zonas\s+t[aá]cticas|tercios\s+del\s+campo)\b/i.test(
+      promptText
+    );
+  const isCleanSurface =
+    tipoCancha === 'liso' ||
+    tipoCancha === 'liso_pasillos_h' ||
+    tipoCancha === 'liso_pasillos_v' ||
+    tipoCancha === 'f9_carriles' ||
+    lowerSpace.includes('espacio reducido');
+
   if (/3\s*zonas|tercios/.test(lowerSpace)) {
     dividirEnTercios = true;
+  } else if (isCleanSurface && !promptWantsThirds) {
+    dividirEnTercios = false;
   }
 
   return {
@@ -214,6 +230,60 @@ function applySpaceSelectionToScenario(
     tipoCancha,
     dividirEnTercios,
   };
+}
+
+/**
+ * Gives written prompt text strict priority over residual Quick Tactical Parameters
+ * when the prompt explicitly specifies teams, rival counts, or absence of jokers.
+ */
+function resolvePromptPriorityOverrides(
+  cleanPrompt: string,
+  fallbackCantidad: string,
+  fallbackModalidad: 'Fútbol 11' | 'Fútbol 9',
+  fallbackEspacio: string
+): {
+  cantidadJugadores: string;
+  modalidad: 'Fútbol 11' | 'Fútbol 9';
+  espacio: string;
+} {
+  const norm = cleanPrompt
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!norm) {
+    return {
+      cantidadJugadores: fallbackCantidad,
+      modalidad: fallbackModalidad,
+      espacio: fallbackEspacio,
+    };
+  }
+
+  const promptHasExplicitFormat =
+    /(?<!\d)\d{1,2}\s*(?:v|vs\.?|contra)\s*\d{1,2}(?!\d)|\bsin\s+comodines?\b|\b0\s+comodines?\b|\b\d{1,2}\s+rivales?\b|\b(?:dos|tres|cuatro|[2-4])\s+equipos\b/.test(
+      norm
+    );
+  const cantidadJugadores = promptHasExplicitFormat
+    ? 'Según consigna escrita del entrenador (prioridad absoluta al texto)'
+    : fallbackCantidad;
+
+  const modalidad: 'Fútbol 11' | 'Fútbol 9' = /\b(?:futbol\s*9|f9|9\s*(?:v|vs\.?)\s*9)\b/.test(norm)
+    ? 'Fútbol 9'
+    : /\b(?:futbol\s*11|f11|11\s*(?:v|vs\.?)\s*11)\b/.test(norm)
+      ? 'Fútbol 11'
+      : fallbackModalidad;
+
+  const espacio = /\bcampo\s+liso\b/.test(norm)
+    ? 'Campo liso'
+    : /\bfutbol\s*9\b.*\bcarriles\b|\bf9\b.*\bcarriles\b/.test(norm)
+      ? 'Fútbol 9 (5 Carriles)'
+      : /\bmedia\s+cancha\b/.test(norm)
+        ? 'Media cancha'
+        : /\bcancha\s+completa\b/.test(norm)
+          ? 'Cancha completa'
+          : fallbackEspacio;
+
+  return { cantidadJugadores, modalidad, espacio };
 }
 
 const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
@@ -273,6 +343,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     return status.allowed ? 0 : Math.ceil(status.retryAfterMs / 1000);
   });
   const [retryStatus, setRetryStatus] = useState<string | null>(null);
+  const [generationStage, setGenerationStage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<GeminiExerciseResponse | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
@@ -288,12 +359,19 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [patternTitle, setPatternTitle] = useState('');
   const [isCorrectingAi, setIsCorrectingAi] = useState(false);
   const [correctionErrorNote, setCorrectionErrorNote] = useState('');
+  const [editingPatternId, setEditingPatternId] = useState<string | null>(null);
+  const [editingPatternDraft, setEditingPatternDraft] = useState('');
+  const [editingAntiId, setEditingAntiId] = useState<string | null>(null);
+  const [editingAntiDraft, setEditingAntiDraft] = useState('');
   const [anchoredScenario, setAnchoredScenario] = useState<AnchoredScenario | null>(() =>
     readAnchoredScenarioFromStorage()
   );
   const [isVariantMode, setIsVariantMode] = useState(false);
   const [variantCount, setVariantCount] = useState(0);
   const [activeScenarioIndex, setActiveScenarioIndex] = useState<number>(0);
+
+  const lastAiSnapshotRef = useRef<BoardState | null>(null);
+  const stageTimersRef = useRef<number[]>([]);
 
   useEffect(() => {
     if (!externalProgression) return;
@@ -401,7 +479,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       return;
     }
     const cleanTitle = patternTitle.trim() || result?.titulo || `Patrón ${coachProfile.patronesModelo.length + 1}`;
-    updateCoachProfile((prev) => addModelPatternToProfile(prev, cleanTitle, currentBoardState));
+    updateCoachProfile((prev) =>
+      addModelPatternToProfile(prev, cleanTitle, currentBoardState, modalidad)
+    );
     setPatternTitle('');
     setShowSavePatternInput(false);
     showTimedToast(`⭐ Patrón "${cleanTitle}" guardado en Reglas del DT`);
@@ -414,7 +494,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     }
     const cleanErr =
       correctionErrorNote.trim() || 'Disposición o movimiento incorrecto corregido por el DT';
-    updateCoachProfile((prev) => addCorrectedAntipatternToProfile(prev, cleanErr, currentBoardState));
+    updateCoachProfile((prev) =>
+      addCorrectedAntipatternToProfile(
+        prev,
+        cleanErr,
+        currentBoardState,
+        lastAiSnapshotRef.current
+      )
+    );
     setCorrectionErrorNote('');
     setIsCorrectingAi(false);
     showTimedToast('✅ Corrección enseñada a la IA (Base anclada intacta)');
@@ -447,7 +534,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       isPitchFlipped: Boolean(isPitchFlipped),
       tacticalPrompt: prepared.tacticalPrompt,
       teamAppearance,
+      coachProfile,
     });
+    lastAiSnapshotRef.current = JSON.parse(JSON.stringify(compiledBase)) as BoardState;
     const captured = captureAnchoredScenarioFromBoard(compiledBase, {
       title: esc.nombre || result?.titulo,
       category: objetivoTactico,
@@ -515,6 +604,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
+      stageTimersRef.current.forEach((id) => window.clearTimeout(id));
+      stageTimersRef.current = [];
       if (previewUrlRef.current && previewUrlRef.current.startsWith('blob:')) {
         URL.revokeObjectURL(previewUrlRef.current);
       }
@@ -823,6 +914,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     requestAbortRef.current = controller;
 
     setLoading(true);
+    setGenerationStage('Consultando Reglas del DT...');
+    stageTimersRef.current.forEach((id) => window.clearTimeout(id));
+    stageTimersRef.current = [
+      window.setTimeout(() => setGenerationStage('Calculando posiciones en cancha...'), 1500),
+      window.setTimeout(() => setGenerationStage('Sincronizando secuencias...'), 4200),
+    ];
     setIsBoardAnalysisRun(analyzeBoard);
     let boardCapture: { base64: string; mimeType: string } | null = null;
     try {
@@ -844,22 +941,28 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const cleanObjetivo = sanitizeText(objetivoTactico, 160);
       const cleanCantidad = sanitizeText(cantidadJugadores, 80);
       const cleanDtRules = sanitizeMultilineText(dtRules, 1500);
+      const promptOverrides = resolvePromptPriorityOverrides(
+        cleanPrompt,
+        cleanCantidad,
+        modalidad,
+        espacio
+      );
 
       const goalSide: 'right' | 'left' = isPitchFlipped ? 'left' : 'right';
       const spaceIsExplicitFullPitch =
-        espacio === 'Cancha completa' ||
-        espacio === 'Fútbol 11 (5 Carriles)' ||
-        espacio === 'Fútbol 9 (5 Carriles)' ||
-        espacio === 'Fútbol 11 (5 Carriles + 3 Zonas)';
+        promptOverrides.espacio === 'Cancha completa' ||
+        promptOverrides.espacio === 'Fútbol 11 (5 Carriles)' ||
+        promptOverrides.espacio === 'Fútbol 9 (5 Carriles)' ||
+        promptOverrides.espacio === 'Fútbol 11 (5 Carriles + 3 Zonas)';
       const shouldSendGoalSide =
         !spaceIsExplicitFullPitch &&
         (pitchMode === 'media' ||
           pitchMode === 'media_carriles' ||
           pitchMode === 'area' ||
-          espacio === 'Media cancha' ||
-          espacio === 'Media Cancha (5 Carriles)' ||
-          espacio === 'Media Cancha (4 Carriles)' ||
-          espacio === 'Área + zona de finalización');
+          promptOverrides.espacio === 'Media cancha' ||
+          promptOverrides.espacio === 'Media Cancha (5 Carriles)' ||
+          promptOverrides.espacio === 'Media Cancha (4 Carriles)' ||
+          promptOverrides.espacio === 'Área + zona de finalización');
 
       const allowedEquipmentTypes =
         mapMaterialLabelsToEquipmentTypes(selectedMaterials);
@@ -878,7 +981,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           (cleanPrompt ||
             (analyzeBoard
               ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-              : `Diseña un ejercicio de ${cleanObjetivo} para ${modalidad}.`));
+              : `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`));
 
       const variantBoardSnapshot = activeVariantAnchor
         ? buildCompactBoardSnapshot({
@@ -898,13 +1001,19 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         idToken,
         {
           prompt: effectivePrompt,
-          modalidad,
-          cantidadJugadores: cleanCantidad,
-          espacio,
+          modalidad: promptOverrides.modalidad,
+          cantidadJugadores: promptOverrides.cantidadJugadores,
+          espacio: promptOverrides.espacio,
           objetivoTactico: cleanObjetivo,
           lineasTrabajo,
           materialesDisponibles: selectedMaterials.join(', '),
-          coachMethodologyRules: serializeCoachProfileForPrompt(coachProfile, cleanDtRules),
+          coachMethodologyRules: serializeCoachProfileForPrompt(coachProfile, cleanDtRules, {
+            promptText: cleanPrompt,
+            activePitchMode: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
+            isPitchFlipped: activeVariantAnchor
+              ? activeVariantAnchor.isPitchFlipped
+              : Boolean(isPitchFlipped),
+          }),
           allowedEquipmentTypes,
           pitchModeActual: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
           isPitchFlipped: activeVariantAnchor
@@ -942,6 +1051,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       );
 
       setRetryStatus(null);
+      setGenerationStage('Sincronizando secuencias...');
       if (activeVariantAnchor) {
         const targetIndex = isEditingExistingVariant ? activeScenarioIndex : null;
         const stackedResult = upsertVariantInExerciseResponse(
@@ -958,6 +1068,16 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           ? activeScenarioIndex
           : stackedResult.escenarios.length - 1;
         setActiveScenarioIndex(resultingIndex);
+        const generatedScenario = stackedResult.escenarios[resultingIndex];
+        if (generatedScenario) {
+          lastAiSnapshotRef.current = compileAiScenarioToBoardState(generatedScenario, {
+            activePitchMode: pitchMode,
+            isPitchFlipped: Boolean(isPitchFlipped),
+            tacticalPrompt: cleanPrompt || undefined,
+            teamAppearance,
+            coachProfile,
+          });
+        }
         onResultGenerated?.(stackedResult);
         showTimedToast(
           isEditingExistingVariant
@@ -967,10 +1087,26 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       } else {
         setResult(data);
         setActiveScenarioIndex(0);
+        if (data.escenarios[0]) {
+          const preparedFirst = {
+            ...applySpaceSelectionToScenario(data.escenarios[0], promptOverrides.espacio, promptOverrides.modalidad, {
+              currentPitchMode: pitchMode,
+              promptText: cleanPrompt || prompt,
+            }),
+            tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
+          };
+          lastAiSnapshotRef.current = compileAiScenarioToBoardState(preparedFirst, {
+            activePitchMode: pitchMode,
+            isPitchFlipped: Boolean(isPitchFlipped),
+            tacticalPrompt: preparedFirst.tacticalPrompt,
+            teamAppearance,
+            coachProfile,
+          });
+        }
         onResultGenerated?.(data);
         if (uploadedVideo && data.escenarios.length > 0) {
           onLoadScenario({
-            ...applySpaceSelectionToScenario(data.escenarios[0], espacio, modalidad, {
+            ...applySpaceSelectionToScenario(data.escenarios[0], promptOverrides.espacio, promptOverrides.modalidad, {
               currentPitchMode: pitchMode,
               promptText: cleanPrompt || prompt,
             }),
@@ -999,10 +1135,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     } finally {
       boardCapture = null;
       requestLockRef.current = false;
+      stageTimersRef.current.forEach((id) => window.clearTimeout(id));
+      stageTimersRef.current = [];
       if (requestAbortRef.current === controller) {
         requestAbortRef.current = null;
       }
       setLoading(false);
+      setGenerationStage(null);
       setIsBoardAnalysisRun(false);
     }
   };
@@ -1353,31 +1492,79 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       key={pat.id}
                       className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900 border border-amber-500/30 text-[11px]"
                     >
-                      <span className="truncate font-semibold text-amber-100">{pat.title}</span>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {pat.boardSnapshot && onLoadBoardSnapshot && (
+                      {editingPatternId === pat.id ? (
+                        <div className="flex-1 flex items-center gap-1 min-w-0">
+                          <input
+                            type="text"
+                            value={editingPatternDraft}
+                            onChange={(e) => setEditingPatternDraft(e.target.value)}
+                            maxLength={80}
+                            className="flex-1 min-w-0 bg-slate-950 border border-amber-500/60 rounded px-1.5 py-0.5 text-[11px] text-white"
+                          />
                           <button
                             type="button"
-                            onClick={() => onLoadBoardSnapshot(pat.boardSnapshot!, pat.title)}
-                            className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-bold touch-manipulation"
+                            onClick={() => {
+                              updateCoachProfile((prev) =>
+                                updateModelPatternTitleInProfile(prev, pat.id, editingPatternDraft)
+                              );
+                              setEditingPatternId(null);
+                              showTimedToast('Patrón actualizado');
+                            }}
+                            aria-label="Guardar título del patrón"
+                            className="p-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white shrink-0"
                           >
-                            Cargar
+                            <Check className="w-3 h-3" />
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateCoachProfile((prev) => ({
-                              ...prev,
-                              patronesModelo: prev.patronesModelo.filter((p) => p.id !== pat.id),
-                            }))
-                          }
-                          aria-label={`Eliminar patrón ${pat.title}`}
-                          className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 touch-manipulation"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPatternId(null)}
+                            aria-label="Cancelar edición"
+                            className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="truncate font-semibold text-amber-100">{pat.title}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {pat.boardSnapshot && onLoadBoardSnapshot && (
+                              <button
+                                type="button"
+                                onClick={() => onLoadBoardSnapshot(pat.boardSnapshot!, pat.title)}
+                                className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] font-bold touch-manipulation"
+                              >
+                                Cargar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPatternId(pat.id);
+                                setEditingPatternDraft(pat.title);
+                              }}
+                              aria-label={`Editar patrón ${pat.title}`}
+                              title="Editar título"
+                              className="p-1 rounded bg-slate-800 hover:bg-amber-950 text-slate-400 hover:text-amber-300 touch-manipulation"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCoachProfile((prev) => ({
+                                  ...prev,
+                                  patronesModelo: prev.patronesModelo.filter((p) => p.id !== pat.id),
+                                }))
+                              }
+                              aria-label={`Eliminar patrón ${pat.title}`}
+                              className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 touch-manipulation"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1394,37 +1581,87 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       key={anti.id}
                       className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-slate-900 border border-rose-500/30 text-[10px]"
                     >
-                      <label className="flex items-center gap-1.5 min-w-0 cursor-pointer text-rose-100">
-                        <input
-                          type="checkbox"
-                          checked={anti.enabled}
-                          onChange={(e) =>
-                            updateCoachProfile((prev) => ({
-                              ...prev,
-                              antipatronesCorregidos: prev.antipatronesCorregidos.map((a) =>
-                                a.id === anti.id ? { ...a, enabled: e.target.checked } : a
-                              ),
-                            }))
-                          }
-                          className="accent-rose-500 w-3 h-3 shrink-0"
-                        />
-                        <span className="truncate">{anti.errorDetectado}</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateCoachProfile((prev) => ({
-                            ...prev,
-                            antipatronesCorregidos: prev.antipatronesCorregidos.filter(
-                              (a) => a.id !== anti.id
-                            ),
-                          }))
-                        }
-                        aria-label={`Eliminar prohibición ${anti.errorDetectado}`}
-                        className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 shrink-0 touch-manipulation"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {editingAntiId === anti.id ? (
+                        <div className="flex-1 flex items-center gap-1 min-w-0">
+                          <input
+                            type="text"
+                            value={editingAntiDraft}
+                            onChange={(e) => setEditingAntiDraft(e.target.value)}
+                            maxLength={160}
+                            className="flex-1 min-w-0 bg-slate-950 border border-rose-500/60 rounded px-1.5 py-0.5 text-[10px] text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateCoachProfile((prev) =>
+                                updateAntipatternInProfile(prev, anti.id, editingAntiDraft)
+                              );
+                              setEditingAntiId(null);
+                              showTimedToast('Prohibición actualizada');
+                            }}
+                            aria-label="Guardar prohibición"
+                            className="p-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white shrink-0"
+                          >
+                            <Check className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingAntiId(null)}
+                            aria-label="Cancelar edición"
+                            className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <label className="flex items-center gap-1.5 min-w-0 cursor-pointer text-rose-100">
+                            <input
+                              type="checkbox"
+                              checked={anti.enabled}
+                              onChange={(e) =>
+                                updateCoachProfile((prev) => ({
+                                  ...prev,
+                                  antipatronesCorregidos: prev.antipatronesCorregidos.map((a) =>
+                                    a.id === anti.id ? { ...a, enabled: e.target.checked } : a
+                                  ),
+                                }))
+                              }
+                              className="accent-rose-500 w-3 h-3 shrink-0"
+                            />
+                            <span className="truncate">{anti.errorDetectado}</span>
+                          </label>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAntiId(anti.id);
+                                setEditingAntiDraft(anti.errorDetectado);
+                              }}
+                              aria-label={`Editar prohibición ${anti.errorDetectado}`}
+                              title="Editar prohibición"
+                              className="p-1 rounded bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-200 shrink-0 touch-manipulation"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateCoachProfile((prev) => ({
+                                  ...prev,
+                                  antipatronesCorregidos: prev.antipatronesCorregidos.filter(
+                                    (a) => a.id !== anti.id
+                                  ),
+                                }))
+                              }
+                              aria-label={`Eliminar prohibición ${anti.errorDetectado}`}
+                              className="p-1 rounded bg-slate-800 hover:bg-red-950 text-slate-400 hover:text-red-300 shrink-0 touch-manipulation"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1767,7 +2004,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               {loading ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>{retryStatus || 'Diseñando tarea táctica...'}</span>
+                  <span>{retryStatus || generationStage || 'Consultando Reglas del DT...'}</span>
                 </>
               ) : cooldownSec > 0 ? (
                 <>
@@ -1925,9 +2162,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     isActiveCard ? 'border-amber-500/80 ring-1 ring-amber-500/30' : 'border-slate-800'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-bold text-white truncate">{esc.nombre}</span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-white leading-snug">{esc.nombre}</span>
                       {isActiveCard && (
                         <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9px] font-extrabold uppercase">
                           Activa

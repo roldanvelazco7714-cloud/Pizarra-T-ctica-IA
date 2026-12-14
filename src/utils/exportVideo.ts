@@ -9,6 +9,7 @@ import {
   PitchTextAnnotation,
   PitchZone,
   TeamAppearance,
+  resolvePlayerColors,
 } from '../types/tactical';
 import {
   VIEW_W,
@@ -414,30 +415,21 @@ function drawPitchBackground(
     ctx.textAlign = 'center';
     ctx.fillText('ÁREA GRANDE — PELOTA PARADA', sv(flipAsymmetric ? 515 : 485), sv(46));
   } else {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    // Clean Campo Liso turf with subtle outer boundary only (no area lines or unwanted grids)
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
     ctx.lineWidth = sv(2.2);
     ctx.setLineDash([sv(10), sv(6)]);
     ctx.strokeRect(sv(35), sv(30), sv(930), sv(590));
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-    ctx.lineWidth = sv(1);
-    ctx.setLineDash([sv(4), sv(6)]);
-    [250, 500, 750].forEach((gx) => {
-      ctx.beginPath();
-      ctx.moveTo(sv(gx), sv(30));
-      ctx.lineTo(sv(gx), sv(620));
-      ctx.stroke();
-    });
-    [177, 325, 473].forEach((gy) => {
-      ctx.beginPath();
-      ctx.moveTo(sv(35), sv(gy));
-      ctx.lineTo(sv(965), sv(gy));
-      ctx.stroke();
-    });
   }
 
   ctx.restore();
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.globalAlpha = 1;
   drawPitchOverlaysCanvas(ctx, pitchMode, isPitchFlipped, showThirdsZones, SCALE);
+  ctx.restore();
 }
 
 function drawZonesDirect(ctx: CanvasRenderingContext2D, zones: PitchZone[]) {
@@ -730,7 +722,14 @@ function drawEquipment(ctx: CanvasRenderingContext2D, equipment: PitchEquipment[
 
 function drawArrowsDirect(ctx: CanvasRenderingContext2D, arrows: PitchArrow[]) {
   for (const arrow of arrows) {
+    ctx.save();
+    ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.globalAlpha = 1;
     drawTacticalArrowCanvas(ctx, arrow, SCALE);
+    ctx.restore();
   }
 }
 
@@ -755,6 +754,33 @@ function drawArrowsWithAlpha(
   ctx.restore();
 }
 
+export interface CanvasPlayerRenderStyle {
+  fill: string;
+  text: string;
+  label: string;
+  isJoker: boolean;
+}
+
+/**
+ * Resolves exact 2D Canvas colors and badge label for any player (Team A/B/C/D or individual
+ * neutral joker C1..C8), falling back to '#ef4444' ONLY if color is undefined.
+ */
+export function resolveCanvasPlayerRenderStyle(
+  player: Pick<PitchPlayer, 'equipo' | 'dorsal' | 'sigla' | 'customColor' | 'customTextColor'>,
+  teamAppearance: TeamAppearance
+): CanvasPlayerRenderStyle {
+  const resolved = resolvePlayerColors(player, teamAppearance);
+  const fill =
+    typeof resolved.fill === 'string' && resolved.fill.trim() ? resolved.fill : '#ef4444';
+  const text =
+    typeof resolved.text === 'string' && resolved.text.trim() ? resolved.text : '#ffffff';
+  const isJoker = player.equipo === 'neutral';
+  const label = isJoker
+    ? (player.sigla && player.sigla.trim()) || `C${player.dorsal}`
+    : String(player.dorsal);
+  return { fill, text, label, isJoker };
+}
+
 function drawPlayers(
   ctx: CanvasRenderingContext2D,
   players: Array<PitchPlayer & { alpha?: number }>,
@@ -768,9 +794,10 @@ function drawPlayers(
 
     const px = sx(player.x);
     const py = sy(player.y);
-    const fill = player.equipo === 'A' ? teamAppearance.colorA : teamAppearance.colorB;
-    const textCol =
-      player.equipo === 'A' ? teamAppearance.colorTextoA : teamAppearance.colorTextoB;
+    const { fill, text: textCol, label: badgeLabel, isJoker } = resolveCanvasPlayerRenderStyle(
+      player,
+      teamAppearance
+    );
 
     ctx.save();
     ctx.globalAlpha = alpha;
@@ -865,25 +892,37 @@ function drawPlayers(
         ctx.stroke();
 
         ctx.fillStyle = textCol;
-        ctx.font = `900 ${sv(8.8)}px system-ui, -apple-system, sans-serif`;
+        ctx.font = `900 ${sv(isJoker ? 7.8 : 8.8)}px system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(player.dorsal), 0, sv(0.5));
+        ctx.fillText(badgeLabel, 0, sv(0.5));
         ctx.restore();
       } else {
         ctx.fillStyle = fill;
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = sv(2.4);
+        ctx.strokeStyle = isJoker ? '#0f172a' : '#ffffff';
+        ctx.lineWidth = sv(isJoker ? 2.6 : 2.4);
         ctx.beginPath();
         ctx.arc(0, 0, sv(18), 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
+        if (isJoker) {
+          // Distinctive joker outer dashed ring matching PitchSVG identity
+          ctx.save();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = sv(1.8);
+          ctx.setLineDash([sv(4), sv(3)]);
+          ctx.beginPath();
+          ctx.arc(0, 0, sv(20.5), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
         ctx.fillStyle = textCol;
-        ctx.font = `800 ${sv(14)}px system-ui, -apple-system, sans-serif`;
+        ctx.font = `800 ${sv(isJoker ? 12.5 : 14)}px system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(String(player.dorsal), 0, sv(1));
+        ctx.fillText(badgeLabel, 0, sv(1));
       }
     }
 

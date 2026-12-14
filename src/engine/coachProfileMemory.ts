@@ -15,6 +15,9 @@ export interface CoachModelPattern {
   id: string;
   title: string;
   pitchType: PitchMode;
+  modality?: string;
+  fieldType?: PitchMode;
+  isPitchFlipped?: boolean;
   createdAt: string;
   compactSummary: string;
   boardSnapshot?: BoardState;
@@ -168,6 +171,20 @@ function isValidAntipattern(item: unknown): item is CoachCorrectedAntipattern {
   );
 }
 
+function hydrateModelPattern(raw: CoachModelPattern): CoachModelPattern {
+  const fieldType: PitchMode = raw.fieldType ?? raw.pitchType;
+  const isPitchFlipped = raw.isPitchFlipped ?? Boolean(raw.boardSnapshot?.isPitchFlipped ?? false);
+  const modality =
+    raw.modality ??
+    (fieldType === 'f9' || fieldType === 'f9_carriles' ? 'Fútbol 9' : 'Fútbol 11');
+  return {
+    ...raw,
+    modality,
+    fieldType,
+    isPitchFlipped,
+  };
+}
+
 export function readCoachProfileMemory(): CoachProfileMemory {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -185,7 +202,10 @@ export function readCoachProfileMemory(): CoachProfileMemory {
     const reglasBase =
       validRules.length > 0 ? validRules : DEFAULT_COACH_BASE_RULES.map((r) => ({ ...r }));
     const patronesModelo = Array.isArray(parsed.patronesModelo)
-      ? parsed.patronesModelo.filter(isValidPattern).slice(0, MAX_LEARNED_MEMORY_ITEMS)
+      ? parsed.patronesModelo
+          .filter(isValidPattern)
+          .slice(0, MAX_LEARNED_MEMORY_ITEMS)
+          .map(hydrateModelPattern)
       : [];
     const antipatronesCorregidos = Array.isArray(parsed.antipatronesCorregidos)
       ? parsed.antipatronesCorregidos
@@ -230,13 +250,22 @@ export function saveCoachProfileMemory(profile: CoachProfileMemory): boolean {
 export function addModelPatternToProfile(
   profile: CoachProfileMemory,
   title: string,
-  boardState: BoardState
+  boardState: BoardState,
+  modality?: string
 ): CoachProfileMemory {
   const cleanTitle = title.trim().slice(0, 80) || `Patrón ${profile.patronesModelo.length + 1}`;
+  const inferredModality =
+    modality?.trim() ||
+    (boardState.pitchMode === 'f9' || boardState.pitchMode === 'f9_carriles'
+      ? 'Fútbol 9'
+      : 'Fútbol 11');
   const entry: CoachModelPattern = {
     id: `pat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     title: cleanTitle,
     pitchType: boardState.pitchMode,
+    modality: inferredModality,
+    fieldType: boardState.pitchMode,
+    isPitchFlipped: Boolean(boardState.isPitchFlipped),
     createdAt: new Date().toISOString().slice(0, 10),
     compactSummary: buildCompactBoardDispositionSummary(boardState),
     boardSnapshot: JSON.parse(JSON.stringify(boardState)) as BoardState,
@@ -251,17 +280,58 @@ export function addModelPatternToProfile(
   };
 }
 
+export function buildCorrectionDiffSummary(
+  beforeSnapshot: BoardState | null | undefined,
+  afterSnapshot: BoardState
+): string {
+  const afterSummary = buildCompactBoardDispositionSummary(afterSnapshot);
+  if (!beforeSnapshot) return afterSummary;
+  const beforePlayers = beforeSnapshot.frames[0]?.jugadores || [];
+  const afterPlayers = afterSnapshot.frames[0]?.jugadores || [];
+  const beforeById = new Map(beforePlayers.map((p) => [p.id, p]));
+  const afterById = new Map(afterPlayers.map((p) => [p.id, p]));
+
+  const moved: string[] = [];
+  const removed: string[] = [];
+  for (const bp of beforePlayers) {
+    const ap = afterById.get(bp.id);
+    const lbl = bp.sigla || `${bp.equipo}${bp.dorsal}`;
+    if (!ap) {
+      removed.push(lbl);
+    } else if (Math.hypot(ap.x - bp.x, ap.y - bp.y) >= 2.5) {
+      moved.push(`${lbl}:(${Math.round(bp.x)},${Math.round(bp.y)})->(${Math.round(ap.x)},${Math.round(ap.y)})`);
+    }
+  }
+  const added: string[] = [];
+  for (const ap of afterPlayers) {
+    if (!beforeById.has(ap.id)) {
+      const lbl = ap.sigla || `${ap.equipo}${ap.dorsal}`;
+      added.push(`${lbl}@(${Math.round(ap.x)},${Math.round(ap.y)})`);
+    }
+  }
+
+  const diffParts: string[] = [];
+  if (removed.length > 0) diffParts.push(`del=[${removed.slice(0, 6).join(',')}]`);
+  if (moved.length > 0) diffParts.push(`mov=[${moved.slice(0, 5).join(' ')}]`);
+  if (added.length > 0) diffParts.push(`add=[${added.slice(0, 4).join(',')}]`);
+
+  return diffParts.length > 0
+    ? `${diffParts.join('; ')} | ${afterSummary}`.slice(0, 260)
+    : afterSummary;
+}
+
 export function addCorrectedAntipatternToProfile(
   profile: CoachProfileMemory,
   errorDetectado: string,
-  boardState: BoardState
+  boardState: BoardState,
+  beforeAiSnapshot?: BoardState | null
 ): CoachProfileMemory {
   const cleanError = errorDetectado.trim().slice(0, 160) || 'Error táctico corregido por el DT';
   const entry: CoachCorrectedAntipattern = {
     id: `anti-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     errorDetectado: cleanError,
     reglaEvitar: `PROHIBIDO repetir: ${cleanError}`,
-    disposicionCorregidaCompacta: buildCompactBoardDispositionSummary(boardState),
+    disposicionCorregidaCompacta: buildCorrectionDiffSummary(beforeAiSnapshot, boardState),
     createdAt: new Date().toISOString().slice(0, 10),
     enabled: true,
   };
@@ -270,6 +340,185 @@ export function addCorrectedAntipatternToProfile(
     ...profile,
     antipatronesCorregidos: [entry, ...profile.antipatronesCorregidos].slice(0, maxAnti),
   };
+}
+
+export function updateModelPatternTitleInProfile(
+  profile: CoachProfileMemory,
+  patternId: string,
+  newTitle: string
+): CoachProfileMemory {
+  const clean = newTitle.trim().slice(0, 80);
+  if (!clean) return profile;
+  return {
+    ...profile,
+    patronesModelo: profile.patronesModelo.map((p) =>
+      p.id === patternId ? { ...p, title: clean } : p
+    ),
+  };
+}
+
+export function updateAntipatternInProfile(
+  profile: CoachProfileMemory,
+  antipatternId: string,
+  newErrorText: string
+): CoachProfileMemory {
+  const clean = newErrorText.trim().slice(0, 160);
+  if (!clean) return profile;
+  return {
+    ...profile,
+    antipatronesCorregidos: profile.antipatronesCorregidos.map((a) =>
+      a.id === antipatternId
+        ? { ...a, errorDetectado: clean, reglaEvitar: `PROHIBIDO repetir: ${clean}` }
+        : a
+    ),
+  };
+}
+
+const PATTERN_STOPWORDS = new Set([
+  'de',
+  'la',
+  'el',
+  'en',
+  'con',
+  'sin',
+  'para',
+  'por',
+  'los',
+  'las',
+  'del',
+  'una',
+  'uno',
+  'que',
+  'sobre',
+  'contra',
+  'equipo',
+  'ejercicio',
+  'tarea',
+]);
+
+function normalizeKeywordTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !PATTERN_STOPWORDS.has(tok));
+}
+
+/**
+ * Matches the user prompt against saved ⭐ Model Patterns by intent or overlapping keywords
+ * (e.g. "mi salida", "salida de balón", "Fútbol 9") so saved Team A coordinates can be injected.
+ */
+export function findMatchingModelPattern(
+  profile: CoachProfileMemory | undefined | null,
+  promptText?: string,
+  activePitchMode?: PitchMode
+): CoachModelPattern | null {
+  if (!profile || !profile.enabled || profile.patronesModelo.length === 0) return null;
+  const rawPrompt = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!rawPrompt) return null;
+
+  const promptTokens = new Set(normalizeKeywordTokens(rawPrompt));
+  const explicitPersonalRef =
+    /\b(?:mi\s+(?:salida|patron|estructura|modelo|sistema|presion)|patron\s+(?:guardado|modelo)|como\s+siempre)\b/.test(
+      rawPrompt
+    );
+
+  let best: { pattern: CoachModelPattern; score: number } | null = null;
+  for (const pat of profile.patronesModelo) {
+    if (!pat.boardSnapshot || !pat.boardSnapshot.frames[0]?.jugadores?.length) continue;
+    const normTitle = pat.title
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+    const titleTokens = normalizeKeywordTokens(
+      `${pat.title} ${pat.modality || ''} ${pat.fieldType || pat.pitchType}`
+    );
+
+    let score = 0;
+    if (normTitle.length >= 4 && rawPrompt.includes(normTitle)) {
+      score += 6;
+    }
+    let overlap = 0;
+    for (const tok of titleTokens) {
+      if (promptTokens.has(tok)) overlap += 1;
+    }
+    score += overlap * 2;
+    if (explicitPersonalRef && overlap >= 1) {
+      score += 4;
+    }
+    if (activePitchMode && (pat.fieldType ?? pat.pitchType) === activePitchMode && overlap >= 1) {
+      score += 1;
+    }
+
+    const threshold = explicitPersonalRef ? 4 : 4;
+    if (score >= threshold && (!best || score > best.score)) {
+      best = { pattern: pat, score };
+    }
+  }
+
+  return best ? best.pattern : null;
+}
+
+export interface AntipatternPostConstraints {
+  forbidThirdsZonesOverlay: boolean;
+  forbidAutoFillRivals: boolean;
+  exactRivalCap: number | null;
+}
+
+/**
+ * Extracts deterministic post-processor guardrails from active 🚫 Learned Prohibitions
+ * so the TypeScript post-processor enforces them even if the LLM forgets.
+ */
+export function extractActiveAntipatternConstraints(
+  profile: CoachProfileMemory | undefined | null
+): AntipatternPostConstraints {
+  if (!profile || !profile.enabled) {
+    return { forbidThirdsZonesOverlay: false, forbidAutoFillRivals: false, exactRivalCap: null };
+  }
+
+  let forbidThirdsZonesOverlay = false;
+  let forbidAutoFillRivals = false;
+  let exactRivalCap: number | null = null;
+
+  for (const anti of profile.antipatronesCorregidos) {
+    if (!anti.enabled) continue;
+    const norm = `${anti.errorDetectado} ${anti.reglaEvitar}`
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (
+      /\b(?:zona\s*1|zona\s*2|zona\s*3|tercios|dividir\s+en\s+zonas|zonas\s+sobre|etiquetas\s+de\s+zona)\b/.test(
+        norm
+      )
+    ) {
+      forbidThirdsZonesOverlay = true;
+    }
+    if (
+      /\b(?:rellenar|auto[\s-]?rellen|9\s*\/\s*9|11\s*\/\s*11|rivales\s+extra|mas\s+rivales|agregar\s+rivales|completar\s+(?:equipo\s*b|rivales))\b/.test(
+        norm
+      )
+    ) {
+      forbidAutoFillRivals = true;
+    }
+    const capMatch = norm.match(/\b(?:solo|unicamente|maximo|exactamente)\s+(\d{1,2})\s+rivales?\b/);
+    if (capMatch) {
+      const n = parseInt(capMatch[1], 10);
+      if (Number.isFinite(n) && n >= 1 && n <= 10) {
+        exactRivalCap = exactRivalCap === null ? n : Math.min(exactRivalCap, n);
+        forbidAutoFillRivals = true;
+      }
+    }
+  }
+
+  return { forbidThirdsZonesOverlay, forbidAutoFillRivals, exactRivalCap };
 }
 
 export function resetBaseRulesInProfile(profile: CoachProfileMemory): CoachProfileMemory {
@@ -285,17 +534,35 @@ export function resetBaseRulesInProfile(profile: CoachProfileMemory): CoachProfi
  */
 export function serializeCoachProfileForPrompt(
   profile: CoachProfileMemory,
-  extraCustomNotes?: string
+  extraCustomNotes?: string,
+  options?: {
+    promptText?: string;
+    activePitchMode?: PitchMode;
+    isPitchFlipped?: boolean;
+  }
 ): string {
   if (!profile.enabled) return '';
   const sections: string[] = [];
 
-  const activeBase = profile.reglasBase.filter((r) => r.enabled);
-  if (activeBase.length > 0) {
-    sections.push(
-      '[REGLAS METODOLÓGICAS BASE DEL DT]:\n' +
-        activeBase.map((r, i) => `${i + 1}. ${r.title}: ${r.text}`).join('\n')
-    );
+  const matchedPattern = options?.promptText
+    ? findMatchingModelPattern(profile, options.promptText, options.activePitchMode)
+    : null;
+  if (matchedPattern && matchedPattern.boardSnapshot?.frames[0]?.jugadores?.length) {
+    const shouldMirrorX =
+      Boolean(options?.isPitchFlipped ?? false) !== Boolean(matchedPattern.isPitchFlipped ?? false);
+    const teamACoords = matchedPattern.boardSnapshot.frames[0].jugadores
+      .filter((p) => p.equipo === 'A')
+      .map((p) => {
+        const px = shouldMirrorX ? Number((100 - p.x).toFixed(1)) : Number(p.x.toFixed(1));
+        const py = Number(p.y.toFixed(1));
+        return `#${p.dorsal}(${px},${py})`;
+      })
+      .join(' ');
+    if (teamACoords) {
+      sections.push(
+        `[PLANTILLA BASE OBLIGATORIA ⭐ "${matchedPattern.title}" (${matchedPattern.modality || matchedPattern.pitchType})]:\nUsa estas coordenadas exactas de Equipo A como base obligatoria y adapta solo los elementos nuevos pedidos en el prompt: ${teamACoords}`
+      );
+    }
   }
 
   // Enforce combined cap of MAX_LEARNED_MEMORY_ITEMS (12) for learned patterns + antipatterns
@@ -307,7 +574,7 @@ export function serializeCoachProfileForPrompt(
 
   if (activeAnti.length > 0) {
     sections.push(
-      '[PROHIBICIONES APRENDIDAS 🚫]:\n' +
+      '[PROHIBICIONES APRENDIDAS 🚫 — PRIORIDAD ABSOLUTA]:\n' +
         activeAnti
           .map((a) => `- ${a.reglaEvitar} | Ref corregida: ${a.disposicionCorregidaCompacta}`)
           .join('\n')
@@ -318,6 +585,14 @@ export function serializeCoachProfileForPrompt(
     sections.push(
       '[PATRONES MODELO APROBADOS ⭐]:\n' +
         activePatterns.map((p) => `- ${p.title}: ${p.compactSummary}`).join('\n')
+    );
+  }
+
+  const activeBase = profile.reglasBase.filter((r) => r.enabled);
+  if (activeBase.length > 0) {
+    sections.push(
+      '[REGLAS METODOLÓGICAS BASE DEL DT]:\n' +
+        activeBase.map((r, i) => `${i + 1}. ${r.title}: ${r.text}`).join('\n')
     );
   }
 

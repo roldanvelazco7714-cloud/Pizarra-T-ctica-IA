@@ -765,6 +765,60 @@ export interface ValidateTacticalFramesOptions {
   isPitchFlipped?: boolean;
   tacticalPrompt?: string;
   halfSurface?: HalfPitchSurface;
+  rivalCountCap?: number | null;
+  forbidAutoFillRivals?: boolean;
+}
+
+const RIVAL_COUNT_WORD_MAP: Readonly<Record<string, number>> = {
+  un: 1,
+  una: 1,
+  uno: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+};
+
+/**
+ * Detects an explicit limited rival count in the prompt (e.g. "contra presión alta de 4 rivales",
+ * "frente a 3 defensores", "presión de 4 rojos") so full-squad auto-fill (9/9 or 11/11) is disabled.
+ * Returns null for standard full-squad matches (e.g. "Partido 9v9", "11v11").
+ */
+export function detectExplicitRivalCountCap(promptText?: string): number | null {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!raw) return null;
+
+  // Never cap explicit full-squad matchups (e.g. "9v9", "11v11", "partido 9 vs 9")
+  if (/(?<!\d)(?:9\s*(?:v|vs\.?)\s*9|11\s*(?:v|vs\.?)\s*11)(?!\d)/.test(raw)) {
+    return null;
+  }
+
+  const patterns: RegExp[] = [
+    /\b(?:contra|frente\s+a|ante)\s+(?:una\s+)?(?:presion(?:\s+alta|\s+media|\s+baja)?\s+de\s+)?(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:rivales?|defensores?|defensas?|atacantes?|jugadores?\s+rivales?|roj[oa]s?|presionantes?)\b/,
+    /\bpresion(?:\s+alta|\s+media|\s+baja)?\s+de\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+(?:rivales?|jugadores?|roj[oa]s?|defensores?|atacantes?)\b/,
+    /\b(?:solo|unicamente|con)\s+(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+rivales?\b/,
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|[1-8])\s+rivales?\s+(?:presionando|en\s+presion|en\s+zona|defendiendo|marcando)\b/,
+  ];
+
+  for (const re of patterns) {
+    const m = raw.match(re);
+    if (m && m[1]) {
+      const tok = m[1].trim();
+      const n = RIVAL_COUNT_WORD_MAP[tok] ?? parseInt(tok, 10);
+      if (Number.isFinite(n) && n >= 1 && n <= 8) {
+        return n;
+      }
+    }
+  }
+
+  return null;
 }
 
 function resolveFrameTeamAttackingLeft(
@@ -892,6 +946,34 @@ export function validateTacticalFrames(
   const teamWithoutGk = detectTeamWithoutGoalkeeper(options.tacticalPrompt, workingFrames);
   if (teamWithoutGk) {
     stripGoalkeeperFromTeam(workingFrames, teamWithoutGk);
+  }
+
+  const explicitRivalCap =
+    options.rivalCountCap ?? detectExplicitRivalCountCap(options.tacticalPrompt);
+  if (explicitRivalCap !== null && explicitRivalCap >= 1 && workingFrames[0]) {
+    const teamB0 = workingFrames[0].jugadores.filter(
+      (p) => p.equipo === 'B' && p.rolEntidad !== 'staff'
+    );
+    if (teamB0.length > explicitRivalCap) {
+      // Keep rivals closest to Team A's build-out / pressing zone (exclude GK first unless needed)
+      const teamA0 = workingFrames[0].jugadores.filter(
+        (p) => p.equipo === 'A' && p.rolEntidad !== 'staff'
+      );
+      const avgAX =
+        teamA0.length > 0 ? teamA0.reduce((sum, p) => sum + p.x, 0) / teamA0.length : 30;
+      const sortedB = [...teamB0].sort((a, b) => {
+        const aIsGk = a.dorsal === 1 ? 1 : 0;
+        const bIsGk = b.dorsal === 1 ? 1 : 0;
+        if (aIsGk !== bIsGk) return aIsGk - bIsGk;
+        return Math.abs(a.x - avgAX) - Math.abs(b.x - avgAX);
+      });
+      const keepBIds = new Set(sortedB.slice(0, explicitRivalCap).map((p) => p.id));
+      for (const fg of workingFrames) {
+        fg.jugadores = fg.jugadores.filter(
+          (p) => p.equipo !== 'B' || p.rolEntidad === 'staff' || keepBIds.has(p.id)
+        );
+      }
+    }
   }
 
   const isF9Mode = isF9PitchMode(options.pitchMode);
@@ -1780,6 +1862,10 @@ export function isNineVsNineDuelFrames(
     else if (player.equipo === 'B') countB++;
   }
 
+  if (detectExplicitRivalCountCap(tacticalPrompt) !== null) {
+    return false;
+  }
+
   if (countA === 9 && countB === 9) {
     return true;
   }
@@ -1789,7 +1875,7 @@ export function isNineVsNineDuelFrames(
   if (countA >= 7 && countB >= 7) {
     return true;
   }
-  return /\b(?:vs\.?|contra|frente\s+a|ante)\b/i.test(tacticalPrompt || '');
+  return countB >= 7 && /\b(?:vs\.?|contra|frente\s+a|ante)\b/i.test(tacticalPrompt || '');
 }
 
 function resolveCanonicalNineVsNineDuelLayout(
