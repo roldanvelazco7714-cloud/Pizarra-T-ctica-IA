@@ -71,6 +71,19 @@ export interface ColorSplitSpec {
   other: number;
 }
 
+export interface ThreeRectGroupEntry {
+  team: 'A' | 'B' | 'C' | 'D';
+  count: number;
+}
+
+export interface ThreeRectanglesExplicitSpec {
+  leftGroups: ThreeRectGroupEntry[];
+  corridorGroups: ThreeRectGroupEntry[];
+  rightGroups: ThreeRectGroupEntry[];
+  initialBallTeam: 'A' | 'B' | 'C' | 'D' | null;
+  withTwoEndGoals: boolean;
+}
+
 export interface RondoSpec {
   layoutMode: RondoLayoutMode;
   modules: number; // 1..6 simultaneous circuits
@@ -97,6 +110,7 @@ export interface RondoSpec {
   goalkeepersIncluded?: boolean;
   allInsideBox?: boolean;
   jokerSides?: Array<'top' | 'bottom' | 'left' | 'right'>;
+  threeRectSpec?: ThreeRectanglesExplicitSpec;
   gridSpec?: GridQuadrantsSpec;
   horizontalZonesSpec?: HorizontalZonesSpec;
 }
@@ -297,6 +311,104 @@ function buildExteriorColoredSequence(
     }
   }
   return seq;
+}
+
+function parseThreeRectanglesExplicitSpec(raw: string): ThreeRectanglesExplicitSpec {
+  const leftGroups: ThreeRectGroupEntry[] = [];
+  const corridorGroups: ThreeRectGroupEntry[] = [];
+  const rightGroups: ThreeRectGroupEntry[] = [];
+
+  const leftRe = /\b(?:zona\s+izquierda|rectangulo\s+izquierdo|cuadro\s+izquierdo|lado\s+izquierdo|a\s+la\s+izquierda|en\s+la\s+izquierda|izquierda)\b/;
+  const rightRe = /\b(?:zona\s+derecha|rectangulo\s+derecho|cuadro\s+derecho|lado\s+derecho|a\s+la\s+derecha|en\s+la\s+derecha|derecha)\b/;
+  const corridorRe = /\b(?:pasillo\s+(?:vertical\s+)?central|pasillo\s+del?\s+medio|zona\s+central|rectangulo\s+central|en\s+el\s+pasillo|en\s+el\s+centro|intercept\w*)\b/;
+
+  const pushGroup = (target: ThreeRectGroupEntry[], team: 'A' | 'B' | 'C' | 'D', count: number) => {
+    const existing = target.find((g) => g.team === team);
+    if (existing) {
+      existing.count = clampInt(existing.count + count, 1, 11);
+    } else {
+      target.push({ team, count: clampInt(count, 1, 11) });
+    }
+  };
+
+  // Split into clauses while keeping each zone + its color subgroups coherent
+  const clauses = raw
+    .split(/[,.;\n]+|\by\s+(?=(?:en\s+)?(?:zona\s+|rectangulo\s+|pasillo\s+|un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|\d{1,2}\s+(?:jugadores?\s+)?(?:azul|roj|amarill|violet)))/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const colorCountRe =
+    /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+(?:jugadores?\s+)?(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?|morad[oa]s?|lilas?|purpuras?)\b/g;
+
+  for (const clause of clauses) {
+    const hasLeft = leftRe.test(clause);
+    const hasRight = rightRe.test(clause);
+    const hasCorridor = corridorRe.test(clause);
+    if (!hasLeft && !hasRight && !hasCorridor) continue;
+
+    // Pick the zone target for this clause (if multiple zones appear in one clause, resolve per-match locality)
+    let m: RegExpExecArray | null;
+    colorCountRe.lastIndex = 0;
+    while ((m = colorCountRe.exec(clause)) !== null) {
+      const count = clampInt(wordToNumber(m[1]), 1, 11);
+      const team = colorTokenToTeam(m[2]);
+      if (!team) continue;
+
+      let zone: 'left' | 'corridor' | 'right' = hasCorridor && !hasLeft && !hasRight
+        ? 'corridor'
+        : hasRight && !hasLeft
+          ? 'right'
+          : hasLeft && !hasRight
+            ? 'left'
+            : 'corridor';
+
+      // Disambiguate if clause mentions more than one zone by checking the tail after the match first
+      if ((hasLeft ? 1 : 0) + (hasRight ? 1 : 0) + (hasCorridor ? 1 : 0) > 1) {
+        const after = clause.slice(m.index + m[0].length);
+        const before = clause.slice(0, m.index);
+        if (corridorRe.test(after)) zone = 'corridor';
+        else if (rightRe.test(after)) zone = 'right';
+        else if (leftRe.test(after)) zone = 'left';
+        else if (corridorRe.test(before)) zone = 'corridor';
+        else if (rightRe.test(before)) zone = 'right';
+        else if (leftRe.test(before)) zone = 'left';
+      }
+
+      if (zone === 'left') pushGroup(leftGroups, team, count);
+      else if (zone === 'right') pushGroup(rightGroups, team, count);
+      else pushGroup(corridorGroups, team, count);
+    }
+  }
+
+  // Detect which team/color initiates the ball in Paso 1
+  let initialBallTeam: 'A' | 'B' | 'C' | 'D' | null = null;
+  const initPatterns: RegExp[] = [
+    /\b(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\s+(?:pasa(?:n)?|inicia(?:n)?|empieza(?:n)?|arranca(?:n)?|comienza(?:n)?|tiene(?:n)?\s+(?:el\s+)?balon|con\s+(?:el\s+)?balon|sale(?:n)?\s+jugando)\b/,
+    /\b(?:inicia(?:n)?|empieza(?:n)?|arranca(?:n)?|comienza(?:n)?|salen?|posesion\s+(?:inicial\s+)?de|balon\s+(?:para|en|de))\s+(?:los?\s+|el\s+equipo\s+)?(azul(?:es)?|roj[oa]s?|amarill[oa]s?|violetas?)\b/,
+  ];
+  for (const re of initPatterns) {
+    const im = raw.match(re);
+    if (im && im[1]) {
+      const t = colorTokenToTeam(im[1]);
+      if (t) {
+        initialBallTeam = t;
+        break;
+      }
+    }
+  }
+
+  const withTwoEndGoals =
+    /\b(?:(?:2|dos)\s+(?:mini[\s-]?)?(?:arcos?|porterias?)(?:\s+moviles?)?|arcos?\s+moviles?\s+en\s+(?:los\s+)?extremos?|con\s+arcos?\s+moviles?)\b/.test(
+      raw
+    );
+
+  return {
+    leftGroups,
+    corridorGroups,
+    rightGroups,
+    initialBallTeam,
+    withTwoEndGoals,
+  };
 }
 
 /**
@@ -730,6 +842,17 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     };
   }
 
+  const threeRectSpec = hasThreeRects ? parseThreeRectanglesExplicitSpec(raw) : undefined;
+  // In 3-rectangles with a yellow 3rd team ('C'), never duplicate yellows as neutral jokers
+  if (
+    hasThreeRects &&
+    threeRectSpec &&
+    !/\bcomodin(?:es)?\b|\bjokers?\b/.test(raw)
+  ) {
+    jokers = 0;
+    insideJokers = 0;
+  }
+
   const layoutMode: RondoLayoutMode = hasHorizontalZonesTrigger
     ? 'horizontal_zones'
     : hasGridTrigger
@@ -768,6 +891,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     ...(goalkeepersIncluded ? { goalkeepersIncluded: true } : {}),
     ...(allInsideBox ? { allInsideBox: true } : {}),
     ...(jokerSides.length > 0 ? { jokerSides } : {}),
+    ...(threeRectSpec ? { threeRectSpec } : {}),
     ...(gridSpec ? { gridSpec } : {}),
     ...(horizontalZonesSpec ? { horizontalZonesSpec } : {}),
   };
@@ -1592,21 +1716,281 @@ function buildThreeRectanglesCorridorFrames(
   options: RondoBuildOptions
 ): RondoBuildResult {
   const s = options.surface;
-  const W = s.maxX - s.minX;
-  const H = s.maxY - s.minY;
   const clampAbs = (p: Vec): Vec => ({
     x: clampNum(p.x, s.minX, s.maxX),
     y: clampNum(p.y, s.minY, s.maxY),
   });
 
-  const padY = Math.max(4, H * 0.07);
-  const topY = s.minY + padY;
-  const botY = s.maxY - padY;
-
-  const leftRect = makeRectPolygon(s.minX + 2, topY, s.minX + W * 0.37, botY);
-  const midRect = makeRectPolygon(s.minX + W * 0.40, topY, s.minX + W * 0.60, botY);
-  const rightRect = makeRectPolygon(s.minX + W * 0.63, topY, s.maxX - 2, botY);
+  // Exact protected 3-rectangle coordinates (never auto-mirrored horizontally):
+  // Zona Izquierda: X = 12..34, Y = 20..82 | Pasillo Central: X = 39..55, Y = 20..82 | Zona Derecha: X = 60..82, Y = 20..82
+  const topY = 20;
+  const botY = 82;
+  const leftRect = makeRectPolygon(12, topY, 34, botY);
+  const midRect = makeRectPolygon(39, topY, 55, botY);
+  const rightRect = makeRectPolygon(60, topY, 82, botY);
   const allRects = [leftRect, midRect, rightRect];
+
+  const makeInnerBounds = (rect: Vec[]) => {
+    const w = rect[1].x - rect[0].x;
+    const h = rect[2].y - rect[0].y;
+    const padX = Math.max(1.2, w * 0.08); // >= 4% inner margin from dashed borders
+    const padY = Math.max(2.6, h * 0.06);
+    return {
+      minX: rect[0].x + padX,
+      maxX: rect[1].x - padX,
+      minY: rect[0].y + padY,
+      maxY: rect[2].y - padY,
+    };
+  };
+  const leftInnerBounds = makeInnerBounds(leftRect);
+  const midInnerBounds = makeInnerBounds(midRect);
+  const rightInnerBounds = makeInnerBounds(rightRect);
+  const leftCenter: Vec = { x: 23, y: 51 };
+  const midCenterX = 47;
+  const rightCenter: Vec = { x: 71, y: 51 };
+
+  const buildThreeRectEquipment = (): PitchEquipment[] => {
+    const eq: PitchEquipment[] = [];
+    // Strictly 4 cones at each rectangle's 4 vertices = 12 cones total
+    allRects.forEach((rect, rIdx) => {
+      rect.forEach((pt, vIdx) => {
+        eq.push({
+          id: `ai-rondo-cone-${rIdx}-${vIdx}`,
+          tipo: 'cono',
+          x: Number(pt.x.toFixed(2)),
+          y: Number(pt.y.toFixed(2)),
+          color: rIdx === 1 ? '#facc15' : '#f97316',
+          rotation: 0,
+          scale: 0.8,
+        });
+      });
+    });
+    if (spec.threeRectSpec?.withTwoEndGoals) {
+      eq.push(
+        {
+          id: 'ai-3rect-goal-left',
+          tipo: 'arco',
+          x: 7,
+          y: 51,
+          color: '#ffffff',
+          rotation: 270, // Facing right into the pitch
+          scale: 0.9,
+        },
+        {
+          id: 'ai-3rect-goal-right',
+          tipo: 'arco',
+          x: 89,
+          y: 51,
+          color: '#ffffff',
+          rotation: 90, // Facing left into the pitch
+          scale: 0.9,
+        }
+      );
+    }
+    return eq;
+  };
+
+  const zoneColors = ['#38bdf8', '#facc15', '#38bdf8'];
+  const zoneLabels = ['Zona Izquierda', 'Pasillo Central', 'Zona Derecha'];
+
+  // EXPLICIT LATERALITY BRANCH: when the prompt explicitly assigns color subgroups to
+  // Zona Izquierda, Pasillo Central, and/or Zona Derecha, honor those exact assignments with zero mirroring!
+  const explicitSpec = spec.threeRectSpec;
+  const hasExplicitZoneGroups = Boolean(
+    explicitSpec &&
+      (explicitSpec.leftGroups.length > 0 ||
+        explicitSpec.rightGroups.length > 0 ||
+        explicitSpec.corridorGroups.length > 0)
+  );
+
+  if (hasExplicitZoneGroups && explicitSpec) {
+    const { metas, orderedIds, register } = buildMetaRegistry();
+
+    const registerZoneGroups = (
+      groups: ReadonlyArray<ThreeRectGroupEntry>,
+      zoneTag: string
+    ): Array<{ team: 'A' | 'B' | 'C' | 'D'; ids: string[] }> =>
+      groups.map((g, gIdx) => {
+        const ids = Array.from({ length: g.count }, (_, i) => {
+          const id = `${g.team}-${zoneTag}-${gIdx}-${i + 1}`;
+          register(id, g.team);
+          return id;
+        });
+        return { team: g.team, ids };
+      });
+
+    const leftEntries = registerZoneGroups(explicitSpec.leftGroups, 'izq');
+    const corridorEntries = registerZoneGroups(explicitSpec.corridorGroups, 'pas');
+    const rightEntries = registerZoneGroups(explicitSpec.rightGroups, 'der');
+
+    const jokerIds = Array.from({ length: spec.jokers }, (_, j) => {
+      const id = `N-com-${j + 1}`;
+      register(id, 'neutral');
+      return id;
+    });
+
+    const placeZonePlayers = (
+      entries: ReadonlyArray<{ team: 'A' | 'B' | 'C' | 'D'; ids: string[] }>,
+      rect: Vec[],
+      bounds: { minX: number; maxX: number; minY: number; maxY: number },
+      isCorridor: boolean
+    ): Map<string, Vec> => {
+      const map = new Map<string, Vec>();
+      if (isCorridor) {
+        const allIds = entries.flatMap((e) => e.ids);
+        const span = bounds.maxY - bounds.minY;
+        allIds.forEach((id, idx) => {
+          const t = allIds.length <= 1 ? 0.5 : (idx + 1) / (allIds.length + 1);
+          map.set(id, {
+            x: midCenterX,
+            y: clampNum(bounds.minY + span * t, bounds.minY, bounds.maxY),
+          });
+        });
+        return map;
+      }
+
+      entries.forEach((entry, eIdx) => {
+        const slots = distributeInsideRect(rect, entry.ids.length, 0.12 + eIdx * 0.04, eIdx);
+        entry.ids.forEach((id, i) => {
+          const sl = slots[i] ?? { x: (bounds.minX + bounds.maxX) / 2, y: 51 };
+          map.set(id, {
+            x: clampNum(sl.x, bounds.minX, bounds.maxX),
+            y: clampNum(sl.y, bounds.minY, bounds.maxY),
+          });
+        });
+      });
+      const allIds = entries.flatMap((e) => e.ids);
+      if (allIds.length > 1) {
+        separateInsideBounds(map, allIds, bounds, 4.6);
+      }
+      return map;
+    };
+
+    const baseLeftPos = placeZonePlayers(leftEntries, leftRect, leftInnerBounds, false);
+    const baseCorrPos = placeZonePlayers(corridorEntries, midRect, midInnerBounds, true);
+    const baseRightPos = placeZonePlayers(rightEntries, rightRect, rightInnerBounds, false);
+
+    // Determine exact Paso 1 ball holder strictly from explicitSpec.initialBallTeam
+    const pickHolderChain = (): string[] => {
+      const initTeam = explicitSpec.initialBallTeam;
+      const rightTeamIds = initTeam
+        ? rightEntries.find((e) => e.team === initTeam)?.ids ?? []
+        : [];
+      const leftTeamIds = initTeam
+        ? leftEntries.find((e) => e.team === initTeam)?.ids ?? []
+        : [];
+      const corrTeamIds = initTeam
+        ? corridorEntries.find((e) => e.team === initTeam)?.ids ?? []
+        : [];
+
+      const primaryIds =
+        rightTeamIds.length > 0
+          ? rightTeamIds
+          : leftTeamIds.length > 0
+            ? leftTeamIds
+            : corrTeamIds.length > 0
+              ? corrTeamIds
+              : rightEntries[0]?.ids.length
+                ? rightEntries[0].ids
+                : leftEntries[0]?.ids.length
+                  ? leftEntries[0].ids
+                  : orderedIds;
+
+      const secondaryIds =
+        primaryIds === rightTeamIds || primaryIds === rightEntries[0]?.ids
+          ? leftEntries[0]?.ids ?? primaryIds
+          : rightEntries[0]?.ids ?? primaryIds;
+
+      return [
+        primaryIds[0],
+        primaryIds[1 % primaryIds.length],
+        primaryIds[Math.min(primaryIds.length - 1, 2)],
+        secondaryIds[0],
+        secondaryIds[1 % secondaryIds.length],
+        secondaryIds[Math.min(secondaryIds.length - 1, 2)],
+      ].filter((id): id is string => Boolean(id));
+    };
+
+    const holderChain = pickHolderChain();
+    const snapshots: Snapshot[] = holderChain.map((holderId, k) => {
+      const players = new Map<string, Vec>();
+      baseLeftPos.forEach((pos, id) => {
+        const shift = k === 0 ? 0 : id === holderId ? 1.0 : (k % 2 === 0 ? -0.8 : 0.8);
+        players.set(id, {
+          x: clampNum(pos.x + shift, leftInnerBounds.minX, leftInnerBounds.maxX),
+          y: clampNum(pos.y, leftInnerBounds.minY, leftInnerBounds.maxY),
+        });
+      });
+      baseRightPos.forEach((pos, id) => {
+        const shift = k === 0 ? 0 : id === holderId ? -1.0 : (k % 2 === 0 ? 0.8 : -0.8);
+        players.set(id, {
+          x: clampNum(pos.x + shift, rightInnerBounds.minX, rightInnerBounds.maxX),
+          y: clampNum(pos.y, rightInnerBounds.minY, rightInnerBounds.maxY),
+        });
+      });
+      const ballPos = players.get(holderId) ?? baseCorrPos.get(holderId) ?? leftCenter;
+      const corrShiftY = k === 0 ? 0 : clampNum((ballPos.y - 51) * 0.2, -4, 4);
+      baseCorrPos.forEach((pos, id) => {
+        players.set(id, {
+          x: midCenterX,
+          y: clampNum(pos.y + corrShiftY, midInnerBounds.minY, midInnerBounds.maxY),
+        });
+      });
+      jokerIds.forEach((id, j) => {
+        const isTop = j % 2 === 0;
+        players.set(id, clampAbs({ x: midCenterX, y: isTop ? 15 : 87 }));
+      });
+      const finalBallPos = players.get(holderId) ?? leftCenter;
+      return { players, balls: [{ ...finalBallPos }] };
+    });
+
+    const frames: AnimationFrame[] = snapshots.map((snap, k) => ({
+      id: `ai-frame-${k}`,
+      paso: k + 1,
+      jugadores: orderedIds.map((id) => {
+        const meta = metas.get(id) as PlayerMeta;
+        const pos = clampAbs(snap.players.get(id) ?? { x: 50, y: 50 });
+        return {
+          id,
+          dorsal: meta.dorsal,
+          nombre: formatTeamPlayerName(meta.equipo, meta.dorsal),
+          equipo: meta.equipo,
+          ...(meta.customColor ? { customColor: meta.customColor } : {}),
+          ...(meta.customTextColor ? { customTextColor: meta.customTextColor } : {}),
+          ...(meta.sigla ? { sigla: meta.sigla } : {}),
+          x: Number(pos.x.toFixed(2)),
+          y: Number(pos.y.toFixed(2)),
+        };
+      }),
+      pelotas: snap.balls.map((b, m) => ({
+        id: `ai-ball-${m}`,
+        x: Number(clampAbs(b).x.toFixed(2)),
+        y: Number(clampAbs(b).y.toFixed(2)),
+      })),
+      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs),
+      zonas: allRects.map((rect, rIdx) =>
+        makeZoneFromPoints(`ai-mz-zone-${k}-${rIdx}`, rect, zoneColors[rIdx], rIdx === 1 ? 0.12 : 0.07)
+      ),
+      textos: allRects.map((rect, rIdx) => ({
+        id: `ai-mz-label-${k}-${rIdx}`,
+        text: zoneLabels[rIdx],
+        x: Number(((rect[0].x + rect[1].x) / 2).toFixed(2)),
+        y: Number(Math.max(s.minY + 1.5, topY - 2.5).toFixed(2)),
+        color: '#fde68a',
+        fontSize: 11,
+      })),
+    }));
+
+    return applyRondoSpecRefinements(
+      {
+        frames,
+        equipment: buildThreeRectEquipment(),
+        summary: `3 rectángulos con pasillo central (lateralidad estricta)`,
+      },
+      spec,
+      options
+    );
+  }
 
   const teams = spec.teamOrder.length >= 3 ? spec.teamOrder : (['A', 'B', 'C'] as const);
   const splitTeam =
@@ -1686,34 +2070,6 @@ function buildThreeRectanglesCorridorFrames(
     ? distributeInsideRect(midRect, fourthIds.length, 0.14, 1)
     : [];
 
-  const leftInnerBounds = {
-    minX: leftRect[0].x + (leftRect[1].x - leftRect[0].x) * 0.09,
-    maxX: leftRect[1].x - (leftRect[1].x - leftRect[0].x) * 0.09,
-    minY: topY + (botY - topY) * 0.09,
-    maxY: botY - (botY - topY) * 0.09,
-  };
-  const midInnerBounds = {
-    minX: midRect[0].x + (midRect[1].x - midRect[0].x) * 0.1,
-    maxX: midRect[1].x - (midRect[1].x - midRect[0].x) * 0.1,
-    minY: topY + (botY - topY) * 0.09,
-    maxY: botY - (botY - topY) * 0.09,
-  };
-  const rightInnerBounds = {
-    minX: rightRect[0].x + (rightRect[1].x - rightRect[0].x) * 0.09,
-    maxX: rightRect[1].x - (rightRect[1].x - rightRect[0].x) * 0.09,
-    minY: topY + (botY - topY) * 0.09,
-    maxY: botY - (botY - topY) * 0.09,
-  };
-  const leftCenter: Vec = {
-    x: (leftRect[0].x + leftRect[1].x) / 2,
-    y: (topY + botY) / 2,
-  };
-  const midCenterX = (midRect[0].x + midRect[1].x) / 2;
-  const rightCenter: Vec = {
-    x: (rightRect[0].x + rightRect[1].x) / 2,
-    y: (topY + botY) / 2,
-  };
-
   // Central corridor: vertical interception line on x = midCenterX (equidistant in height y),
   // while lateral rectangles keep their tactical staggered possession & pressing structures.
   const corridorLineY = (idx: number, total: number, shiftY: number): number => {
@@ -1746,14 +2102,24 @@ function buildThreeRectanglesCorridorFrames(
     };
   };
 
-  const holderSeq: Array<{ zone: 'left' | 'right'; idx: number }> = [
-    { zone: 'left', idx: 0 },
-    { zone: 'left', idx: 1 % countLeft },
-    { zone: 'left', idx: Math.min(countLeft - 1, 2) },
-    { zone: 'right', idx: 0 },
-    { zone: 'right', idx: 1 % countRight },
-    { zone: 'right', idx: Math.min(countRight - 1, 2) },
-  ];
+  const startOnRight = explicitSpec?.initialBallTeam === rightTeam;
+  const holderSeq: Array<{ zone: 'left' | 'right'; idx: number }> = startOnRight
+    ? [
+        { zone: 'right', idx: 0 },
+        { zone: 'right', idx: 1 % countRight },
+        { zone: 'right', idx: Math.min(countRight - 1, 2) },
+        { zone: 'left', idx: 0 },
+        { zone: 'left', idx: 1 % countLeft },
+        { zone: 'left', idx: Math.min(countLeft - 1, 2) },
+      ]
+    : [
+        { zone: 'left', idx: 0 },
+        { zone: 'left', idx: 1 % countLeft },
+        { zone: 'left', idx: Math.min(countLeft - 1, 2) },
+        { zone: 'right', idx: 0 },
+        { zone: 'right', idx: 1 % countRight },
+        { zone: 'right', idx: Math.min(countRight - 1, 2) },
+      ];
 
   const snapshots: Snapshot[] = holderSeq.map((step, k) => {
     const players = new Map<string, Vec>();
@@ -1798,10 +2164,10 @@ function buildThreeRectanglesCorridorFrames(
     const shiftY = clampNum((prelimBall.y - (topY + botY) / 2) * 0.2, -5, 5);
 
     if (k < 3 || corridorIds.length === 0) {
-      const targetBounds = k < 3 ? leftInnerBounds : rightInnerBounds;
-      const targetBases = k < 3 ? leftPressBases : rightPressBases;
+      const targetBounds = activeLeft ? leftInnerBounds : rightInnerBounds;
+      const targetBases = activeLeft ? leftPressBases : rightPressBases;
       pressIds.forEach((id, i) => {
-        const base = targetBases[i] ?? (k < 3 ? leftCenter : rightCenter);
+        const base = targetBases[i] ?? (activeLeft ? leftCenter : rightCenter);
         players.set(id, pressTowardBall(base, i, prelimBall, targetBounds));
       });
       corridorIds.forEach((id, i) => {
@@ -1813,15 +2179,17 @@ function buildThreeRectanglesCorridorFrames(
       if (!spec.hasExplicitExterior) {
         separateInsideBounds(
           players,
-          k < 3 ? [...leftIds, ...pressIds] : [...rightIds, ...pressIds],
+          activeLeft ? [...leftIds, ...pressIds] : [...rightIds, ...pressIds],
           targetBounds,
           4.8
         );
       }
     } else {
+      const targetBounds = activeLeft ? leftInnerBounds : rightInnerBounds;
+      const targetBases = activeLeft ? leftPressBases : rightPressBases;
       corridorIds.forEach((id, i) => {
-        const base = rightPressBases[i] ?? rightCenter;
-        players.set(id, pressTowardBall(base, i, prelimBall, rightInnerBounds));
+        const base = targetBases[i] ?? (activeLeft ? leftCenter : rightCenter);
+        players.set(id, pressTowardBall(base, i, prelimBall, targetBounds));
       });
       pressIds.forEach((id, i) => {
         players.set(
@@ -1830,7 +2198,12 @@ function buildThreeRectanglesCorridorFrames(
         );
       });
       if (!spec.hasExplicitExterior) {
-        separateInsideBounds(players, [...rightIds, ...corridorIds], rightInnerBounds, 4.8);
+        separateInsideBounds(
+          players,
+          activeLeft ? [...leftIds, ...corridorIds] : [...rightIds, ...corridorIds],
+          targetBounds,
+          4.8
+        );
       }
     }
 
@@ -1860,23 +2233,7 @@ function buildThreeRectanglesCorridorFrames(
     return { players, balls: [{ ...realBallPos }] };
   });
 
-  const equipment: PitchEquipment[] = [];
-  allRects.forEach((rect, rIdx) => {
-    rect.forEach((pt, vIdx) => {
-      equipment.push({
-        id: `ai-rondo-cone-${rIdx}-${vIdx}`,
-        tipo: rIdx === 1 ? 'plato' : 'cono',
-        x: Number(pt.x.toFixed(2)),
-        y: Number(pt.y.toFixed(2)),
-        color: rIdx === 1 ? '#facc15' : '#f97316',
-        rotation: 0,
-        scale: 0.8,
-      });
-    });
-  });
-
-  const zoneColors = ['#38bdf8', '#facc15', '#38bdf8'];
-  const zoneLabels = ['Zona Izquierda', 'Pasillo Central', 'Zona Derecha'];
+  const equipment = buildThreeRectEquipment();
 
   const frames: AnimationFrame[] = snapshots.map((snap, k) => {
     const jugadores: PitchPlayer[] = orderedIds.map((id) => {

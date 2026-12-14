@@ -423,6 +423,16 @@ export function findMatchingModelPattern(
     .trim();
   if (!rawPrompt) return null;
 
+  // Never inject build-out Model Patterns ⭐ when the prompt explicitly asks for a multizone /
+  // corridor reduced game (e.g. "3 rectángulos", "3 zonas", "pasillo central", "multizona", "dividido en")
+  if (
+    /\b(?:(?:3|tres)\s+rectangulos?|(?:3|tres)\s+zonas?|pasillo\s+(?:vertical\s+)?central|multizona|dividid[oa]\s+en)\b/.test(
+      rawPrompt
+    )
+  ) {
+    return null;
+  }
+
   const promptTokens = new Set(normalizeKeywordTokens(rawPrompt));
   const explicitPersonalRef =
     /\b(?:mi\s+(?:salida|patron|estructura|modelo|sistema|presion)|patron\s+(?:guardado|modelo)|como\s+siempre)\b/.test(

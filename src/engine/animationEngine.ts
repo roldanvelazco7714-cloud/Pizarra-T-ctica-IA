@@ -1031,13 +1031,14 @@ function isHalfPitchSurfaceMode(mode: PitchMode): boolean {
 }
 
 /**
- * Bidirectional proportional coordinate remapper between Half-Pitch (Media Cancha / 5 Carriles)
- * and Full-Pitch (Fútbol 11 & Fútbol 9, smooth & 5-lane):
- * - Half -> Full: resets `isPitchFlipped = false` and maps `0..100` into left half `0..50`
- *   (`x_full = (100 - x_half) * 0.5` when `!wasFlipped`, or `x_full = x_half * 0.5` when `wasFlipped`),
- *   keeping vertical `Y` coordinates of the 5 lanes intact.
- * - Full -> Half: sets `isPitchFlipped = false` and projects left half `0..50` back to `0..100`
- *   (`x_half = 100 - x_full * 2`), preserving exact proportions on round-trip.
+ * Bidirectional calibrated multi-step coordinate remapper between Half-Pitch (`media` / `media_carriles`)
+ * and Full-Pitch (`f9`, `f11`, `f9_carriles`, `f11_carriles`), applied to ALL frames (`Paso 1..N`)
+ * and all entities while preserving vertical `Y` coordinates (including the 5 tactical lanes):
+ * - Half -> Full: maps useful half-pitch span (88 units from goal at 94 or 6 to midfield) to
+ *   left half of full pitch (`X = 6..52`), forcing `isPitchFlipped = false`.
+ * - Full -> Half: detects initiating half from Team A's GK or ball (`x_ref <= 52` vs `x_ref > 52`)
+ *   and projects proportionally back to `X = 6..94` (`isPitchFlipped = false`) without folding
+ *   advanced players onto the penalty box.
  */
 export function remapBoardStateForPitchModeChange(
   prev: BoardState,
@@ -1072,16 +1073,40 @@ export function remapBoardStateForPitchModeChange(
   }
 
   const wasFlipped = Boolean(prev.isPitchFlipped);
+
+  // For Full -> Half, detect which half initiates the action from Team A's GK or Frame 0 ball
+  let refInRightHalf = false;
+  if (isFullToHalf && prev.frames[0]) {
+    const f0 = prev.frames[0];
+    const gkA = f0.jugadores.find(
+      (p) =>
+        p.equipo === 'A' &&
+        p.rolEntidad !== 'staff' &&
+        (p.dorsal === 1 || (p.posicion && /^(?:POR|ARQ|GK)$/i.test(p.posicion.trim())))
+    );
+    const refX = gkA?.x ?? f0.pelotas[0]?.x ?? 25;
+    refInRightHalf = refX > 52;
+  }
+
   const mapX = (x: number): number => {
     if (isHalfToFull) {
-      const mapped = wasFlipped ? x * 0.5 : (100 - x) * 0.5;
-      return Number(clampNormX(mapped).toFixed(2));
+      const relX = wasFlipped
+        ? Math.max(0, (x - 6) / 88)
+        : Math.max(0, (94 - x) / 88);
+      const xFull = 6 + relX * 46;
+      return Number(clampNormX(xFull).toFixed(2));
     }
-    // Full -> Half (active left half 0..50 -> 0..100 with goal on right, isPitchFlipped = false)
-    const mapped = 100 - x * 2;
-    return Number(clampNormX(mapped).toFixed(2));
+    // Full -> Half (isPitchFlipped = false, real goal on right at X ≈ 94)
+    const relX = refInRightHalf
+      ? Math.min(1.02, Math.max(0, (94 - x) / 46))
+      : Math.min(1.02, Math.max(0, (x - 6) / 46));
+    const xHalf = Math.max(6, 94 - relX * 88);
+    return Number(clampNormX(xHalf).toFixed(2));
   };
-  const flipGoalOrientation = isFullToHalf || (isHalfToFull && !wasFlipped);
+
+  // Horizontal orientation flips when mapping right-goal half <-> left-half full
+  const flipGoalOrientation =
+    (isHalfToFull && !wasFlipped) || (isFullToHalf && !refInRightHalf);
 
   const mapZoneX = (z: PitchZone): PitchZone => {
     if (Array.isArray(z.points) && z.points.length > 0) {

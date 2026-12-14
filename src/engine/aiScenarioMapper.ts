@@ -1371,17 +1371,18 @@ export function compileAiScenarioToBoardState(
     : null;
 
   if (rondoBuild) {
-    // Replace AI-placed delimiters with exact figure vertices; keep goals & other gear
-    const keptEquipment = equipment.filter((eq) => eq.tipo !== 'cono' && eq.tipo !== 'plato');
+    // Replace AI-placed delimiters (and goals if rondoBuild provides exact end goals) with exact geometry
+    const rondoHasGoals = rondoBuild.equipment.some((eq) => eq.tipo === 'arco');
+    const keptEquipment = equipment.filter(
+      (eq) => eq.tipo !== 'cono' && eq.tipo !== 'plato' && (!rondoHasGoals || eq.tipo !== 'arco')
+    );
     equipment.length = 0;
     equipment.push(...keptEquipment);
-    if (allowedSet === null || allowedSet.has('cono') || allowedSet.has('plato')) {
-      equipment.push(
-        ...rondoBuild.equipment.filter(
-          (eq) => allowedSet === null || allowedSet.has(eq.tipo)
-        )
-      );
-    }
+    equipment.push(
+      ...rondoBuild.equipment.filter(
+        (eq) => allowedSet === null || allowedSet.has(eq.tipo)
+      )
+    );
   }
 
   const promptForMatrix = [
