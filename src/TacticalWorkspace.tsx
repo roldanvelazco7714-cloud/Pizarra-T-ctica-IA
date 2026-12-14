@@ -1234,9 +1234,13 @@ export function TacticalWorkspace() {
     setSelectedItem(null);
     setExternalDrag(null);
     setToolMode('mover');
-    setActiveModality('Fútbol 11');
     setProjectResetKey((k) => k + 1);
     setBoardState((prev) => {
+      if (prev.pitchMode === 'f9' || prev.pitchMode === 'f9_carriles') {
+        setActiveModality('Fútbol 9');
+      } else if (prev.pitchMode === 'f11' || prev.pitchMode === 'f11_carriles') {
+        setActiveModality('Fútbol 11');
+      }
       const pristine = createPristineBoardState(
         prev.teamAppearance,
         prev.pitchMode,

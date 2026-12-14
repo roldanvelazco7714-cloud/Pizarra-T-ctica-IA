@@ -111,6 +111,40 @@ export const DEFAULT_QUICK_TACTICAL_PARAMS = {
   selectedMaterials: ['Conos', 'Platos', 'Pelotas', 'Arcos móviles'] as string[],
 };
 
+export function resolveEspacioLabelFromPitchMode(mode: PitchMode): string {
+  switch (mode) {
+    case 'f11_carriles':
+      return 'Fútbol 11 (5 Carriles)';
+    case 'f9_carriles':
+      return 'Fútbol 9 (5 Carriles)';
+    case 'media':
+      return 'Media cancha';
+    case 'media_carriles':
+      return 'Media Cancha (5 Carriles)';
+    case 'area':
+      return 'Área + zona de finalización';
+    case 'liso':
+      return 'Campo liso';
+    case 'liso_pasillos_h':
+      return 'Campo liso - Pasillos horizontales';
+    case 'liso_pasillos_v':
+      return 'Campo liso - Pasillos verticales';
+    case 'f9':
+    case 'f11':
+    default:
+      return 'Cancha completa';
+  }
+}
+
+export function resolveModalityFromPitchMode(
+  mode: PitchMode,
+  fallback: CoachModalityOption = DEFAULT_QUICK_TACTICAL_PARAMS.modalidad
+): CoachModalityOption {
+  if (mode === 'f9' || mode === 'f9_carriles') return 'Fútbol 9';
+  if (mode === 'f11' || mode === 'f11_carriles') return 'Fútbol 11';
+  return fallback;
+}
+
 interface AiAssistantPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -328,13 +362,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
   const [showFilters, setShowFilters] = useState(true);
-  const [modalidad, setModalidad] = useState<CoachModalityOption>(
-    DEFAULT_QUICK_TACTICAL_PARAMS.modalidad
+  const [modalidad, setModalidad] = useState<CoachModalityOption>(() =>
+    resolveModalityFromPitchMode(pitchMode, DEFAULT_QUICK_TACTICAL_PARAMS.modalidad)
   );
   const [cantidadJugadores, setCantidadJugadores] = useState(
     DEFAULT_QUICK_TACTICAL_PARAMS.cantidadJugadores
   );
-  const [espacio, setEspacio] = useState(DEFAULT_QUICK_TACTICAL_PARAMS.espacio);
+  const [espacio, setEspacio] = useState(() => resolveEspacioLabelFromPitchMode(pitchMode));
   const [objetivoTactico, setObjetivoTactico] = useState(
     DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico
   );
@@ -397,17 +431,34 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const lastAiSnapshotRef = useRef<BoardState | null>(null);
   const stageTimersRef = useRef<number[]>([]);
 
+  // Unidirectional Boot & Top-Selector Sync: keep Espacio & Modalidad aligned with the active pitchMode
+  const lastSyncedPitchModeRef = useRef<PitchMode>(pitchMode);
+  useEffect(() => {
+    if (lastSyncedPitchModeRef.current === pitchMode) return;
+    lastSyncedPitchModeRef.current = pitchMode;
+    setEspacio(resolveEspacioLabelFromPitchMode(pitchMode));
+    if (pitchMode === 'f9' || pitchMode === 'f9_carriles') {
+      setModalidad('Fútbol 9');
+    } else if (pitchMode === 'f11' || pitchMode === 'f11_carriles') {
+      setModalidad('Fútbol 11');
+    }
+  }, [pitchMode]);
+
   useEffect(() => {
     if (projectResetKey <= 0) return;
-    setModalidad(DEFAULT_QUICK_TACTICAL_PARAMS.modalidad);
-    setEspacio(DEFAULT_QUICK_TACTICAL_PARAMS.espacio);
+    const syncedModality = resolveModalityFromPitchMode(
+      pitchMode,
+      DEFAULT_QUICK_TACTICAL_PARAMS.modalidad
+    );
+    setModalidad(syncedModality);
+    setEspacio(resolveEspacioLabelFromPitchMode(pitchMode));
     setLineasTrabajo(DEFAULT_QUICK_TACTICAL_PARAMS.lineasTrabajo);
     setCantidadJugadores(DEFAULT_QUICK_TACTICAL_PARAMS.cantidadJugadores);
     setObjetivoTactico(DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico);
     setSelectedMaterials([...DEFAULT_QUICK_TACTICAL_PARAMS.selectedMaterials]);
     setPrompt('');
-    onModalityChange?.(DEFAULT_QUICK_TACTICAL_PARAMS.modalidad);
-  }, [projectResetKey, onModalityChange]);
+    onModalityChange?.(syncedModality);
+  }, [projectResetKey, pitchMode, onModalityChange]);
 
   useEffect(() => {
     if (!externalProgression) return;

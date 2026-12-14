@@ -12,6 +12,7 @@ import {
   BoardState,
   PhysicalLoadRecord,
   PhysicalStatus,
+  PitchMode,
   PlayerPhysicalProfile,
   PreferredFoot,
   SavedExercise,
@@ -351,6 +352,19 @@ export function saveExerciseLibrary(exercises: SavedExercise[]): void {
   }
 }
 
+const VALID_PERSISTED_PITCH_MODES = new Set<PitchMode>([
+  'f11',
+  'f11_carriles',
+  'f9',
+  'f9_carriles',
+  'media',
+  'media_carriles',
+  'area',
+  'liso',
+  'liso_pasillos_h',
+  'liso_pasillos_v',
+]);
+
 export function loadBoardState(): BoardState {
   try {
     const parsed = safeJsonParse<BoardState | null>(
@@ -363,9 +377,13 @@ export function loadBoardState(): BoardState {
       parsed.frames.length > 0 &&
       parsed.teamAppearance
     ) {
+      const safePitchMode: PitchMode = VALID_PERSISTED_PITCH_MODES.has(parsed.pitchMode)
+        ? parsed.pitchMode
+        : INITIAL_BOARD_STATE.pitchMode;
       return migrateLegacyBoardState({
         ...INITIAL_BOARD_STATE,
         ...parsed,
+        pitchMode: safePitchMode,
         activeFrameIndex: Math.min(
           Math.max(0, parsed.activeFrameIndex || 0),
           parsed.frames.length - 1
