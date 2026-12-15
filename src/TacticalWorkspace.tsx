@@ -1114,7 +1114,17 @@ export function TacticalWorkspace() {
     setVideoExportProgress(0);
 
     try {
-      const cleanBoard = sanitizeBoardState(boardState);
+      const cleanBoard = sanitizeBoardState({
+        ...boardState,
+        frames: boardState.frames.map((frame, idx) => ({
+          ...frame,
+          paso: idx + 1,
+        })),
+      });
+      if (cleanBoard.frames.length === 0) {
+        throw new Error('No hay fotogramas activos en la línea de tiempo para exportar.');
+      }
+      const totalExportSteps = cleanBoard.frames.length;
       const exportCallbacks = {
         onFrameIndexSync: (idx: number) => {
           setExternalPreviewFrameIndex(idx);
@@ -1148,8 +1158,12 @@ export function TacticalWorkspace() {
       await consumeFeature('mp4');
       showToast(
         viewMode === '3d'
-          ? `Video 3D ${extension.toUpperCase()} exportado correctamente`
-          : `Video ${extension.toUpperCase()} exportado correctamente`
+          ? `Video 3D ${extension.toUpperCase()} exportado (${totalExportSteps} ${
+              totalExportSteps === 1 ? 'paso' : 'pasos'
+            })`
+          : `Video 2D ${extension.toUpperCase()} exportado (${totalExportSteps} ${
+              totalExportSteps === 1 ? 'paso' : 'pasos'
+            } · 60 FPS)`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error al exportar video';
@@ -1549,21 +1563,23 @@ export function TacticalWorkspace() {
 
             {/* Unified Field Selector Popover + Flip + 2D|3D + Static/Animation Work Mode Toggle */}
             <div className="flex-1 min-w-0 pl-0.5 sm:pl-2 flex items-center justify-start gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
-              <FieldSelectorPopover
-                value={boardState.pitchMode}
-                isPitchFlipped={Boolean(boardState.isPitchFlipped)}
-                showThirdsZones={Boolean(boardState.showThirdsZones)}
-                onChange={(mode: PitchMode) => {
-                  if (mode === 'f9' || mode === 'f9_carriles') {
-                    setActiveModality('Fútbol 9');
-                  } else if (mode === 'f11' || mode === 'f11_carriles') {
-                    setActiveModality('Fútbol 11');
-                  }
-                  setBoardState((prev) => remapBoardStateForPitchModeChange(prev, mode));
-                }}
-                onTogglePitchFlip={handleTogglePitchFlip}
-                onToggleThirdsZones={handleToggleThirdsZones}
-              />
+              <div data-tour-step="1" className="shrink-0">
+                <FieldSelectorPopover
+                  value={boardState.pitchMode}
+                  isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+                  showThirdsZones={Boolean(boardState.showThirdsZones)}
+                  onChange={(mode: PitchMode) => {
+                    if (mode === 'f9' || mode === 'f9_carriles') {
+                      setActiveModality('Fútbol 9');
+                    } else if (mode === 'f11' || mode === 'f11_carriles') {
+                      setActiveModality('Fútbol 11');
+                    }
+                    setBoardState((prev) => remapBoardStateForPitchModeChange(prev, mode));
+                  }}
+                  onTogglePitchFlip={handleTogglePitchFlip}
+                  onToggleThirdsZones={handleToggleThirdsZones}
+                />
+              </div>
 
               {isHalfOrAreaMode(boardState.pitchMode) && (
                 <button
@@ -1587,68 +1603,70 @@ export function TacticalWorkspace() {
                 </button>
               )}
 
-              <div
-                className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
-                title="Alternar visualización 2D / 3D en tiempo real"
-              >
-                <button
-                  type="button"
-                  onClick={() => setViewMode('2d')}
-                  aria-label="Vista táctica 2D"
-                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
-                    viewMode === '2d'
-                      ? 'bg-emerald-700 text-white shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
+              <div data-tour-step="3" className="shrink-0 flex items-center gap-1.5 sm:gap-2">
+                <div
+                  className="shrink-0 flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
+                  title="Alternar visualización 2D / 3D en tiempo real"
                 >
-                  2D
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedItem(null);
-                    setViewMode('3d');
-                  }}
-                  aria-label="Vista táctica 3D"
-                  className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
-                    viewMode === '3d'
-                      ? 'bg-indigo-700 text-white shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Box className="w-3 h-3" />
-                  <span>3D</span>
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('2d')}
+                    aria-label="Vista táctica 2D"
+                    className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold transition-all ${
+                      viewMode === '2d'
+                        ? 'bg-emerald-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    2D
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedItem(null);
+                      setViewMode('3d');
+                    }}
+                    aria-label="Vista táctica 3D"
+                    className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] md:min-h-[30px] px-2 py-1 rounded-lg text-[10px] md:text-[11px] font-extrabold flex items-center gap-1 transition-all ${
+                      viewMode === '3d'
+                        ? 'bg-indigo-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Box className="w-3 h-3" />
+                    <span>3D</span>
+                  </button>
+                </div>
 
-              <div
-                className="shrink-0 hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
-                title="Separación de Modos: Pizarra Estática (edición libre) vs Modo Animación (timeline)"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleSetBoardWorkMode('static')}
-                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
-                    boardWorkMode === 'static'
-                      ? 'bg-sky-700 text-white shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
+                <div
+                  className="shrink-0 hidden md:flex items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
+                  title="Separación de Modos: Pizarra Estática (edición libre) vs Modo Animación (timeline)"
                 >
-                  <PenTool className="w-3.5 h-3.5" />
-                  <span>Estática</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSetBoardWorkMode('animation')}
-                  className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
-                    boardWorkMode === 'animation'
-                      ? 'bg-emerald-700 text-white shadow'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Clapperboard className="w-3.5 h-3.5" />
-                  <span>Animación</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetBoardWorkMode('static')}
+                    className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                      boardWorkMode === 'static'
+                        ? 'bg-sky-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <PenTool className="w-3.5 h-3.5" />
+                    <span>Estática</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetBoardWorkMode('animation')}
+                    className={`shrink-0 whitespace-nowrap touch-manipulation px-2 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all ${
+                      boardWorkMode === 'animation'
+                        ? 'bg-emerald-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Clapperboard className="w-3.5 h-3.5" />
+                    <span>Animación</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1665,18 +1683,20 @@ export function TacticalWorkspace() {
             <span className="hidden lg:inline">Biblioteca</span>
           </button>
 
-          <ExportMenuPopover
-            viewMode={viewMode}
-            boardWorkMode={boardWorkMode}
-            framesCount={boardState.frames.length}
-            isExportingVideo={isExportingVideo}
-            videoExportProgress={videoExportProgress}
-            isExportingPptx={isExportingPptx}
-            onExportPng={handleExportPng}
-            onOpenPdfModal={() => setPdfModalOpen(true)}
-            onExportVideo={handleExportVideo}
-            onExportPptx={handleExportPptx}
-          />
+          <div data-tour-step="7" className="shrink-0">
+            <ExportMenuPopover
+              viewMode={viewMode}
+              boardWorkMode={boardWorkMode}
+              framesCount={boardState.frames.length}
+              isExportingVideo={isExportingVideo}
+              videoExportProgress={videoExportProgress}
+              isExportingPptx={isExportingPptx}
+              onExportPng={handleExportPng}
+              onOpenPdfModal={() => setPdfModalOpen(true)}
+              onExportVideo={handleExportVideo}
+              onExportPptx={handleExportPptx}
+            />
+          </div>
 
           <button
             type="button"
@@ -1746,6 +1766,7 @@ export function TacticalWorkspace() {
 
           <button
             type="button"
+            data-tour-fallback="5"
             onClick={() => setIsAiOpen((v) => !v)}
             aria-label="Abrir o cerrar Asistente Metodológico IA"
             title="Asistente Metodológico IA"
@@ -1764,29 +1785,31 @@ export function TacticalWorkspace() {
       {/* MAIN WORKSPACE */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* Left Tactical Toolbar */}
-        <LeftToolbar
-          toolMode={toolMode}
-          onSelectTool={handleSelectTool}
-          zoneShape={zoneShape}
-          onSelectZoneShape={setZoneShape}
-          drawColor={drawColor}
-          onSelectColor={setDrawColor}
-          shapeFillColor={shapeFillColor}
-          onSelectShapeFillColor={setShapeFillColor}
-          shapeStrokeColor={shapeStrokeColor}
-          onSelectShapeStrokeColor={setShapeStrokeColor}
-          shapeFillOpacity={shapeFillOpacity}
-          onChangeShapeFillOpacity={setShapeFillOpacity}
-          shapeStrokeStyle={shapeStrokeStyle}
-          onSelectShapeStrokeStyle={setShapeStrokeStyle}
-          activePlacementType={placementEquipment}
-          onSelectEquipmentForPlacement={handleSelectEquipmentForPlacement}
-          onAddEquipmentToCenter={handleTapEquipment}
-          onUndoDrawing={handleUndoDrawing}
-          onClearDrawings={handleClearDrawings}
-          onOpenSquadModal={handleOpenSquadModal}
-          onOpenFormationsModal={handleOpenFormationsModal}
-        />
+        <div data-tour-step="2" className="shrink-0 flex h-full">
+          <LeftToolbar
+            toolMode={toolMode}
+            onSelectTool={handleSelectTool}
+            zoneShape={zoneShape}
+            onSelectZoneShape={setZoneShape}
+            drawColor={drawColor}
+            onSelectColor={setDrawColor}
+            shapeFillColor={shapeFillColor}
+            onSelectShapeFillColor={setShapeFillColor}
+            shapeStrokeColor={shapeStrokeColor}
+            onSelectShapeStrokeColor={setShapeStrokeColor}
+            shapeFillOpacity={shapeFillOpacity}
+            onChangeShapeFillOpacity={setShapeFillOpacity}
+            shapeStrokeStyle={shapeStrokeStyle}
+            onSelectShapeStrokeStyle={setShapeStrokeStyle}
+            activePlacementType={placementEquipment}
+            onSelectEquipmentForPlacement={handleSelectEquipmentForPlacement}
+            onAddEquipmentToCenter={handleTapEquipment}
+            onUndoDrawing={handleUndoDrawing}
+            onClearDrawings={handleClearDrawings}
+            onOpenSquadModal={handleOpenSquadModal}
+            onOpenFormationsModal={handleOpenFormationsModal}
+          />
+        </div>
 
         {/* Center Pitch Area + Player Bars + Timeline */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-950 relative">
@@ -2166,43 +2189,45 @@ export function TacticalWorkspace() {
           />
 
           {/* Bottom Timeline Bar (Animation Mode) vs Static Free-Canvas Consolidation Bar (Directive 6) */}
-          {boardWorkMode === 'animation' ? (
-            <TimelineBar
-              frames={boardState.frames}
-              activeFrameIndex={displayFrameIndex}
-              isPlaying={isPlaying}
-              speed={speed}
-              smartPassingEnabled={smartPassingEnabled}
-              onToggleSmartPassing={() => setSmartPassingEnabled((v) => !v)}
-              onTogglePlay={handleTogglePlay}
-              onPrevFrame={handlePrevFrame}
-              onNextFrame={handleNextFrame}
-              onSelectFrame={handleSelectFrame}
-              onRecordFrame={handleRecordFrame}
-              onDeleteFrame={handleDeleteFrame}
-              onChangeSpeed={setSpeed}
-            />
-          ) : (
-            <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-2 py-1.5 md:px-3 md:py-2 flex items-center justify-between gap-2 z-20 text-[11px] md:text-xs">
-              <div className="flex items-center gap-1.5 md:gap-2 text-slate-300 min-w-0">
-                <PenTool className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 shrink-0" />
-                <span className="truncate">
-                  <strong className="text-white">Pizarra Estática:</strong>{' '}
-                  <span className="hidden sm:inline">diseña libremente sin generar fotogramas intermedios.</span>
-                  <span className="sm:hidden">edición libre</span>
-                </span>
+          <div data-tour-step="4" className="shrink-0 w-full">
+            {boardWorkMode === 'animation' ? (
+              <TimelineBar
+                frames={boardState.frames}
+                activeFrameIndex={displayFrameIndex}
+                isPlaying={isPlaying}
+                speed={speed}
+                smartPassingEnabled={smartPassingEnabled}
+                onToggleSmartPassing={() => setSmartPassingEnabled((v) => !v)}
+                onTogglePlay={handleTogglePlay}
+                onPrevFrame={handlePrevFrame}
+                onNextFrame={handleNextFrame}
+                onSelectFrame={handleSelectFrame}
+                onRecordFrame={handleRecordFrame}
+                onDeleteFrame={handleDeleteFrame}
+                onChangeSpeed={setSpeed}
+              />
+            ) : (
+              <div className="shrink-0 bg-slate-900 border-t border-slate-800 px-2 py-1.5 md:px-3 md:py-2 flex items-center justify-between gap-2 z-20 text-[11px] md:text-xs">
+                <div className="flex items-center gap-1.5 md:gap-2 text-slate-300 min-w-0">
+                  <PenTool className="w-3.5 h-3.5 md:w-4 md:h-4 text-sky-400 shrink-0" />
+                  <span className="truncate">
+                    <strong className="text-white">Pizarra Estática:</strong>{' '}
+                    <span className="hidden sm:inline">diseña libremente sin generar fotogramas intermedios.</span>
+                    <span className="sm:hidden">edición libre</span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSetBoardWorkMode('animation')}
+                  className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
+                >
+                  <Clapperboard className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Fijar Marco Inicial y Animar</span>
+                  <span className="sm:hidden">Animar</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleSetBoardWorkMode('animation')}
-                className="shrink-0 px-2.5 md:px-3 py-1 md:py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white font-bold flex items-center gap-1.5 shadow whitespace-nowrap touch-manipulation"
-              >
-                <Clapperboard className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Fijar Marco Inicial y Animar</span>
-                <span className="sm:hidden">Animar</span>
-              </button>
-            </div>
-          )}
+            )}
+          </div>
         </main>
 
         {/* Right Collapsible Multimodal AI Assistant Panel */}
@@ -2411,6 +2436,11 @@ export function TacticalWorkspace() {
       <OnboardingMissionsTour
         isOpen={isMissionsTourOpen}
         onClose={() => setIsMissionsTourOpen(false)}
+        onStepChange={(step) => {
+          if (step === 5 || step === 6) {
+            setIsAiOpen(true);
+          }
+        }}
       />
     </div>
   );

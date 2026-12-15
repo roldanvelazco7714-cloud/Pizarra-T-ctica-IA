@@ -1265,10 +1265,44 @@ export interface VideoExportCallbacks {
   onProgress?: (percent: number) => void;
 }
 
+export interface PreparedVideoTimeline {
+  snapshot: BoardState;
+  frames: AnimationFrame[];
+  segments: ReturnType<typeof buildPlaybackSegments>['segments'];
+  totalDurationMs: number;
+}
+
+/**
+ * Prepares a sanitized deep snapshot of the active board timeline, preserving
+ * every recorded frame (`frames.length`, 1..N) in exact order without truncating.
+ */
+export function prepareVideoExportTimeline(
+  boardState: BoardState,
+  speed: PlaybackSpeed
+): PreparedVideoTimeline {
+  const snapshot: BoardState = sanitizeBoardState(
+    JSON.parse(JSON.stringify(boardState)) as BoardState
+  );
+  const frames: AnimationFrame[] = snapshot.frames.map((frame, idx) => ({
+    ...frame,
+    paso: idx + 1,
+  }));
+  snapshot.frames = frames;
+
+  const { segments, totalDurationMs } = buildPlaybackSegments(
+    frames.length,
+    speed,
+    frames.map((f) => f.durationMs)
+  );
+
+  return { snapshot, frames, segments, totalDurationMs };
+}
+
 /**
  * Records the tactical board animation sequence from frame 0 through the final frame
- * at a smooth 60 FPS via continuous `requestAnimationFrame` interpolation on an isolated
- * offscreen high-resolution canvas, releasing all GPU/DOM buffers and MediaStream tracks cleanly.
+ * at a smooth 60 FPS via continuous `requestAnimationFrame` interpolation on a
+ * compositor-mounted high-resolution 2D canvas, releasing all GPU/DOM buffers and
+ * MediaStream tracks cleanly.
  */
 export async function exportBoardAnimationToVideo(
   boardState: BoardState,
@@ -1281,11 +1315,11 @@ export async function exportBoardAnimationToVideo(
     throw new Error('Tu navegador no soporta la API MediaRecorder para exportar video.');
   }
 
-  // Deep sanitized snapshot so concurrent UI edits or incomplete polygons cannot corrupt export
-  const snapshot: BoardState = sanitizeBoardState(
-    JSON.parse(JSON.stringify(boardState)) as BoardState
+  // Deep sanitized snapshot preserving ALL active timeline frames (e.g. 6/6 or up to 30)
+  const { snapshot, frames, segments, totalDurationMs } = prepareVideoExportTimeline(
+    boardState,
+    speed
   );
-  const frames = snapshot.frames;
   if (frames.length === 0) {
     throw new Error('No hay fotogramas para exportar.');
   }
@@ -1298,8 +1332,22 @@ export async function exportBoardAnimationToVideo(
   const canvas = document.createElement('canvas');
   canvas.width = CANVAS_W;
   canvas.height = CANVAS_H;
+  // Mount off-screen with non-zero compositor visibility so browsers flush frame 0 cleanly
+  canvas.style.position = 'fixed';
+  canvas.style.left = '-10000px';
+  canvas.style.top = '0px';
+  canvas.style.width = '16px';
+  canvas.style.height = '10px';
+  canvas.style.opacity = '0.01';
+  canvas.style.pointerEvents = 'none';
+  canvas.style.zIndex = '-1';
+  if (typeof document !== 'undefined' && document.body) {
+    document.body.appendChild(canvas);
+  }
+
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
+    canvas.remove();
     canvas.width = 0;
     canvas.height = 0;
     throw new Error('No se pudo inicializar el contexto gráfico 2D para grabar.');
@@ -1310,6 +1358,9 @@ export async function exportBoardAnimationToVideo(
   scratchCanvas.height = CANVAS_H;
   const scratchCtx = scratchCanvas.getContext('2d');
   const scratch = scratchCtx ? { canvas: scratchCanvas, ctx: scratchCtx } : undefined;
+
+  // Paint initial frame BEFORE capturing stream so frame 0 is guaranteed visible
+  renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch, avatarImages);
 
   const { mimeType, extension } = pickSupportedVideoMimeType();
   const stream = canvas.captureStream(60);
@@ -1337,18 +1388,29 @@ export async function exportBoardAnimationToVideo(
       };
     });
 
-    const { segments, totalDurationMs } = buildPlaybackSegments(
-      frames.length,
-      speed,
-      frames.map((f) => f.durationMs)
-    );
+    // Warm up 2 RAF paint cycles so the 2D canvas is fully composited before MediaRecorder starts
+    await new Promise<void>((resolve, reject) => {
+      let warmupLeft = 2;
+      const warmupTick = () => {
+        if (abortSignal?.aborted) {
+          reject(new Error('Grabación cancelada por el usuario.'));
+          return;
+        }
+        renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch, avatarImages);
+        warmupLeft -= 1;
+        if (warmupLeft <= 0) {
+          resolve();
+          return;
+        }
+        rafId = requestAnimationFrame(warmupTick);
+      };
+      rafId = requestAnimationFrame(warmupTick);
+    });
 
-    // Paint clean initial frame before starting recorder
-    renderInterpolatedBoard(ctx, snapshot, frames[0], frames[0], 0, 1, scratch, avatarImages);
     callbacks.onFrameIndexSync?.(0);
     callbacks.onProgress?.(0);
 
-    recorder.start();
+    recorder.start(100);
 
     await new Promise<void>((resolve, reject) => {
       const startTime = performance.now();
@@ -1447,6 +1509,13 @@ export async function exportBoardAnimationToVideo(
       rafId = requestAnimationFrame(tick);
     });
 
+    if (recorder.state === 'recording') {
+      try {
+        recorder.requestData();
+      } catch {
+        // Ignore if requestData is unsupported in current browser
+      }
+    }
     if (recorder.state !== 'inactive') {
       recorder.stop();
     }
@@ -1455,6 +1524,9 @@ export async function exportBoardAnimationToVideo(
     const finalMime = recorder.mimeType || mimeType || 'video/mp4';
     const resolvedExt: 'mp4' | 'webm' = finalMime.includes('webm') ? 'webm' : extension;
     const blob = new Blob(chunks, { type: finalMime });
+    if (blob.size === 0) {
+      throw new Error('No se capturaron datos de video 2D. Intenta nuevamente.');
+    }
     objectUrl = URL.createObjectURL(blob);
 
     const a = document.createElement('a');
@@ -1481,6 +1553,7 @@ export async function exportBoardAnimationToVideo(
     if (objectUrl) {
       URL.revokeObjectURL(objectUrl);
     }
+    canvas.remove();
     canvas.width = 0;
     canvas.height = 0;
     scratchCanvas.width = 0;
