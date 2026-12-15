@@ -1655,38 +1655,115 @@ export function anchoredScenarioToBaseGeminiScenario(anchored: AnchoredScenario)
 }
 
 /**
- * Updates an active variant in-place (when `targetVariantIndex >= 1` and exists) OR appends a new
- * variant cleanly underneath Base without ever overwriting the Base Exercise.
+ * Converts a fully compiled BoardState (e.g. deterministic rondoEngine 6-rondo 6-step output)
+ * into a locked GeminiScenario so both "Cargar en Pizarra" and PDF export render the exact
+ * processed geometry, pitchMode, cones, dashed lines, balls, and frames.
+ */
+export function boardStateToLockedGeminiScenario(
+  boardState: BoardState,
+  meta: { nombre: string; descripcion: string; tacticalPrompt?: string }
+): GeminiScenario {
+  const firstFrameZones = (boardState.frames[0]?.zonas || []).map((z) => ({
+    forma: z.forma,
+    x: z.x,
+    y: z.y,
+    width: z.width,
+    height: z.height,
+    ...(z.points ? { points: z.points } : {}),
+    color: z.strokeColor || z.fillColor || z.color,
+    fillOpacity: z.fillOpacity,
+  }));
+
+  return {
+    nombre: meta.nombre,
+    descripcion: meta.descripcion,
+    tipoCancha: boardState.pitchMode,
+    dividirEnTercios: Boolean(boardState.showThirdsZones),
+    anchoredVariantLock: true,
+    ...(meta.tacticalPrompt ? { tacticalPrompt: meta.tacticalPrompt } : {}),
+    zonasEnCancha: firstFrameZones,
+    materialesEnCancha: boardState.equipment.map((eq) => ({
+      tipo: eq.tipo,
+      x: eq.x,
+      y: eq.y,
+      color: eq.color,
+      ...(typeof eq.scale === 'number' ? { scale: eq.scale } : {}),
+      ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
+    })),
+    fotogramas: boardState.frames.slice(0, MAX_VARIANT_FRAMES).map((st, idx) => ({
+      paso: idx + 1,
+      ...(typeof st.durationMs === 'number' ? { duracionMs: st.durationMs } : {}),
+      jugadores: st.jugadores.map((j) => ({
+        id: j.id,
+        dorsal: j.dorsal,
+        nombre: j.nombre,
+        equipo: j.equipo,
+        ...(j.customColor ? { customColor: j.customColor } : {}),
+        ...(j.customTextColor ? { customTextColor: j.customTextColor } : {}),
+        ...(j.sigla ? { sigla: j.sigla } : {}),
+        ...(j.posicion ? { posicion: j.posicion } : {}),
+        ...(isGoalkeeperPlayer(j) ? { isGK: true } : {}),
+        x: j.x,
+        y: j.y,
+      })),
+      pelotas: st.pelotas.map((b) => ({ x: b.x, y: b.y })),
+      flechas: st.flechas
+        .filter(
+          (f) =>
+            f.tipo === 'pase' ||
+            f.tipo === 'movimiento' ||
+            f.tipo === 'linea_discontinua' ||
+            f.tipo === 'linea_continua'
+        )
+        .map((f) => ({
+          tipo: f.tipo as 'pase' | 'movimiento' | 'linea_discontinua' | 'linea_continua',
+          x1: f.x1,
+          y1: f.y1,
+          x2: f.x2,
+          y2: f.y2,
+          color: f.color,
+        })),
+      zonas: (st.zonas || []).map((z) => ({
+        forma: z.forma,
+        x: z.x,
+        y: z.y,
+        width: z.width,
+        height: z.height,
+        ...(z.points ? { points: z.points } : {}),
+        color: z.strokeColor || z.fillColor || z.color,
+        fillOpacity: z.fillOpacity,
+      })),
+      textos: st.textos || [],
+    })),
+  };
+}
+
+/**
+ * Enforces STRICTLY 2 unique cards when Base Anclada 🔒 is active:
+ * - `escenarios[0]`: Exact snapshot of the Anchored Base (preserving players, cones, frames, pitchMode).
+ * - `escenarios[1]`: 1 single resulting Variant updated in-place on every subsequent generation
+ *   (e.g. mutating "2 rondos" -> "6 rondos" in-place with zero duplicate or 3rd residual cards).
  */
 export function upsertVariantInExerciseResponse(
   existingResponse: GeminiExerciseResponse | null,
   variantResponse: GeminiExerciseResponse,
   anchored: AnchoredScenario,
-  targetVariantIndex: number | null,
-  userVariantInstruction?: string
+  _targetVariantIndex: number | null,
+  userVariantInstruction?: string,
+  precomputedVariantScenario?: GeminiScenario
 ): GeminiExerciseResponse {
-  const baseList: GeminiScenario[] =
-    existingResponse && existingResponse.escenarios.length > 0
-      ? [...existingResponse.escenarios]
-      : [anchoredScenarioToBaseGeminiScenario(anchored)];
-
-  const isInPlaceUpdate =
-    targetVariantIndex !== null &&
-    targetVariantIndex >= 1 &&
-    targetVariantIndex < baseList.length;
-
-  const variantNumber = isInPlaceUpdate ? targetVariantIndex : baseList.length;
+  const baseCard = anchoredScenarioToBaseGeminiScenario(anchored);
   const rawCandidate = variantResponse.escenarios[0];
-  const shieldedVariant = shieldVariantScenarioAgainstAnchor(
-    rawCandidate ?? anchoredScenarioToBaseGeminiScenario(anchored),
-    anchored,
-    variantNumber,
-    userVariantInstruction
-  );
+  const variantCard =
+    precomputedVariantScenario ??
+    shieldVariantScenarioAgainstAnchor(
+      rawCandidate ?? baseCard,
+      anchored,
+      1,
+      userVariantInstruction
+    );
 
-  const nextEscenarios = isInPlaceUpdate
-    ? baseList.map((item, idx) => (idx === targetVariantIndex ? shieldedVariant : item))
-    : [...baseList, shieldedVariant];
+  const nextEscenarios: GeminiScenario[] = [baseCard, variantCard];
 
   const mergedMetodologia = existingResponse
     ? {

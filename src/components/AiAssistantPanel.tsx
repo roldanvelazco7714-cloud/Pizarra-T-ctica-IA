@@ -57,12 +57,14 @@ import {
 } from '../engine/aiScenarioMapper';
 import {
   AnchoredScenario,
+  boardStateToLockedGeminiScenario,
   buildAnchoredVariantPrompt,
   captureAnchoredScenarioFromBoard,
   readAnchoredScenarioFromStorage,
   saveAnchoredScenarioToStorage,
   upsertVariantInExerciseResponse,
 } from '../engine/anchoredScenarioMemory';
+import { parseRondoRequest } from '../engine/rondoEngine';
 import {
   CoachProfileMemory,
   addCorrectedAntipatternToProfile,
@@ -1146,65 +1148,92 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setRetryStatus(null);
       setGenerationStage('Sincronizando secuencias...');
       if (activeVariantAnchor) {
-        const targetIndex = isEditingExistingVariant ? activeScenarioIndex : null;
+        // If the variant prompt explicitly requests a deterministic rondo/multizone geometric
+        // mutation (e.g. "2 rondos" -> "6 rondos"), compile it directly via rondoEngine.ts so
+        // scenarios[1] updates in-place with all real frames, cones, and pitchMode (e.g. Campo Liso).
+        let precomputedVariant: GeminiScenario | undefined;
+        const variantRondoSpec = parseRondoRequest(cleanPrompt);
+        if (variantRondoSpec) {
+          const rawCandidate = data.escenarios[0] ?? {
+            nombre: `Variante 1: ${cleanPrompt || activeVariantAnchor.title}`,
+            descripcion: cleanPrompt || `Variante sobre ${activeVariantAnchor.title}`,
+            tipoCancha: activeVariantAnchor.pitchType,
+            materialesEnCancha: [],
+            fotogramas: [],
+          };
+          const compiledRondoBoard = compileAiScenarioToBoardState(
+            {
+              ...rawCandidate,
+              tipoCancha: activeVariantAnchor.pitchType,
+              tacticalPrompt: cleanPrompt,
+              anchoredVariantLock: false,
+            },
+            {
+              activePitchMode: activeVariantAnchor.pitchType,
+              isPitchFlipped: activeVariantAnchor.isPitchFlipped,
+              tacticalPrompt: cleanPrompt,
+              teamAppearance,
+              coachProfile,
+            }
+          );
+          const rawName = (rawCandidate.nombre || cleanPrompt || activeVariantAnchor.title).trim();
+          const variantTitle = /^variante\b/i.test(rawName) ? rawName : `Variante: ${rawName}`;
+          precomputedVariant = boardStateToLockedGeminiScenario(compiledRondoBoard, {
+            nombre: variantTitle,
+            descripcion: rawCandidate.descripcion?.trim() || cleanPrompt || `Variante sobre ${activeVariantAnchor.title}`,
+            tacticalPrompt: cleanPrompt,
+          });
+        }
+
         const stackedResult = upsertVariantInExerciseResponse(
           result,
           data,
           activeVariantAnchor,
-          targetIndex,
-          cleanPrompt
+          1,
+          cleanPrompt,
+          precomputedVariant
         );
         setResult(stackedResult);
-        const totalVariants = Math.max(0, stackedResult.escenarios.length - 1);
-        setVariantCount(totalVariants);
-        const resultingIndex = isEditingExistingVariant
-          ? activeScenarioIndex
-          : stackedResult.escenarios.length - 1;
-        setActiveScenarioIndex(resultingIndex);
-        const generatedScenario = stackedResult.escenarios[resultingIndex];
+        setVariantCount(1);
+        setActiveScenarioIndex(1);
+        const generatedScenario = stackedResult.escenarios[1];
         if (generatedScenario) {
           lastAiSnapshotRef.current = compileAiScenarioToBoardState(generatedScenario, {
-            activePitchMode: pitchMode,
-            isPitchFlipped: Boolean(isPitchFlipped),
+            activePitchMode: activeVariantAnchor.pitchType,
+            isPitchFlipped: Boolean(activeVariantAnchor.isPitchFlipped),
             tacticalPrompt: cleanPrompt || undefined,
             teamAppearance,
             coachProfile,
           });
         }
         onResultGenerated?.(stackedResult);
-        showTimedToast(
-          isEditingExistingVariant
-            ? `Variante ${activeScenarioIndex} actualizada in-place`
-            : `Variante ${resultingIndex} agregada sobre la base anclada`
-        );
+        showTimedToast('Variante actualizada sobre la Base Anclada (2 escenarios únicos)');
       } else {
-        setResult(data);
+        const processedScenarios = data.escenarios.map((esc) => ({
+          ...applySpaceSelectionToScenario(esc, promptOverrides.espacio, promptOverrides.modalidad, {
+            currentPitchMode: pitchMode,
+            promptText: cleanPrompt || prompt,
+          }),
+          tacticalPrompt: cleanPrompt || prompt.trim() || esc.tacticalPrompt || undefined,
+        }));
+        const processedResult: GeminiExerciseResponse = {
+          ...data,
+          escenarios: processedScenarios,
+        };
+        setResult(processedResult);
         setActiveScenarioIndex(0);
-        if (data.escenarios[0]) {
-          const preparedFirst = {
-            ...applySpaceSelectionToScenario(data.escenarios[0], promptOverrides.espacio, promptOverrides.modalidad, {
-              currentPitchMode: pitchMode,
-              promptText: cleanPrompt || prompt,
-            }),
-            tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
-          };
-          lastAiSnapshotRef.current = compileAiScenarioToBoardState(preparedFirst, {
+        if (processedScenarios[0]) {
+          lastAiSnapshotRef.current = compileAiScenarioToBoardState(processedScenarios[0], {
             activePitchMode: pitchMode,
             isPitchFlipped: Boolean(isPitchFlipped),
-            tacticalPrompt: preparedFirst.tacticalPrompt,
+            tacticalPrompt: processedScenarios[0].tacticalPrompt,
             teamAppearance,
             coachProfile,
           });
         }
-        onResultGenerated?.(data);
-        if (uploadedVideo && data.escenarios.length > 0) {
-          onLoadScenario({
-            ...applySpaceSelectionToScenario(data.escenarios[0], promptOverrides.espacio, promptOverrides.modalidad, {
-              currentPitchMode: pitchMode,
-              promptText: cleanPrompt || prompt,
-            }),
-            tacticalPrompt: cleanPrompt || prompt.trim() || undefined,
-          });
+        onResultGenerated?.(processedResult);
+        if (uploadedVideo && processedScenarios.length > 0) {
+          onLoadScenario(processedScenarios[0]);
           showTimedToast('Secuencia del video cargada automáticamente en el Timeline');
         }
       }
@@ -2235,11 +2264,32 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     return;
                   }
                   const { exportGeminiResponseToPdf } = await import('../utils/exportPdf');
+                  // Compile every scenario through the EXACT same deterministic pipeline as "Cargar en Pizarra"
+                  // (including Base Anclada + rondoEngine.ts 6-rondo 6-step frames & real pitchMode)
+                  const precompiledBoards = result.escenarios.map((esc) => {
+                    const prepared = esc.anchoredVariantLock
+                      ? esc
+                      : {
+                          ...applySpaceSelectionToScenario(esc, espacio, modalidad, {
+                            currentPitchMode: pitchMode,
+                            promptText: esc.tacticalPrompt || prompt,
+                          }),
+                          tacticalPrompt: esc.tacticalPrompt || prompt.trim() || undefined,
+                        };
+                    return compileAiScenarioToBoardState(prepared, {
+                      activePitchMode: prepared.tipoCancha || pitchMode,
+                      isPitchFlipped: Boolean(isPitchFlipped),
+                      tacticalPrompt: prepared.tacticalPrompt,
+                      teamAppearance,
+                      coachProfile,
+                    });
+                  });
                   await exportGeminiResponseToPdf(
                     result,
                     teamAppearance,
                     playerPhotos,
-                    Boolean(isPitchFlipped)
+                    Boolean(isPitchFlipped),
+                    precompiledBoards
                   );
                   await consumeFeature('pdf');
                   showTimedToast('Ficha metodológica PDF descargada');

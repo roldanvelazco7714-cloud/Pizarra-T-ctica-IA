@@ -1267,8 +1267,8 @@ export interface VideoExportCallbacks {
 
 /**
  * Records the tactical board animation sequence from frame 0 through the final frame
- * at a locked 30fps on an isolated offscreen high-resolution canvas, releasing all
- * GPU/DOM buffers and MediaStream tracks cleanly on completion or cancellation.
+ * at a smooth 60 FPS via continuous `requestAnimationFrame` interpolation on an isolated
+ * offscreen high-resolution canvas, releasing all GPU/DOM buffers and MediaStream tracks cleanly.
  */
 export async function exportBoardAnimationToVideo(
   boardState: BoardState,
@@ -1312,16 +1312,15 @@ export async function exportBoardAnimationToVideo(
   const scratch = scratchCtx ? { canvas: scratchCanvas, ctx: scratchCtx } : undefined;
 
   const { mimeType, extension } = pickSupportedVideoMimeType();
-  const stream = canvas.captureStream(30);
+  const stream = canvas.captureStream(60);
   const recorderOptions: MediaRecorderOptions = {
-    videoBitsPerSecond: 6_000_000,
+    videoBitsPerSecond: 8_000_000,
     ...(mimeType ? { mimeType } : {}),
   };
 
   const recorder = new MediaRecorder(stream, recorderOptions);
   const chunks: BlobPart[] = [];
   let rafId = 0;
-  let flushTimerId = 0;
   let objectUrl: string | null = null;
 
   try {
@@ -1349,14 +1348,16 @@ export async function exportBoardAnimationToVideo(
     callbacks.onFrameIndexSync?.(0);
     callbacks.onProgress?.(0);
 
-    recorder.start(100);
+    recorder.start();
 
     await new Promise<void>((resolve, reject) => {
       const startTime = performance.now();
       let lastRenderTime = -Infinity;
       let lastSyncedFrame = 0;
       let lastReportedPct = 0;
-      const targetFrameIntervalMs = 1000 / 32; // slightly above 30Hz to keep captureStream(30) well-fed
+      // Continuous 60 FPS pacing (no 30Hz skipping; prevents over-rendering on 120Hz+ monitors)
+      const minFrameIntervalMs = 1000 / 62;
+      let tailFramesLeft = 0;
 
       const tick = (now: number) => {
         if (abortSignal?.aborted) {
@@ -1379,14 +1380,25 @@ export async function exportBoardAnimationToVideo(
             avatarImages
           );
           if (lastSyncedFrame !== lastIdx) {
+            lastSyncedFrame = lastIdx;
             callbacks.onFrameIndexSync?.(lastIdx);
           }
           callbacks.onProgress?.(100);
-          flushTimerId = window.setTimeout(resolve, 60);
+          // Flush 3 clean RAF frames at 60 FPS so MediaRecorder captures the final frame smoothly
+          if (tailFramesLeft === 0) {
+            tailFramesLeft = 3;
+          } else {
+            tailFramesLeft -= 1;
+            if (tailFramesLeft === 0) {
+              resolve();
+              return;
+            }
+          }
+          rafId = requestAnimationFrame(tick);
           return;
         }
 
-        if (now - lastRenderTime >= targetFrameIntervalMs) {
+        if (now - lastRenderTime >= minFrameIntervalMs) {
           lastRenderTime = now;
 
           let acc = 0;
@@ -1457,7 +1469,6 @@ export async function exportBoardAnimationToVideo(
     return { extension: resolvedExt, mimeType: finalMime };
   } finally {
     if (rafId) cancelAnimationFrame(rafId);
-    if (flushTimerId) window.clearTimeout(flushTimerId);
     if (recorder.state !== 'inactive') {
       try {
         recorder.stop();

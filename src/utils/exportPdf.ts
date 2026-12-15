@@ -91,6 +91,7 @@ export function scenarioToBoardState(
     activePitchMode: scenario.tipoCancha || 'f11',
     isPitchFlipped,
     showPlayerNames,
+    tacticalPrompt: scenario.tacticalPrompt,
     teamAppearance,
   });
 }
@@ -607,20 +608,30 @@ export async function exportGeminiResponseToPdf(
   response: GeminiExerciseResponse,
   teamAppearance: TeamAppearance = DEFAULT_TEAM_APPEARANCE,
   playerPhotos?: Readonly<Record<string, string>>,
-  isPitchFlipped = false
+  isPitchFlipped = false,
+  precompiledBoardStates?: ReadonlyArray<BoardState>
 ): Promise<void> {
-  const firstPitch = response.escenarios[0]?.tipoCancha || 'f11';
+  const compiledVariantes: PdfVariantItem[] = response.escenarios.map((esc, idx) => {
+    const boardState =
+      precompiledBoardStates?.[idx] ??
+      scenarioToBoardState(esc, teamAppearance, isPitchFlipped);
+    return {
+      nombre: esc.nombre,
+      descripcion: esc.descripcion,
+      boardState,
+    };
+  });
+  const firstPitch =
+    compiledVariantes[0]?.boardState.pitchMode ||
+    response.escenarios[0]?.tipoCancha ||
+    'f11';
   await exportTacticalMethodologyPdf({
     titulo: response.titulo,
     modalidadLabel: PITCH_NAMES[firstPitch],
     teamAppearance,
     playerPhotos,
     metodologia: response.metodologia,
-    variantes: response.escenarios.map((esc) => ({
-      nombre: esc.nombre,
-      descripcion: esc.descripcion,
-      boardState: scenarioToBoardState(esc, teamAppearance, isPitchFlipped),
-    })),
+    variantes: compiledVariantes,
   });
 }
 

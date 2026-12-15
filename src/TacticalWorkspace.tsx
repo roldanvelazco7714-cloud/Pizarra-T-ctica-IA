@@ -19,6 +19,7 @@ import {
   LogOut,
   FlipHorizontal2,
   Crown,
+  Compass,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -112,6 +113,10 @@ import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './componen
 import type { Pitch3DViewHandle } from './components/Pitch3DView';
 import { FieldSelectorPopover } from './components/FieldSelectorPopover';
 import { ExportMenuPopover } from './components/ExportMenuPopover';
+import {
+  OnboardingMissionsTour,
+  shouldAutoOpenOnboardingMissions,
+} from './components/OnboardingMissionsTour';
 import { EQUIPMENT_CATALOG } from './components/EquipmentSelectorPopover';
 import { PlayerDock } from './components/PlayerDock';
 import { JOKER_COLOR_PALETTE, JokerColorOption } from './components/JokersPopover';
@@ -261,6 +266,9 @@ export function TacticalWorkspace() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [isMissionsTourOpen, setIsMissionsTourOpen] = useState<boolean>(() =>
+    shouldAutoOpenOnboardingMissions()
+  );
   const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
   const [activeModality, setActiveModality] = useState<
     'Fútbol 11' | 'Fútbol 9' | 'Fútbol 7' | 'Fútbol 5'
@@ -1672,6 +1680,17 @@ export function TacticalWorkspace() {
 
           <button
             type="button"
+            onClick={() => setIsMissionsTourOpen(true)}
+            aria-label="Abrir Tour de las 7 Misiones"
+            title="Tour Guiado de las 7 Misiones"
+            className="shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2 md:px-2.5 py-1 md:py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px] md:text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+            <span className="hidden xl:inline">Misiones</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setNewProjectModalOpen(true)}
             disabled={isExportingVideo || isExportingPptx}
             aria-label="Crear Nuevo Proyecto y limpiar pizarra"
@@ -2388,6 +2407,11 @@ export function TacticalWorkspace() {
           />
         )}
       </Suspense>
+
+      <OnboardingMissionsTour
+        isOpen={isMissionsTourOpen}
+        onClose={() => setIsMissionsTourOpen(false)}
+      />
     </div>
   );
 }
