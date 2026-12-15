@@ -4,12 +4,15 @@ import {
   ChevronRight,
   Compass,
   CheckCircle2,
+  Sparkles,
   X,
 } from 'lucide-react';
 
 export const ONBOARDING_MISSIONS_STORAGE_KEY = 'ptia_onboarding_7_missions_done_v1';
+export const SAMPLE_MISSION_5_PROMPT =
+  'Rondo 4v1 en cuadrado sobre campo liso con 4 apoyos exteriores y 1 recuperador central';
 
-export type SpotlightPlacement = 'bottom' | 'top' | 'right' | 'left';
+export type SpotlightPlacement = 'bottom' | 'top' | 'right' | 'left' | 'corner-top-right';
 
 export interface OnboardingMissionStep {
   step: number;
@@ -18,6 +21,9 @@ export interface OnboardingMissionStep {
   description: string;
   tip: string;
   preferredPlacement: SpotlightPlacement;
+  targetSelectors: ReadonlyArray<string>;
+  accentSelectors?: ReadonlyArray<string>;
+  fallbackSelector?: string;
 }
 
 export const SEVEN_MISSIONS: ReadonlyArray<OnboardingMissionStep> = [
@@ -26,63 +32,82 @@ export const SEVEN_MISSIONS: ReadonlyArray<OnboardingMissionStep> = [
     title: 'Elige tu Superficie de Juego',
     subtitle: 'Selector superior "Campos" (2D y 3D)',
     description:
-      'Inicias en Fútbol 11 reglamentario. Desde "Campos" puedes alternar entre Fútbol 11, Fútbol 9, 5 Carriles, Media Cancha o Campo Liso sincronizados en 2D y 3D.',
+      'Haz clic en "Campos" para explorar Fútbol 11, Fútbol 9, 5 Carriles, Media Cancha o Campo Liso. Todo el menú desplegable queda visible y operativo en 2D y 3D.',
     tip: 'Tus cambios de superficie se guardan automáticamente para tu próxima sesión.',
-    preferredPlacement: 'bottom',
+    preferredPlacement: 'right',
+    targetSelectors: ['[data-tour-step="1"]'],
   },
   {
     step: 2,
-    title: 'Herramientas de Dibujo y Fichas',
-    subtitle: 'Barra lateral izquierda de herramientas tácticas',
+    title: 'Herramientas, Sistemas y Plantel',
+    subtitle: 'Barra lateral izquierda abierta con foco en Sistemas y Plantel',
     description:
-      'Traza líneas de pase, desmarques discontinuos, zonas sombreadas, coloca conos, platos, vallas o arcos móviles y accede a Sistemas Tácticos y Plantel.',
-    tip: 'Todos los elementos se arrastran con ratón o tacto en tablet y móvil.',
+      'Usa líneas de pase, desmarques, zonas y materiales. Abre "Sistemas" para cargar formaciones tácticas y "Plantel" para importar fichas individuales de jugadores y generar informes de Preparación Física (PF).',
+    tip: 'Puedes abrir Sistemas o Plantel ahora mismo sin cerrar el tour para comprobarlo.',
     preferredPlacement: 'right',
+    targetSelectors: ['[data-tour-step="2"]'],
+    accentSelectors: [
+      'button[title="Sistemas Tácticos y Creador Libre"]',
+      'button[title="Gestión de Plantel"]',
+    ],
   },
   {
     step: 3,
     title: 'Vistas 2D / 3D y Estática / Animación',
     subtitle: 'Conmutadores superiores de visualización y modo',
     description:
-      'Alterna en un clic entre pizarra 2D de precisión y estadio 3D interactivo, y elige entre Pizarra Estática (edición libre) o Modo Animación paso a paso.',
+      'Alterna libremente entre pizarra 2D de precisión y estadio 3D interactivo, y elige entre Pizarra Estática (edición libre) o Modo Animación paso a paso.',
     tip: 'En 3D puedes cambiar la cámara a Aérea, Tribuna o Ras de Césped.',
     preferredPlacement: 'bottom',
+    targetSelectors: ['[data-tour-step="3"]'],
   },
   {
     step: 4,
-    title: 'Anima tu Línea de Tiempo',
-    subtitle: 'Barra inferior: Pasos, Grabar Fotograma y Play',
+    title: 'Arrastra Equipos y Graba tu Animación',
+    subtitle: 'Equipo A + Equipo B (Rivales) + Cancha + Línea de Tiempo',
     description:
-      'Graba fotogramas (Paso 1, Paso 2, ..., hasta 30 pasos), ajusta la velocidad y reprodúcelos con interpolación fluida y Smart Pass automático.',
-    tip: 'Cada paso que grabes se exportará íntegro en tu PDF y en el Vídeo 2D a 60 FPS.',
-    preferredPlacement: 'top',
+      'Arrastra jugadores de Equipo A (arriba) y Equipo B / Rivales (abajo) sobre el campo, traza pases o movimientos y pulsa "+ Grabar Fotograma" para crear el Paso 2 y reproducir con Play.',
+    tip: 'Puedes grabar hasta 30 pasos con interpolación fluida y Smart Pass automático.',
+    preferredPlacement: 'corner-top-right',
+    targetSelectors: [
+      '[data-tour-step="4-teamA"]',
+      '[data-tour-step="4-pitch"]',
+      '[data-tour-step="4-teamB"]',
+      '[data-tour-step="4"]',
+    ],
   },
   {
     step: 5,
-    title: 'Asistente Metodológico IA',
-    subtitle: 'Panel derecho: Parámetros Tácticos Rápidos y Prompt',
+    title: 'Crea con IA y Entrena tus Reglas del DT',
+    subtitle: 'Asistente Metodológico IA · Guardar Patrón ⭐ y Corregir 👎',
     description:
-      'Describe tu tarea (rondos, salidas, presión alta o 3 rectángulos), ajusta modalidad y espacio, y personaliza tu metodología con Reglas del DT y Patrones Modelo ⭐.',
-    tip: 'Usa 👎 Corregir si deseas enseñar una prohibición táctica permanente a tu IA.',
+      'Escribe tu consigna o carga el ejemplo rápido y pulsa "Generar Ejercicio con IA". Luego usa "⭐ Guardar Patrón" para memorizar lo que te gustó o "👎 No es así / Corregir" para enseñar reglas permanentes a tu IA.',
+    tip: 'Tus patrones y prohibiciones quedan guardados como memoria exclusiva de tu metodología.',
     preferredPlacement: 'left',
+    targetSelectors: ['[data-tour-step="5-prompt"]', '[data-tour-step="5-dt-learning"]'],
+    accentSelectors: ['[data-tour-step="5-dt-learning"]'],
+    fallbackSelector: '[data-tour-step="5"], [data-tour-fallback="5"]',
   },
   {
     step: 6,
-    title: 'Candado de Base y Variantes 🔒',
+    title: 'Ancla tu Ejercicio Base y Crea 1 Variante 🔒',
     subtitle: 'Botón "Anclar ejercicio actual como Base"',
     description:
-      'Ancla el ejercicio activo del tablero como Base fija para generar y mutar una Variante táctica en vivo sin duplicar tarjetas ni perder tu diseño original.',
-    tip: 'Al anclar la base puedes pedir progresiones (ej. cambiar de 2 a 6 rondos o sumar comodines).',
+      'Activa el candado sobre el ejercicio recién creado para fijar su Base y pide una progresión (ej. sumar comodines o cambiar cantidad de rondos) para generar tu primera Variante en el sistema de 2 tarjetas únicas.',
+    tip: 'El candado protege siempre tu Base original mientras mutas la Variante en vivo.',
     preferredPlacement: 'left',
+    targetSelectors: ['[data-tour-step="6"]'],
+    fallbackSelector: '[data-tour-step="5"], [data-tour-fallback="5"]',
   },
   {
     step: 7,
-    title: 'Exporta PDF, PPTX y Vídeo 2D 60 FPS',
-    subtitle: 'Menú superior "Exportar"',
+    title: 'Exporta tu Ejercicio Terminado',
+    subtitle: 'Menú superior "Exportar" (PDF, PPTX y Vídeo 2D 60 FPS)',
     description:
-      'Descarga tu Ficha Metodológica PDF, diapositivas PPTX, imagen PNG en alta resolución o Vídeo 2D fluido a 60 FPS con todos los fotogramas de tu línea de tiempo.',
-    tip: 'Puedes volver a abrir este Tour Spotlight cuando quieras desde el botón "Misiones".',
-    preferredPlacement: 'bottom',
+      'Abre "Exportar" para descargar la Ficha Metodológica PDF o el Vídeo 2D a 60 FPS del ejercicio que acabas de crear antes de finalizar el tour.',
+    tip: 'Puedes relanzar estas 7 Misiones cuando quieras desde el botón "Misiones".',
+    preferredPlacement: 'left',
+    targetSelectors: ['[data-tour-step="7"]'],
   },
 ];
 
@@ -101,13 +126,12 @@ export interface SpotlightCardPosition {
 
 const VIEWPORT_MARGIN = 12;
 const SPOTLIGHT_GAP = 14;
-const DEFAULT_CARD_HEIGHT = 276;
+const DEFAULT_CARD_HEIGHT = 286;
 
 /**
  * Pure dynamic positioning calculator for the spotlight tooltip card.
- * Places the card adjacent to the highlighted control (preferred side first,
- * then fallback sides) and clamps strictly inside the visible viewport on
- * desktop, tablet, and mobile screens.
+ * Keeps dropdowns (Mission 1 "Campos" and Mission 7 "Exportar") completely clear
+ * by displacing the card laterally on PC & Tablet and clamping cleanly on Mobile.
  */
 export function computeSpotlightCardPosition(
   targetRect: SpotlightRect | null,
@@ -118,8 +142,29 @@ export function computeSpotlightCardPosition(
 ): SpotlightCardPosition {
   const safeVw = Math.max(300, viewportW);
   const safeVh = Math.max(360, viewportH);
-  const width = Math.min(372, Math.max(264, safeVw - VIEWPORT_MARGIN * 2));
+  const isCompactViewport = safeVw < 640;
+  const maxCardW = preferredPlacement === 'corner-top-right' && safeVw >= 640 ? 336 : 368;
+  const width = Math.min(maxCardW, Math.max(260, safeVw - VIEWPORT_MARGIN * 2));
   const estH = Math.min(cardHeight, safeVh - VIEWPORT_MARGIN * 2);
+
+  // Mission 4 (Multi-Spotlight): keep Team A, Pitch, Team B, and Timeline unobstructed
+  if (preferredPlacement === 'corner-top-right') {
+    const rawLeft = isCompactViewport
+      ? (safeVw - width) / 2
+      : safeVw - width - VIEWPORT_MARGIN - 4;
+    const rawTop = isCompactViewport ? VIEWPORT_MARGIN + 44 : 62;
+    return {
+      left: Math.min(
+        Math.max(VIEWPORT_MARGIN, Math.round(rawLeft)),
+        Math.max(VIEWPORT_MARGIN, Math.round(safeVw - width - VIEWPORT_MARGIN))
+      ),
+      top: Math.min(
+        Math.max(VIEWPORT_MARGIN, Math.round(rawTop)),
+        Math.max(VIEWPORT_MARGIN, Math.round(safeVh - estH - VIEWPORT_MARGIN))
+      ),
+      width,
+    };
+  }
 
   if (!targetRect || targetRect.width <= 0 || targetRect.height <= 0) {
     return {
@@ -134,18 +179,22 @@ export function computeSpotlightCardPosition(
   const targetCenterX = targetRect.left + targetRect.width / 2;
   const targetCenterY = targetRect.top + targetRect.height / 2;
 
-  const isCompactViewport = safeVw < 640;
-
-  const order: SpotlightPlacement[] = isCompactViewport
+  const order: Array<'bottom' | 'top' | 'right' | 'left'> = isCompactViewport
     ? preferredPlacement === 'top'
       ? ['top', 'bottom']
       : ['bottom', 'top']
     : (() => {
-        const all: SpotlightPlacement[] = ['bottom', 'top', 'right', 'left'];
-        return [preferredPlacement, ...all.filter((p) => p !== preferredPlacement)];
+        const all: Array<'bottom' | 'top' | 'right' | 'left'> = [
+          'bottom',
+          'top',
+          'right',
+          'left',
+        ];
+        const pref = preferredPlacement as 'bottom' | 'top' | 'right' | 'left';
+        return [pref, ...all.filter((p) => p !== pref)];
       })();
 
-  const fitsPlacement = (placement: SpotlightPlacement): boolean => {
+  const fitsPlacement = (placement: 'bottom' | 'top' | 'right' | 'left'): boolean => {
     if (placement === 'bottom') {
       return targetBottom + SPOTLIGHT_GAP + estH + VIEWPORT_MARGIN <= safeVh;
     }
@@ -170,11 +219,33 @@ export function computeSpotlightCardPosition(
     rawLeft = targetCenterX - width / 2;
     rawTop = targetRect.top - SPOTLIGHT_GAP - estH;
   } else if (chosen === 'right') {
-    rawLeft = targetRight + SPOTLIGHT_GAP;
-    rawTop = targetCenterY - estH / 2;
+    // For top-header controls (e.g. Mission 1 "Campos"), clear the full 440px dropdown footprint
+    // on PC (1440px) & Tablet (1024px) so the open dropdown and tour card never overlap.
+    if (targetRect.top < 80 && safeVw >= 900) {
+      const dropdownClearLeft = targetRect.left + 452;
+      rawLeft =
+        dropdownClearLeft + width + VIEWPORT_MARGIN <= safeVw
+          ? dropdownClearLeft
+          : targetRight + SPOTLIGHT_GAP;
+      rawTop = Math.max(64, targetRect.top);
+    } else {
+      rawLeft = targetRight + SPOTLIGHT_GAP;
+      rawTop = targetRect.top < 80 ? Math.max(64, targetRect.top) : targetCenterY - estH / 2;
+    }
   } else {
-    rawLeft = targetRect.left - SPOTLIGHT_GAP - width;
-    rawTop = targetCenterY - estH / 2;
+    // For top-header right controls (e.g. Mission 7 "Exportar"), clear the 340px right-aligned
+    // dropdown footprint on PC (1440px) & Tablet (1024px) so both stay 100% unobstructed.
+    if (targetRect.top < 80 && safeVw >= 900) {
+      const dropdownClearLeft = targetRight - 356 - width;
+      rawLeft =
+        dropdownClearLeft >= VIEWPORT_MARGIN
+          ? dropdownClearLeft
+          : targetRect.left - SPOTLIGHT_GAP - width;
+      rawTop = Math.max(64, targetRect.top);
+    } else {
+      rawLeft = targetRect.left - SPOTLIGHT_GAP - width;
+      rawTop = targetRect.top < 80 ? Math.max(64, targetRect.top) : targetCenterY - estH / 2;
+    }
   }
 
   // On narrow mobile screens where target is very tall (e.g. full-height AI drawer),
@@ -218,19 +289,42 @@ export function markOnboardingMissionsDismissed(): void {
   }
 }
 
+function clampRectToViewport(
+  rect: DOMRect,
+  vw: number,
+  vh: number
+): SpotlightRect | null {
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  const left = Math.max(2, Math.min(rect.left, vw - 4));
+  const top = Math.max(2, Math.min(rect.top, vh - 4));
+  const right = Math.min(vw - 2, rect.right);
+  const bottom = Math.min(vh - 2, rect.bottom);
+  if (right - left < 8 || bottom - top < 8) return null;
+  return {
+    left,
+    top,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
 interface OnboardingMissionsTourProps {
   isOpen: boolean;
   onClose: () => void;
   onStepChange?: (step: number) => void;
+  onInsertSamplePrompt?: (promptText: string) => void;
 }
 
 export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
   isOpen,
   onClose,
   onStepChange,
+  onInsertSamplePrompt,
 }) => {
   const [stepIdx, setStepIdx] = useState(0);
-  const [targetRect, setTargetRect] = useState<SpotlightRect | null>(null);
+  const [targetRects, setTargetRects] = useState<SpotlightRect[]>([]);
+  const [accentRects, setAccentRects] = useState<SpotlightRect[]>([]);
+  const [sampleLoadedFeedback, setSampleLoadedFeedback] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -240,70 +334,88 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
 
   const current = SEVEN_MISSIONS[stepIdx] ?? SEVEN_MISSIONS[0];
 
-  const findTargetElement = useCallback((step: number): HTMLElement | null => {
-    if (typeof document === 'undefined') return null;
-    const primary = document.querySelector<HTMLElement>(`[data-tour-step="${step}"]`);
-    if (primary) {
-      const r = primary.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) return primary;
-    }
-    const fallback = document.querySelector<HTMLElement>(`[data-tour-fallback="${step}"]`);
-    if (fallback) {
-      const r = fallback.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) return fallback;
-    }
-    return primary;
-  }, []);
-
-  const measureTarget = useCallback(
+  const measureTargets = useCallback(
     (scrollIntoViewIfNeeded = false) => {
-      if (!isOpen || typeof window === 'undefined') return;
-      setViewport({ w: window.innerWidth, h: window.innerHeight });
-
-      const el = findTargetElement(current.step);
-      if (!el) {
-        setTargetRect(null);
+      if (!isOpen || typeof window === 'undefined' || typeof document === 'undefined') {
         return;
       }
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setViewport({ w: vw, h: vh });
 
-      if (scrollIntoViewIfNeeded) {
-        const initialRect = el.getBoundingClientRect();
-        const isOutOfView =
-          initialRect.top < 8 ||
-          initialRect.bottom > window.innerHeight - 8 ||
-          initialRect.left < 8 ||
-          initialRect.right > window.innerWidth - 8;
-        if (isOutOfView) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+      const foundElements: HTMLElement[] = [];
+      for (const selector of current.targetSelectors) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            foundElements.push(el);
+          }
         }
       }
 
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        setTargetRect(null);
-        return;
+      if (foundElements.length === 0 && current.fallbackSelector) {
+        const fallbackEl = document.querySelector<HTMLElement>(current.fallbackSelector);
+        if (fallbackEl) {
+          const r = fallbackEl.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            foundElements.push(fallbackEl);
+          }
+        }
       }
 
-      // Clamp highlight box inside viewport so oversized containers stay crisp
-      const left = Math.max(2, Math.min(rect.left, window.innerWidth - 4));
-      const top = Math.max(2, Math.min(rect.top, window.innerHeight - 4));
-      const right = Math.min(window.innerWidth - 2, rect.right);
-      const bottom = Math.min(window.innerHeight - 2, rect.bottom);
+      if (scrollIntoViewIfNeeded && foundElements[0] && current.targetSelectors.length <= 2) {
+        const initialRect = foundElements[0].getBoundingClientRect();
+        const isOutOfView =
+          initialRect.top < 8 ||
+          initialRect.bottom > vh - 8 ||
+          initialRect.left < 8 ||
+          initialRect.right > vw - 8;
+        if (isOutOfView) {
+          foundElements[0].scrollIntoView({
+            behavior: 'smooth',
+            block: 'nearest',
+            inline: 'nearest',
+          });
+        }
+      }
 
-      setTargetRect({
-        left,
-        top,
-        width: Math.max(16, right - left),
-        height: Math.max(16, bottom - top),
-      });
+      const nextTargets: SpotlightRect[] = [];
+      for (const el of foundElements) {
+        const clamped = clampRectToViewport(el.getBoundingClientRect(), vw, vh);
+        if (clamped) nextTargets.push(clamped);
+      }
+      setTargetRects(nextTargets);
+
+      const nextAccents: SpotlightRect[] = [];
+      if (current.accentSelectors) {
+        for (const selector of current.accentSelectors) {
+          const el = document.querySelector<HTMLElement>(selector);
+          if (el) {
+            const clamped = clampRectToViewport(el.getBoundingClientRect(), vw, vh);
+            if (clamped) nextAccents.push(clamped);
+          }
+        }
+      }
+      setAccentRects(nextAccents);
     },
-    [current.step, findTargetElement, isOpen]
+    [current, isOpen]
   );
 
-  // Notify parent workspace when active step changes (e.g. to open AI drawer for steps 5 & 6)
+  // Mission 2: auto-expand LeftToolbar immediately on Tablet/Mobile if collapsed under "Herram."
   useEffect(() => {
     if (!isOpen) return;
+    setSampleLoadedFeedback(false);
     onStepChange?.(current.step);
+
+    if (current.step === 2 && typeof document !== 'undefined') {
+      const openToolsBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Abrir barra de herramientas tácticas"]'
+      );
+      if (openToolsBtn) {
+        openToolsBtn.click();
+      }
+    }
   }, [current.step, isOpen, onStepChange]);
 
   // Measure card height after render so vertical clamping is exact
@@ -313,41 +425,47 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
     if (h > 40) {
       setMeasuredCardH(Math.ceil(h));
     }
-  }, [isOpen, stepIdx, viewport.w]);
+  }, [isOpen, stepIdx, viewport.w, sampleLoadedFeedback]);
 
-  // Measure target rect on open/step change + retries for lazy-loaded panels + resize/scroll tracking
+  // Measure target rects on open/step change + retries for lazy-loaded panels + resize/scroll tracking
   useEffect(() => {
     if (!isOpen) {
-      setTargetRect(null);
+      setTargetRects([]);
+      setAccentRects([]);
       return;
     }
 
-    measureTarget(true);
+    measureTargets(true);
 
     const retryTimers = [
-      window.setTimeout(() => measureTarget(true), 80),
-      window.setTimeout(() => measureTarget(false), 260),
-      window.setTimeout(() => measureTarget(false), 520),
+      window.setTimeout(() => measureTargets(true), 80),
+      window.setTimeout(() => measureTargets(false), 260),
+      window.setTimeout(() => measureTargets(false), 540),
     ];
 
-    const handleViewportChange = () => measureTarget(false);
+    const handleViewportChange = () => measureTargets(false);
     window.addEventListener('resize', handleViewportChange);
     window.addEventListener('scroll', handleViewportChange, true);
 
-    let resizeObserver: ResizeObserver | null = null;
-    const el = findTargetElement(current.step);
-    if (el && typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => measureTarget(false));
-      resizeObserver.observe(el);
+    const observers: ResizeObserver[] = [];
+    if (typeof ResizeObserver !== 'undefined') {
+      for (const selector of current.targetSelectors) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) {
+          const ro = new ResizeObserver(() => measureTargets(false));
+          ro.observe(el);
+          observers.push(ro);
+        }
+      }
     }
 
     return () => {
       retryTimers.forEach((id) => window.clearTimeout(id));
       window.removeEventListener('resize', handleViewportChange);
       window.removeEventListener('scroll', handleViewportChange, true);
-      resizeObserver?.disconnect();
+      observers.forEach((ro) => ro.disconnect());
     };
-  }, [current.step, findTargetElement, isOpen, measureTarget]);
+  }, [current, isOpen, measureTargets]);
 
   if (!isOpen) return null;
 
@@ -360,52 +478,118 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
     onClose();
   };
 
+  const handleInsertSample = () => {
+    onInsertSamplePrompt?.(SAMPLE_MISSION_5_PROMPT);
+    setSampleLoadedFeedback(true);
+    window.setTimeout(() => measureTargets(false), 120);
+  };
+
+  const primaryRect = targetRects[0] ?? null;
   const cardPos = computeSpotlightCardPosition(
-    targetRect,
+    primaryRect,
     viewport.w,
     viewport.h,
     current.preferredPlacement,
     measuredCardH
   );
 
-  const pad = 5;
-  const spotlightStyle: React.CSSProperties | null = targetRect
-    ? {
-        left: Math.max(2, targetRect.left - pad),
-        top: Math.max(2, targetRect.top - pad),
-        width: Math.min(viewport.w - 4, targetRect.width + pad * 2),
-        height: Math.min(viewport.h - 4, targetRect.height + pad * 2),
-        boxShadow:
-          '0 0 0 9999px rgba(2, 6, 23, 0.72), 0 0 0 3px rgba(52, 211, 153, 0.95), 0 0 26px 6px rgba(16, 185, 129, 0.65)',
-      }
-    : null;
+  const pad = 4;
 
   return (
     <>
-      {/* Dimmed Backdrop / Spotlight Cutout Overlay */}
-      {spotlightStyle ? (
-        <div
-          aria-hidden="true"
-          data-tour-spotlight-ring={current.step}
-          className="fixed z-[60] rounded-xl border-2 border-emerald-400 pointer-events-none transition-all duration-300 ease-out"
-          style={spotlightStyle}
-        >
-          <span className="absolute -inset-1 rounded-xl border-2 border-emerald-300/80 animate-pulse pointer-events-none" />
-        </div>
-      ) : (
-        <div
-          aria-hidden="true"
-          className="fixed inset-0 z-[60] bg-slate-950/65 pointer-events-none transition-opacity duration-200"
-        />
-      )}
+      {/* Elevate open Campos/Exportar portal dropdowns and Sistemas/Plantel/PDF modals to z-[75] */}
+      <style>{`
+        div:has(> [aria-label="Selector de superficies de campo"]),
+        div:has(> [aria-label="Opciones de exportación"]),
+        [data-tour-elevated-modal="true"] > div {
+          z-index: 75 !important;
+        }
+      `}</style>
 
-      {/* Floating Positioned Mission Card */}
+      {/* Multi-Spotlight SVG Mask Backdrop (z-[60], pointer-events-none so real UI stays interactive) */}
+      <svg
+        aria-hidden="true"
+        data-tour-spotlight-backdrop={current.step}
+        className="fixed inset-0 w-full h-full z-[60] pointer-events-none"
+        width={viewport.w}
+        height={viewport.h}
+        viewBox={`0 0 ${viewport.w} ${viewport.h}`}
+        preserveAspectRatio="none"
+      >
+        <defs>
+          <mask id="ptia-tour-multi-spotlight-mask">
+            <rect x="0" y="0" width={viewport.w} height={viewport.h} fill="white" />
+            {targetRects.map((r, idx) => (
+              <rect
+                key={`cut-${idx}`}
+                x={Math.max(0, r.left - pad)}
+                y={Math.max(0, r.top - pad)}
+                width={Math.min(viewport.w, r.width + pad * 2)}
+                height={Math.min(viewport.h, r.height + pad * 2)}
+                rx="12"
+                ry="12"
+                fill="black"
+              />
+            ))}
+          </mask>
+        </defs>
+        <rect
+          x="0"
+          y="0"
+          width={viewport.w}
+          height={viewport.h}
+          fill="rgba(2, 6, 23, 0.70)"
+          mask="url(#ptia-tour-multi-spotlight-mask)"
+        />
+      </svg>
+
+      {/* Glowing Pulsing Spotlight Rings over every illuminated target */}
+      {targetRects.map((r, idx) => (
+        <div
+          key={`ring-${idx}`}
+          aria-hidden="true"
+          data-tour-spotlight-ring={`${current.step}-${idx}`}
+          className="fixed z-[61] rounded-xl border-2 border-emerald-400 pointer-events-none transition-all duration-300 ease-out"
+          style={{
+            left: Math.max(2, r.left - pad),
+            top: Math.max(2, r.top - pad),
+            width: Math.min(viewport.w - 4, r.width + pad * 2),
+            height: Math.min(viewport.h - 4, r.height + pad * 2),
+            boxShadow:
+              '0 0 0 2px rgba(52, 211, 153, 0.85), 0 0 22px 4px rgba(16, 185, 129, 0.55)',
+          }}
+        >
+          <span className="absolute -inset-1 rounded-xl border-2 border-emerald-300/75 animate-pulse pointer-events-none" />
+        </div>
+      ))}
+
+      {/* Secondary High-Contrast Accent Rings (e.g. Sistemas & Plantel in Misión 2, DT Learning in Misión 5) */}
+      {accentRects.map((r, idx) => (
+        <div
+          key={`accent-${idx}`}
+          aria-hidden="true"
+          data-tour-accent-ring={`${current.step}-${idx}`}
+          className="fixed z-[62] rounded-xl border-2 border-amber-300 pointer-events-none transition-all duration-300 ease-out"
+          style={{
+            left: Math.max(2, r.left - 3),
+            top: Math.max(2, r.top - 3),
+            width: Math.min(viewport.w - 4, r.width + 6),
+            height: Math.min(viewport.h - 4, r.height + 6),
+            boxShadow:
+              '0 0 0 2px rgba(251, 191, 36, 0.9), 0 0 18px 4px rgba(245, 158, 11, 0.65)',
+          }}
+        >
+          <span className="absolute -inset-1 rounded-xl border-2 border-amber-200/80 animate-pulse pointer-events-none" />
+        </div>
+      ))}
+
+      {/* Floating Positioned Mission Card (z-[65], strictly below z-[75] dropdowns & modals) */}
       <div
         ref={cardRef}
         role="dialog"
         aria-modal="false"
         aria-label="Tour Guiado de las 7 Misiones"
-        className="fixed z-[70] pointer-events-auto transition-all duration-300 ease-out"
+        className="fixed z-[65] pointer-events-auto transition-all duration-300 ease-out"
         style={{
           left: `${cardPos.left}px`,
           top: `${cardPos.top}px`,
@@ -464,6 +648,23 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
           <div className="px-3.5 py-3 space-y-2">
             <p className="text-[11px] font-bold text-sky-300">{current.subtitle}</p>
             <p className="text-xs text-slate-200 leading-relaxed">{current.description}</p>
+
+            {/* Mission 5 Quick-Action Sample Prompt Button */}
+            {current.step === 5 && onInsertSamplePrompt && (
+              <button
+                type="button"
+                onClick={handleInsertSample}
+                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors touch-manipulation"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>
+                  {sampleLoadedFeedback
+                    ? '✓ Consigna cargada — Pulsa "Generar Ejercicio con IA"'
+                    : 'Cargar consigna de ejemplo: Rondo 4v1'}
+                </span>
+              </button>
+            )}
+
             <div className="px-2.5 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-800/60 text-[11px] text-emerald-200">
               <strong className="font-bold">Consejo:</strong> {current.tip}
             </div>
@@ -488,7 +689,7 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
                 className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                <span>¡Empezar a Diseñar!</span>
+                <span>Finalizar Tour</span>
               </button>
             ) : (
               <button

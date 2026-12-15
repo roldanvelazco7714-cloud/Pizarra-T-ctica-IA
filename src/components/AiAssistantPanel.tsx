@@ -513,6 +513,10 @@ interface AiAssistantPanelProps {
     anchored: AnchoredScenario | null;
     restoreKey: number;
   } | null;
+  externalPromptDraft?: {
+    text: string;
+    seq: number;
+  } | null;
 }
 
 const VIDEO_INLINE_MAX_BYTES = 2.2 * 1024 * 1024;
@@ -700,9 +704,15 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onModalityChange,
   projectResetKey = 0,
   externalProgression,
+  externalPromptDraft,
 }) => {
   const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
+
+  useEffect(() => {
+    if (!externalPromptDraft?.text) return;
+    setPrompt(externalPromptDraft.text);
+  }, [externalPromptDraft]);
   const [showFilters, setShowFilters] = useState(true);
   const [modalidad, setModalidad] = useState<CoachModalityOption>(() =>
     resolveModalityFromPitchMode(pitchMode, DEFAULT_QUICK_TACTICAL_PARAMS.modalidad)
@@ -1798,7 +1808,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           </button>
 
           {/* Touch-friendly Learning Bar: ⭐ Guardar Patrón Modelo & 👎 No es así / Corregir */}
-          <div className="px-2.5 pb-2.5 pt-1 border-t border-slate-800/60 space-y-2">
+          <div data-tour-step="5-dt-learning" className="px-2.5 pb-2.5 pt-1 border-t border-slate-800/60 space-y-2">
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -2341,7 +2351,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         </div>
 
         {/* Prompt Input & Multimodal Attachments */}
-        <div className="space-y-2">
+        <div data-tour-step="5-prompt" className="space-y-2">
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}

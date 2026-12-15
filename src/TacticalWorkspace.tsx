@@ -269,6 +269,9 @@ export function TacticalWorkspace() {
   const [isMissionsTourOpen, setIsMissionsTourOpen] = useState<boolean>(() =>
     shouldAutoOpenOnboardingMissions()
   );
+  const [tourSamplePrompt, setTourSamplePrompt] = useState<{ text: string; seq: number } | null>(
+    null
+  );
   const [lastAiResult, setLastAiResult] = useState<GeminiExerciseResponse | null>(null);
   const [activeModality, setActiveModality] = useState<
     'Fútbol 11' | 'Fútbol 9' | 'Fútbol 7' | 'Fútbol 5'
@@ -1814,28 +1817,33 @@ export function TacticalWorkspace() {
         {/* Center Pitch Area + Player Bars + Timeline */}
         <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-slate-950 relative">
           {/* Top Bar: Titulares / Equipo A */}
-          <PlayerDock
-            variant="top"
-            pitchMode={boardState.pitchMode}
-            activeModality={activeModality}
-            squad={squad}
-            playersOnPitch={currentFrame.jugadores}
-            teamAppearance={boardState.teamAppearance}
-            showPlayerNames={Boolean(boardState.showPlayerNames)}
-            onToggleShowPlayerNames={handleToggleShowPlayerNames}
-            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
-            onStartDragPlayer={handleStartDragPlayer}
-            onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
-            onOpenSquadModal={handleOpenSquadModal}
-            activeJokerColor={activeJokerColor}
-            onChangeJokerColor={setActiveJokerColor}
-            onRecolorJokersOnPitch={handleRecolorJokersOnPitch}
-            onToggleJokerOnPitch={handleToggleJokerOnPitch}
-            onClearJokersFromPitch={handleClearJokersFromPitch}
-          />
+          <div data-tour-step="4-teamA" className="shrink-0 w-full">
+            <PlayerDock
+              variant="top"
+              pitchMode={boardState.pitchMode}
+              activeModality={activeModality}
+              squad={squad}
+              playersOnPitch={currentFrame.jugadores}
+              teamAppearance={boardState.teamAppearance}
+              showPlayerNames={Boolean(boardState.showPlayerNames)}
+              onToggleShowPlayerNames={handleToggleShowPlayerNames}
+              onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
+              onStartDragPlayer={handleStartDragPlayer}
+              onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
+              onOpenSquadModal={handleOpenSquadModal}
+              activeJokerColor={activeJokerColor}
+              onChangeJokerColor={setActiveJokerColor}
+              onRecolorJokersOnPitch={handleRecolorJokersOnPitch}
+              onToggleJokerOnPitch={handleToggleJokerOnPitch}
+              onClearJokersFromPitch={handleClearJokersFromPitch}
+            />
+          </div>
 
           {/* Central Tactical Pitch Container (2D SVG / Real-Time 3D WebGL) */}
-          <div className="flex-1 min-h-0 p-1.5 sm:p-2.5 flex items-center justify-center relative overflow-hidden">
+          <div
+            data-tour-step="4-pitch"
+            className="flex-1 min-h-0 p-1.5 sm:p-2.5 flex items-center justify-center relative overflow-hidden"
+          >
             {viewMode === '3d' ? (
               <Suspense
                 fallback={
@@ -2173,20 +2181,22 @@ export function TacticalWorkspace() {
           </div>
 
           {/* Bottom Bar: Suplentes / Equipo B / Rival */}
-          <PlayerDock
-            variant="bottom"
-            pitchMode={boardState.pitchMode}
-            activeModality={activeModality}
-            squad={squad}
-            playersOnPitch={currentFrame.jugadores}
-            teamAppearance={boardState.teamAppearance}
-            showPlayerNames={Boolean(boardState.showPlayerNames)}
-            onToggleShowPlayerNames={handleToggleShowPlayerNames}
-            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
-            onStartDragPlayer={handleStartDragPlayer}
-            onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
-            onOpenSquadModal={handleOpenSquadModal}
-          />
+          <div data-tour-step="4-teamB" className="shrink-0 w-full">
+            <PlayerDock
+              variant="bottom"
+              pitchMode={boardState.pitchMode}
+              activeModality={activeModality}
+              squad={squad}
+              playersOnPitch={currentFrame.jugadores}
+              teamAppearance={boardState.teamAppearance}
+              showPlayerNames={Boolean(boardState.showPlayerNames)}
+              onToggleShowPlayerNames={handleToggleShowPlayerNames}
+              onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
+              onStartDragPlayer={handleStartDragPlayer}
+              onTogglePlayerOnPitch={handleTogglePlayerOnPitch}
+              onOpenSquadModal={handleOpenSquadModal}
+            />
+          </div>
 
           {/* Bottom Timeline Bar (Animation Mode) vs Static Free-Canvas Consolidation Bar (Directive 6) */}
           <div data-tour-step="4" className="shrink-0 w-full">
@@ -2252,6 +2262,7 @@ export function TacticalWorkspace() {
               onModalityChange={setActiveModality}
               projectResetKey={projectResetKey}
               externalProgression={restoredProgression}
+              externalPromptDraft={tourSamplePrompt}
             />
           </Suspense>
         )}
@@ -2335,35 +2346,39 @@ export function TacticalWorkspace() {
       {/* MODALS (Lazy-loaded on open to minimize initial main-thread JS) */}
       <Suspense fallback={null}>
         {squadModalOpen && (
-          <SquadModal
-            isOpen={squadModalOpen}
-            onClose={() => setSquadModalOpen(false)}
-            squad={squad}
-            onUpdateSquad={handleUpdateSquad}
-            teamAppearance={boardState.teamAppearance}
-            onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
-              setBoardState((prev) => ({ ...prev, teamAppearance }))
-            }
-          />
+          <div data-tour-elevated-modal="true" className="relative z-[75]">
+            <SquadModal
+              isOpen={squadModalOpen}
+              onClose={() => setSquadModalOpen(false)}
+              squad={squad}
+              onUpdateSquad={handleUpdateSquad}
+              teamAppearance={boardState.teamAppearance}
+              onUpdateTeamAppearance={(teamAppearance: TeamAppearance) =>
+                setBoardState((prev) => ({ ...prev, teamAppearance }))
+              }
+            />
+          </div>
         )}
 
         {formationsModalOpen && (
-          <FormationsModal
-            isOpen={formationsModalOpen}
-            onClose={() => setFormationsModalOpen(false)}
-            pitchMode={boardState.pitchMode}
-            isPitchFlipped={Boolean(boardState.isPitchFlipped)}
-            showPlayerNames={Boolean(boardState.showPlayerNames)}
-            customSystems={customSystems}
-            playersOnPitch={currentFrame.jugadores}
-            onApplySystem={handleApplySystem}
-            onToggleShowPlayerNames={handleToggleShowPlayerNames}
-            onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
-            onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
-            onDeleteCustomSystem={(id) =>
-              setCustomSystems((prev) => prev.filter((s) => s.id !== id))
-            }
-          />
+          <div data-tour-elevated-modal="true" className="relative z-[75]">
+            <FormationsModal
+              isOpen={formationsModalOpen}
+              onClose={() => setFormationsModalOpen(false)}
+              pitchMode={boardState.pitchMode}
+              isPitchFlipped={Boolean(boardState.isPitchFlipped)}
+              showPlayerNames={Boolean(boardState.showPlayerNames)}
+              customSystems={customSystems}
+              playersOnPitch={currentFrame.jugadores}
+              onApplySystem={handleApplySystem}
+              onToggleShowPlayerNames={handleToggleShowPlayerNames}
+              onRemoveTeamFromPitch={handleRemoveTeamFromPitch}
+              onSaveCustomSystem={(sys) => setCustomSystems((prev) => [sys, ...prev])}
+              onDeleteCustomSystem={(id) =>
+                setCustomSystems((prev) => prev.filter((s) => s.id !== id))
+              }
+            />
+          </div>
         )}
 
         {libraryModalOpen && (
@@ -2383,14 +2398,16 @@ export function TacticalWorkspace() {
         )}
 
         {pdfModalOpen && (
-          <PdfExportModal
-            isOpen={pdfModalOpen}
-            onClose={() => setPdfModalOpen(false)}
-            boardState={boardState}
-            lastAiResult={lastAiResult}
-            playerPhotos={playerPhotos}
-            onExportSuccess={showToast}
-          />
+          <div data-tour-elevated-modal="true" className="relative z-[75]">
+            <PdfExportModal
+              isOpen={pdfModalOpen}
+              onClose={() => setPdfModalOpen(false)}
+              boardState={boardState}
+              lastAiResult={lastAiResult}
+              playerPhotos={playerPhotos}
+              onExportSuccess={showToast}
+            />
+          </div>
         )}
 
         {settingsModalOpen && (
@@ -2440,6 +2457,10 @@ export function TacticalWorkspace() {
           if (step === 5 || step === 6) {
             setIsAiOpen(true);
           }
+        }}
+        onInsertSamplePrompt={(text) => {
+          setIsAiOpen(true);
+          setTourSamplePrompt({ text, seq: Date.now() });
         }}
       />
     </div>
