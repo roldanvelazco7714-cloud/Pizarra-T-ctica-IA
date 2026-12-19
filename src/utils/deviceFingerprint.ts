@@ -4,6 +4,7 @@ export interface DeviceFingerprint {
   machineHash: string;
   deviceType: DeviceCategory;
   deviceName: string;
+  legacyMachineHash?: string | null;
 }
 
 export const DEVICE_CATEGORY_META: Readonly<
@@ -50,6 +51,7 @@ type CanonicalPlatform =
   | string;
 
 let cachedFingerprintPromise: Promise<DeviceFingerprint> | null = null;
+let cachedLegacyHashPromise: Promise<string | null> | null = null;
 
 function getExtendedNavigator(): NavigatorWithClientHints | null {
   if (typeof navigator === 'undefined') return null;
@@ -598,6 +600,181 @@ async function computeDeviceFingerprint(): Promise<DeviceFingerprint> {
 
 export function resetCachedDeviceFingerprint(): void {
   cachedFingerprintPromise = null;
+  cachedLegacyHashPromise = null;
+}
+
+function getLegacyNormalizedScreenMetrics(): {
+  screenMin: number;
+  screenMax: number;
+  colorDepth: number;
+  devicePixelRatio: number;
+} {
+  if (typeof window === 'undefined') {
+    return { screenMin: 0, screenMax: 0, colorDepth: 24, devicePixelRatio: 1 };
+  }
+
+  const rawWidth =
+    typeof window.screen?.width === 'number' && Number.isFinite(window.screen.width)
+      ? Math.max(0, Math.round(window.screen.width))
+      : 0;
+  const rawHeight =
+    typeof window.screen?.height === 'number' && Number.isFinite(window.screen.height)
+      ? Math.max(0, Math.round(window.screen.height))
+      : 0;
+
+  const screenMin = Math.min(rawWidth, rawHeight);
+  const screenMax = Math.max(rawWidth, rawHeight);
+  const colorDepth =
+    typeof window.screen?.colorDepth === 'number' &&
+    Number.isFinite(window.screen.colorDepth) &&
+    window.screen.colorDepth > 0
+      ? Math.round(window.screen.colorDepth)
+      : 24;
+  const dprRaw =
+    typeof window.devicePixelRatio === 'number' &&
+    Number.isFinite(window.devicePixelRatio) &&
+    window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+  const devicePixelRatio = Number(dprRaw.toFixed(2));
+
+  return { screenMin, screenMax, colorDepth, devicePixelRatio };
+}
+
+function getLegacyWebGLSignature(): { vendor: string; renderer: string } {
+  if (typeof document === 'undefined') {
+    return { vendor: 'unknown', renderer: 'unknown' };
+  }
+
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = (canvas.getContext('webgl') ||
+      canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null;
+    if (!gl) {
+      return { vendor: 'no-webgl', renderer: 'no-webgl' };
+    }
+
+    try {
+      const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+      const rawVendor = debugExt
+        ? gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL)
+        : gl.getParameter(gl.VENDOR);
+      const rawRenderer = debugExt
+        ? gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL)
+        : gl.getParameter(gl.RENDERER);
+
+      const normalize = (val: unknown, fallback: string): string =>
+        typeof val === 'string' && val.trim()
+          ? val.replace(/\s+/g, ' ').trim().toLowerCase()
+          : fallback;
+
+      return {
+        vendor: normalize(rawVendor, 'unknown-vendor'),
+        renderer: normalize(rawRenderer, 'unknown-renderer'),
+      };
+    } finally {
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    return { vendor: 'webgl-error', renderer: 'webgl-error' };
+  }
+}
+
+export interface LegacyHardwarePayloadInput {
+  screenMin: number;
+  screenMax: number;
+  colorDepth: number;
+  devicePixelRatio: number;
+  canonicalPlatform: CanonicalPlatform;
+  hardwareConcurrency: number;
+  deviceMemory: number | 'na';
+  timeZone: string;
+  language: string;
+  webglVendor: string;
+  webglRenderer: string;
+}
+
+/**
+ * Exact read-only v1 payload formula from commit 42441a15~1, used exclusively
+ * for silent 1-to-1 migration of previously authorized devices to v2-stable.
+ */
+export function buildLegacyFingerprintPayload(
+  input: LegacyHardwarePayloadInput
+): string {
+  return [
+    'v1',
+    input.screenMin,
+    input.screenMax,
+    input.colorDepth,
+    input.devicePixelRatio,
+    input.canonicalPlatform,
+    input.hardwareConcurrency,
+    input.deviceMemory,
+    input.timeZone,
+    input.language,
+    input.webglVendor,
+    input.webglRenderer,
+  ].join('|');
+}
+
+/**
+ * Computes the read-only legacy v1 device hash (from commit 42441a15~1) safely
+ * wrapped in try/catch so missing browser APIs (e.g. WebGL) can never break auth.
+ */
+export function getLegacyDeviceFingerprint(): Promise<string | null> {
+  if (!cachedLegacyHashPromise) {
+    cachedLegacyHashPromise = (async (): Promise<string | null> => {
+      try {
+        const nav = getExtendedNavigator();
+        const { screenMin, screenMax, colorDepth, devicePixelRatio } =
+          getLegacyNormalizedScreenMetrics();
+        const canonicalPlatform = getCanonicalPlatform();
+        const hardwareConcurrency =
+          nav &&
+          typeof nav.hardwareConcurrency === 'number' &&
+          Number.isFinite(nav.hardwareConcurrency)
+            ? nav.hardwareConcurrency
+            : 0;
+        const deviceMemory: number | 'na' =
+          nav &&
+          typeof nav.deviceMemory === 'number' &&
+          Number.isFinite(nav.deviceMemory)
+            ? nav.deviceMemory
+            : 'na';
+
+        let timeZone = 'unknown';
+        try {
+          timeZone =
+            Intl.DateTimeFormat().resolvedOptions().timeZone?.toLowerCase() ||
+            'unknown';
+        } catch {
+          timeZone = 'unknown';
+        }
+
+        const language = (nav?.language || 'unknown').trim().toLowerCase();
+        const webgl = getLegacyWebGLSignature();
+
+        const payload = buildLegacyFingerprintPayload({
+          screenMin,
+          screenMax,
+          colorDepth,
+          devicePixelRatio,
+          canonicalPlatform,
+          hardwareConcurrency,
+          deviceMemory,
+          timeZone,
+          language,
+          webglVendor: webgl.vendor,
+          webglRenderer: webgl.renderer,
+        });
+
+        return await sha256Hex(payload);
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return cachedLegacyHashPromise;
 }
 
 export function getDeviceFingerprint(): Promise<DeviceFingerprint> {

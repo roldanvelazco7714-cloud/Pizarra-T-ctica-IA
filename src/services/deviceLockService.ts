@@ -9,6 +9,7 @@ import { firebaseDb } from './firebaseClient';
 import {
   DeviceCategory,
   DeviceFingerprint,
+  getLegacyDeviceFingerprint,
 } from '../utils/deviceFingerprint';
 
 const USER_DEVICES_COLLECTION = 'user_devices';
@@ -139,6 +140,94 @@ export function computeUnlinkQuota(
   };
 }
 
+export type DeviceSlotTransitionOutcome =
+  | { action: 'register'; slot: DeviceSlot; nextDevices: UserDevicesDoc }
+  | { action: 'matched_stable'; slot: DeviceSlot; nextDevices: UserDevicesDoc }
+  | { action: 'matched_legacy_migrate'; slot: DeviceSlot; nextDevices: UserDevicesDoc }
+  | { action: 'blocked'; occupyingDevice: DeviceSlot };
+
+/**
+ * Pure decision function for evaluating a device login against an existing Firestore
+ * `UserDevicesDoc`:
+ * 1. Empty slot -> register with `fingerprint.machineHash`.
+ * 2. Fast path -> matches `fingerprint.machineHash` (stable v2).
+ * 3. Silent 1-to-1 migration -> matches `legacyMachineHash` (pre-42441a15 v1) ->
+ *    updates ONLY `[fingerprint.deviceType].machineHash` to `fingerprint.machineHash`
+ *    without touching the other 2 slots or `unlinkHistory`.
+ * 4. Otherwise -> blocked (`slot_occupied`).
+ */
+export function evaluateDeviceSlotTransition(
+  current: UserDevicesDoc,
+  fingerprint: DeviceFingerprint,
+  legacyMachineHash: string | null,
+  now = Date.now()
+): DeviceSlotTransitionOutcome {
+  const existingSlot = current[fingerprint.deviceType];
+
+  if (existingSlot === null) {
+    const newSlot: DeviceSlot = {
+      machineHash: fingerprint.machineHash,
+      deviceName: fingerprint.deviceName,
+      linkedAt: now,
+      lastActive: now,
+    };
+    return {
+      action: 'register',
+      slot: newSlot,
+      nextDevices: {
+        ...current,
+        [fingerprint.deviceType]: newSlot,
+      },
+    };
+  }
+
+  // Fast path: matches new stable v2 fingerprint
+  if (existingSlot.machineHash === fingerprint.machineHash) {
+    const updatedSlot: DeviceSlot = {
+      machineHash: existingSlot.machineHash,
+      deviceName: existingSlot.deviceName || fingerprint.deviceName,
+      linkedAt: existingSlot.linkedAt,
+      lastActive: Math.max(existingSlot.lastActive, now),
+    };
+    return {
+      action: 'matched_stable',
+      slot: updatedSlot,
+      nextDevices: {
+        ...current,
+        [fingerprint.deviceType]: updatedSlot,
+      },
+    };
+  }
+
+  // Silent 1-to-1 legacy migration: matches pre-42441a15 v1 fingerprint
+  if (
+    typeof legacyMachineHash === 'string' &&
+    legacyMachineHash.trim().length > 0 &&
+    existingSlot.machineHash === legacyMachineHash.trim()
+  ) {
+    const migratedSlot: DeviceSlot = {
+      machineHash: fingerprint.machineHash,
+      deviceName: existingSlot.deviceName || fingerprint.deviceName,
+      linkedAt: existingSlot.linkedAt,
+      lastActive: Math.max(existingSlot.lastActive, now),
+    };
+    return {
+      action: 'matched_legacy_migrate',
+      slot: migratedSlot,
+      nextDevices: {
+        ...current,
+        [fingerprint.deviceType]: migratedSlot,
+      },
+    };
+  }
+
+  // Different physical device in the same category — maintain strict security block
+  return {
+    action: 'blocked',
+    occupyingDevice: existingSlot,
+  };
+}
+
 export async function verifyAndRegisterDevice(
   uid: string,
   fingerprint: DeviceFingerprint
@@ -149,103 +238,129 @@ export async function verifyAndRegisterDevice(
 
   const db = firebaseDb;
   const devicesRef = doc(db, USER_DEVICES_COLLECTION, uid);
+  let cachedLegacyHash: string | null | undefined =
+    fingerprint.legacyMachineHash !== undefined
+      ? fingerprint.legacyMachineHash
+      : undefined;
+  let confirmedLegacyDoc: UserDevicesDoc | null = null;
 
-  return runTransaction(db, async (tx) => {
-    const snap = await tx.get(devicesRef);
-    const now = Date.now();
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(devicesRef);
+      const now = Date.now();
 
-    if (!snap.exists()) {
-      const newSlot: DeviceSlot = {
-        machineHash: fingerprint.machineHash,
-        deviceName: fingerprint.deviceName,
-        linkedAt: now,
-        lastActive: now,
-      };
-      const initialDoc: UserDevicesDoc = {
-        desktop: null,
-        tablet: null,
-        mobile: null,
-        unlinkHistory: [],
-        [fingerprint.deviceType]: newSlot,
-      };
+      if (!snap.exists()) {
+        const newSlot: DeviceSlot = {
+          machineHash: fingerprint.machineHash,
+          deviceName: fingerprint.deviceName,
+          linkedAt: now,
+          lastActive: now,
+        };
+        const initialDoc: UserDevicesDoc = {
+          desktop: null,
+          tablet: null,
+          mobile: null,
+          unlinkHistory: [],
+          [fingerprint.deviceType]: newSlot,
+        };
 
-      tx.set(devicesRef, {
-        ...initialDoc,
-        updatedAt: serverTimestamp(),
-      });
+        tx.set(devicesRef, {
+          ...initialDoc,
+          updatedAt: serverTimestamp(),
+        });
+
+        return {
+          allowed: true,
+          reason: 'registered',
+          devices: initialDoc,
+          fingerprint,
+        };
+      }
+
+      const current = normalizeUserDevicesDoc(snap.data());
+      const existingSlot = current[fingerprint.deviceType];
+
+      // Only compute legacy v1 hash lazily if slot is occupied and does NOT match stable v2
+      let legacyHashForCheck: string | null = null;
+      if (
+        existingSlot !== null &&
+        existingSlot.machineHash !== fingerprint.machineHash
+      ) {
+        if (cachedLegacyHash === undefined) {
+          cachedLegacyHash = await getLegacyDeviceFingerprint();
+        }
+        legacyHashForCheck = cachedLegacyHash;
+      }
+
+      const transition = evaluateDeviceSlotTransition(
+        current,
+        fingerprint,
+        legacyHashForCheck,
+        now
+      );
+
+      if (transition.action === 'register') {
+        tx.update(devicesRef, {
+          [fingerprint.deviceType]: transition.slot,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          allowed: true,
+          reason: 'registered',
+          devices: transition.nextDevices,
+          fingerprint,
+        };
+      }
+
+      if (transition.action === 'matched_stable') {
+        tx.update(devicesRef, {
+          [fingerprint.deviceType]: transition.slot,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          allowed: true,
+          reason: 'matched',
+          devices: transition.nextDevices,
+          fingerprint,
+        };
+      }
+
+      if (transition.action === 'matched_legacy_migrate') {
+        confirmedLegacyDoc = current;
+        // Silently migrate ONLY this device category's hash to stable v2 (never touches other 2 slots or unlinkHistory)
+        tx.update(devicesRef, {
+          [fingerprint.deviceType]: transition.slot,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          allowed: true,
+          reason: 'matched',
+          devices: transition.nextDevices,
+          fingerprint,
+        };
+      }
 
       return {
-        allowed: true,
-        reason: 'registered',
-        devices: initialDoc,
+        allowed: false,
+        reason: 'slot_occupied',
+        occupyingDevice: transition.occupyingDevice,
+        devices: current,
         fingerprint,
       };
-    }
-
-    const current = normalizeUserDevicesDoc(snap.data());
-    const existingSlot = current[fingerprint.deviceType];
-
-    // Case A: Empty category slot — automatically link this physical machine
-    if (existingSlot === null) {
-      const newSlot: DeviceSlot = {
-        machineHash: fingerprint.machineHash,
-        deviceName: fingerprint.deviceName,
-        linkedAt: now,
-        lastActive: now,
-      };
-      const nextDevices: UserDevicesDoc = {
-        ...current,
-        [fingerprint.deviceType]: newSlot,
-      };
-
-      tx.update(devicesRef, {
-        [fingerprint.deviceType]: newSlot,
-        updatedAt: serverTimestamp(),
-      });
-
-      return {
-        allowed: true,
-        reason: 'registered',
-        devices: nextDevices,
-        fingerprint,
-      };
-    }
-
-    // Case B: Same physical machine (Web or installed PWA) — refresh lastActive
-    if (existingSlot.machineHash === fingerprint.machineHash) {
-      const updatedSlot: DeviceSlot = {
-        machineHash: existingSlot.machineHash,
-        deviceName: existingSlot.deviceName || fingerprint.deviceName,
-        linkedAt: existingSlot.linkedAt,
-        lastActive: Math.max(existingSlot.lastActive, now),
-      };
-      const nextDevices: UserDevicesDoc = {
-        ...current,
-        [fingerprint.deviceType]: updatedSlot,
-      };
-
-      tx.update(devicesRef, {
-        [fingerprint.deviceType]: updatedSlot,
-        updatedAt: serverTimestamp(),
-      });
-
+    });
+  } catch (err) {
+    // If the device already matched via legacyHash and only the Firestore migration write failed
+    // due to a transient network error, NEVER block the authorized user.
+    if (confirmedLegacyDoc !== null) {
       return {
         allowed: true,
         reason: 'matched',
-        devices: nextDevices,
+        devices: confirmedLegacyDoc,
         fingerprint,
       };
     }
-
-    // Case C: Different physical device in the same category — block access
-    return {
-      allowed: false,
-      reason: 'slot_occupied',
-      occupyingDevice: existingSlot,
-      devices: current,
-      fingerprint,
-    };
-  });
+    throw err;
+  }
 }
 
 export function subscribeUserDevices(
@@ -303,10 +418,21 @@ export async function unlinkDevice(
       }
 
       const current = normalizeUserDevicesDoc(snap.data());
-      const callerAuthorized =
+      const callerSlotHash = currentFingerprint
+        ? current[currentFingerprint.deviceType]?.machineHash
+        : undefined;
+      let callerAuthorized =
         currentFingerprint !== null &&
-        current[currentFingerprint.deviceType]?.machineHash ===
-          currentFingerprint.machineHash;
+        callerSlotHash === currentFingerprint.machineHash;
+      if (!callerAuthorized && currentFingerprint !== null && callerSlotHash) {
+        const legacyHash =
+          currentFingerprint.legacyMachineHash !== undefined
+            ? currentFingerprint.legacyMachineHash
+            : await getLegacyDeviceFingerprint();
+        if (legacyHash && callerSlotHash === legacyHash) {
+          callerAuthorized = true;
+        }
+      }
 
       if (!callerAuthorized || !currentFingerprint) {
         return {
