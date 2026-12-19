@@ -3,8 +3,25 @@
 const GEMINI_VISION_MODEL_ID = 'gemini-3.5-flash';
 const GEMINI_FAST_MODEL_ID = 'gemini-3.5-flash-lite';
 const VISION_THINKING_BUDGET = 2048;
+const VISION_MAX_OUTPUT_TOKENS = 12288;
+const FAST_MAX_OUTPUT_TOKENS = 8192;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const FIREBASE_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
+
+const VALID_TEAM_IDS = new Set(['A', 'B', 'C', 'D', 'neutral']);
+const VALID_ARROW_TYPES = new Set(['pase', 'movimiento', 'curva_flecha', 'zigzag']);
+const ALL_PITCH_MODES = [
+  'f11',
+  'f11_carriles',
+  'f9',
+  'f9_carriles',
+  'media',
+  'media_carriles',
+  'area',
+  'liso',
+  'liso_pasillos_h',
+  'liso_pasillos_v',
+];
 
 const ALL_EQUIPMENT_TYPES = [
   'cono',
@@ -177,6 +194,7 @@ function resolveGeminiRouting(input, hasVisualInput) {
       model: GEMINI_VISION_MODEL_ID,
       fallbackModel: GEMINI_FAST_MODEL_ID,
       temperature: 0.2,
+      maxOutputTokens: VISION_MAX_OUTPUT_TOKENS,
       thinkingConfig: { thinkingBudget: VISION_THINKING_BUDGET },
       mode: 'vision',
     };
@@ -185,9 +203,30 @@ function resolveGeminiRouting(input, hasVisualInput) {
     model: GEMINI_FAST_MODEL_ID,
     fallbackModel: null,
     temperature: 0.5,
+    maxOutputTokens: FAST_MAX_OUTPUT_TOKENS,
     thinkingConfig: null,
     mode: 'fast',
   };
+}
+
+function normalizeTeamIdServer(rawEquipo) {
+  if (typeof rawEquipo !== 'string') return 'A';
+  const trimmed = rawEquipo.trim();
+  if (VALID_TEAM_IDS.has(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'neutral' || lower === 'n' || lower.startsWith('comodin') || lower.startsWith('comodín') || lower.startsWith('joker')) {
+    return 'neutral';
+  }
+  if (lower === 'b') return 'B';
+  if (lower === 'c') return 'C';
+  if (lower === 'd') return 'D';
+  return 'A';
+}
+
+function clampNormCoordServer(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return undefined;
+  return Math.round(Math.max(0, Math.min(100, num)) * 10) / 10;
 }
 
 function sanitizeAiPlayerLabel(equipo, dorsal) {
@@ -195,7 +234,11 @@ function sanitizeAiPlayerLabel(equipo, dorsal) {
     typeof dorsal === 'number' && Number.isFinite(dorsal)
       ? Math.max(1, Math.min(99, Math.round(dorsal)))
       : 1;
-  return equipo === 'B' ? `Rival ${numericDorsal}` : `Jugador ${numericDorsal}`;
+  if (equipo === 'neutral') return `Comodín ${Math.min(8, numericDorsal)}`;
+  if (equipo === 'B') return `Rival ${numericDorsal}`;
+  if (equipo === 'C') return `Equipo C ${numericDorsal}`;
+  if (equipo === 'D') return `Equipo D ${numericDorsal}`;
+  return `Jugador ${numericDorsal}`;
 }
 
 const SYSTEM_INSTRUCTION = `Eres un Director Metodológico y Entrenador UEFA Pro / CONMEBOL Pro especialista en Fútbol 11 y Fútbol 9.
@@ -240,7 +283,7 @@ PROTOCOLO OBLIGATORIO DE CALCO FIEL EN 2 FASES (VIDEO, BOCETO O DESCRIPCIÓN DET
 
 PROHIBICIÓN ABSOLUTA DE NOMBRES DE PUESTOS EN JUGADORES:
 - NUNCA escribas nombres de posiciones tácticas ("Mediocentro", "Lateral Der", "Lateral Izq", "Enganche", "Extremo", "Delantero", "Central", "Pivote", "Volante", "Arquero", "Portero", "Carrilero", "Interior", "DFC", "MCD", "MCO", etc.) en "jugadores[].nombre".
-- Cada jugador DEBE conservar exclusivamente su dorsal numérico (1..11) y etiqueta genérica limpia: "Jugador 1".."Jugador 11" para equipo "A", y "Rival 1".."Rival 11" para equipo "B".
+- Cada jugador DEBE conservar exclusivamente su dorsal numérico y etiqueta genérica limpia: "Jugador 1".."Jugador 11" para equipo "A", "Rival 1".."Rival 11" para equipo "B", "Equipo C <n>" para equipo "C", "Equipo D <n>" para equipo "D", y "Comodín 1".."Comodín 8" con equipo "neutral" y sigla "C1".."C8" para comodines/apoyos neutrales. Usa "equipo": "neutral" para comodines, "equipo": "C" / "D" si la imagen, el video o la consigna tiene 3 o 4 equipos, e "isGK": true para arqueros.
 
 CERO DUPLICACIÓN DE ACTIVOS FIJOS (MUY IMPORTANTE):
 - Las modalidades "f11", "f11_carriles", "f9", "media", "media_carriles" y "area" YA TIENEN ARCOS REGLAMENTARIOS FIJOS dibujados en sus líneas de fondo.
@@ -357,7 +400,7 @@ function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInv
             descripcion: { type: 'STRING' },
             tipoCancha: {
               type: 'STRING',
-              enum: ['f11', 'f11_carriles', 'f9', 'media', 'media_carriles', 'area', 'liso'],
+              enum: ALL_PITCH_MODES,
             },
             dividirEnTercios: {
               type: 'BOOLEAN',
@@ -402,9 +445,12 @@ function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInv
                         nombre: {
                           type: 'STRING',
                           description:
-                            'Etiqueta genérica obligatoria: "Jugador <dorsal>" para equipo A o "Rival <dorsal>" para equipo B. Prohibido usar nombres de puestos.',
+                            'Etiqueta genérica obligatoria: "Jugador <n>" (A), "Rival <n>" (B), "Equipo C <n>" (C), "Equipo D <n>" (D) o "Comodín <n>" (neutral). Prohibido usar nombres de puestos.',
                         },
-                        equipo: { type: 'STRING', enum: ['A', 'B'] },
+                        equipo: { type: 'STRING', enum: ['A', 'B', 'C', 'D', 'neutral'] },
+                        customColor: { type: 'STRING' },
+                        sigla: { type: 'STRING' },
+                        isGK: { type: 'BOOLEAN' },
                         x: { type: 'NUMBER' },
                         y: { type: 'NUMBER' },
                       },
@@ -427,11 +473,16 @@ function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInv
                     items: {
                       type: 'OBJECT',
                       properties: {
-                        tipo: { type: 'STRING', enum: ['pase', 'movimiento'] },
+                        tipo: {
+                          type: 'STRING',
+                          enum: ['pase', 'movimiento', 'curva_flecha', 'zigzag'],
+                        },
                         x1: { type: 'NUMBER' },
                         y1: { type: 'NUMBER' },
                         x2: { type: 'NUMBER' },
                         y2: { type: 'NUMBER' },
+                        cx: { type: 'NUMBER' },
+                        cy: { type: 'NUMBER' },
                         color: { type: 'STRING' },
                       },
                       required: ['tipo', 'x1', 'y1', 'x2', 'y2', 'color'],
@@ -536,6 +587,8 @@ function getPitchSurfaceDescription(pitchMode, goalSide) {
   switch (pitchMode) {
     case 'f9':
       return 'Fútbol 9 (f9): Campo adaptado. Arcos reglamentarios FIJOS YA PRESENTES en x=5.5 (izquierda, y:44.6..55.4) y x=94.5 (derecha, y:44.6..55.4). NO crear arcos en las líneas de fondo.';
+    case 'f9_carriles':
+      return 'Fútbol 9 (5 Carriles Tácticos, f9_carriles): Campo adaptado de Fútbol 9 con 4 líneas longitudinales discontinuas limpias sin etiquetas. Arcos reglamentarios FIJOS YA PRESENTES en x=5.5 (izquierda, y:44.6..55.4) y x=94.5 (derecha, y:44.6..55.4). NO crear arcos móviles encima de ellos.';
     case 'f11_carriles':
       return 'Fútbol 11 (5 Carriles Tácticos, f11_carriles): Campo completo con 4 líneas longitudinales discontinuas limpias sin etiquetas (2 carriles externos y 3 internos alineados al área grande). Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
     case 'media':
@@ -551,7 +604,9 @@ function getPitchSurfaceDescription(pitchMode, goalSide) {
         ? 'Área Grande / Pelota Parada (area, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈6.5, y:38.5..61.5). NO duplicar el arco.'
         : 'Área Grande / Pelota Parada (area, arco derecho): Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈93.5, y:38.5..61.5). NO duplicar el arco.';
     case 'liso':
-      return 'Campo Liso (liso): Superficie limpia sin arcos reglamentarios fijos; usa zonas ("zonasEnCancha"/"zonas") y materiales del inventario autorizado para delimitar.';
+    case 'liso_pasillos_h':
+    case 'liso_pasillos_v':
+      return `Campo Liso (${pitchMode}): Superficie limpia sin arcos reglamentarios fijos; usa zonas ("zonasEnCancha"/"zonas") y materiales del inventario autorizado para delimitar.`;
     case 'f11':
     default:
       return 'Fútbol 11 (f11): Campo completo. Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
@@ -560,7 +615,7 @@ function getPitchSurfaceDescription(pitchMode, goalSide) {
 
 function getFixedGoalAnchorsForServer(pitchMode, goalSide) {
   const flipped = goalSide === 'left';
-  if (pitchMode === 'f9') {
+  if (pitchMode === 'f9' || pitchMode === 'f9_carriles') {
     return [
       { lineX: 5.5, yMin: 44.62, yMax: 55.38, dedupRadiusX: 11, dedupMarginY: 16 },
       { lineX: 94.5, yMin: 44.62, yMax: 55.38, dedupRadiusX: 11, dedupMarginY: 16 },
@@ -588,7 +643,7 @@ function getFixedGoalAnchorsForServer(pitchMode, goalSide) {
       },
     ];
   }
-  if (pitchMode === 'liso') {
+  if (pitchMode === 'liso' || pitchMode === 'liso_pasillos_h' || pitchMode === 'liso_pasillos_v') {
     return [];
   }
   return [
@@ -631,6 +686,8 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
     if (wantsLanes) {
       if (pitchMode === 'media' || espacioLower.includes('media cancha')) {
         pitchMode = 'media_carriles';
+      } else if (pitchMode === 'f9') {
+        pitchMode = 'f9_carriles';
       } else if (pitchMode === 'f11') {
         pitchMode = 'f11_carriles';
       }
@@ -663,24 +720,75 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
       const sanitizedPlayers = Array.isArray(fg.jugadores)
         ? fg.jugadores.map((player, pIdx) => {
             if (!player || typeof player !== 'object') return player;
-            const equipo = player.equipo === 'B' ? 'B' : 'A';
+            const equipo = normalizeTeamIdServer(player.equipo);
             const rawDorsal = Number(player.dorsal);
             const dorsal =
               Number.isFinite(rawDorsal) && rawDorsal > 0
                 ? Math.max(1, Math.min(99, Math.round(rawDorsal)))
                 : Math.min(99, pIdx + 1);
-            return {
+            const cleanCustomColor =
+              typeof player.customColor === 'string' && player.customColor.trim()
+                ? player.customColor.trim().slice(0, 32)
+                : undefined;
+            const cleanSigla =
+              typeof player.sigla === 'string' && player.sigla.trim()
+                ? player.sigla.trim().slice(0, 6)
+                : equipo === 'neutral'
+                  ? `C${Math.min(8, dorsal)}`
+                  : undefined;
+            const outPlayer = {
               ...player,
               equipo,
               dorsal,
               nombre: sanitizeAiPlayerLabel(equipo, dorsal),
             };
+            if (cleanCustomColor) {
+              outPlayer.customColor = cleanCustomColor;
+            } else {
+              delete outPlayer.customColor;
+            }
+            if (cleanSigla) {
+              outPlayer.sigla = cleanSigla;
+            } else {
+              delete outPlayer.sigla;
+            }
+            if (player.isGK === true) {
+              outPlayer.isGK = true;
+            } else {
+              delete outPlayer.isGK;
+            }
+            return outPlayer;
           })
+        : [];
+      const sanitizedArrows = Array.isArray(fg.flechas)
+        ? fg.flechas
+            .filter((arrow) => arrow && typeof arrow === 'object')
+            .map((arrow) => {
+              const tipo =
+                typeof arrow.tipo === 'string' && VALID_ARROW_TYPES.has(arrow.tipo.trim())
+                  ? arrow.tipo.trim()
+                  : 'pase';
+              const cx = clampNormCoordServer(arrow.cx);
+              const cy = clampNormCoordServer(arrow.cy);
+              const outArrow = {
+                ...arrow,
+                tipo,
+              };
+              if (cx !== undefined && cy !== undefined) {
+                outArrow.cx = cx;
+                outArrow.cy = cy;
+              } else {
+                delete outArrow.cx;
+                delete outArrow.cy;
+              }
+              return outArrow;
+            })
         : [];
       return {
         ...fg,
         jugadores: sanitizedPlayers,
         pelotas: ballsAllowed && Array.isArray(fg.pelotas) ? fg.pelotas : [],
+        flechas: sanitizedArrows,
       };
     });
 
@@ -750,7 +858,7 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
 
   const coachRules =
     typeof input.coachMethodologyRules === 'string'
-      ? input.coachMethodologyRules.trim().slice(0, 1500)
+      ? input.coachMethodologyRules.trim().slice(0, 2900)
       : '';
 
   const dynamicLaneMatrix = buildDynamicLaneMatrixBlock(
@@ -874,6 +982,7 @@ async function callGeminiEndpoint({
   parts,
   responseSchema,
   temperature,
+  maxOutputTokens,
   thinkingConfig,
 }) {
   const endpoint = `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(
@@ -884,6 +993,10 @@ async function callGeminiEndpoint({
     responseMimeType: 'application/json',
     responseSchema,
     temperature,
+    maxOutputTokens:
+      typeof maxOutputTokens === 'number' && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0
+        ? Math.round(maxOutputTokens)
+        : FAST_MAX_OUTPUT_TOKENS,
   };
 
   if (thinkingConfig && typeof thinkingConfig === 'object') {
@@ -1006,6 +1119,7 @@ async function handler(req, res) {
         parts,
         responseSchema: primarySchema,
         temperature: routing.temperature,
+        maxOutputTokens: routing.maxOutputTokens,
         thinkingConfig: routing.thinkingConfig,
       });
       geminiRes = primaryAttempt.response;
@@ -1019,6 +1133,7 @@ async function handler(req, res) {
           parts,
           responseSchema: fallbackSchema,
           temperature: hasVisualInput ? 0.25 : 0.5,
+          maxOutputTokens: hasVisualInput ? VISION_MAX_OUTPUT_TOKENS : FAST_MAX_OUTPUT_TOKENS,
           thinkingConfig: null,
         });
         if (fallbackAttempt.response.ok || fallbackAttempt.data) {
