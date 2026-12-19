@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Compass,
   CheckCircle2,
+  Minus,
+  Plus,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -11,6 +13,14 @@ import {
 export const ONBOARDING_MISSIONS_STORAGE_KEY = 'ptia_onboarding_7_missions_done_v1';
 export const SAMPLE_MISSION_5_PROMPT =
   'Rondo 4v1 en cuadrado sobre campo liso con 4 apoyos exteriores y 1 recuperador central';
+
+/**
+ * Strictly identifies phone viewports (portrait or landscape) so desktop (>= 1024)
+ * and tablet (>= 640 && height >= 500) layouts remain 100% untouched.
+ */
+export function isMobileTourViewport(viewportW: number, viewportH: number): boolean {
+  return viewportW < 640 || viewportH < 500;
+}
 
 export type SpotlightPlacement = 'bottom' | 'top' | 'right' | 'left' | 'corner-top-right';
 
@@ -45,7 +55,10 @@ export const SEVEN_MISSIONS: ReadonlyArray<OnboardingMissionStep> = [
       'Usa líneas de pase, desmarques, zonas y materiales. Abre "Sistemas" para cargar formaciones tácticas y "Plantel" para importar fichas individuales de jugadores y generar informes de Preparación Física (PF).',
     tip: 'Puedes abrir Sistemas o Plantel ahora mismo sin cerrar el tour para comprobarlo.',
     preferredPlacement: 'right',
-    targetSelectors: ['[data-tour-step="2"]'],
+    targetSelectors: [
+      'aside[aria-label="Barra de herramientas tácticas"]',
+      '[data-tour-step="2"]',
+    ],
     accentSelectors: [
       'button[title="Sistemas Tácticos y Creador Libre"]',
       'button[title="Gestión de Plantel"]',
@@ -138,10 +151,65 @@ export function computeSpotlightCardPosition(
   viewportW: number,
   viewportH: number,
   preferredPlacement: SpotlightPlacement = 'bottom',
-  cardHeight = DEFAULT_CARD_HEIGHT
+  cardHeight = DEFAULT_CARD_HEIGHT,
+  stepNumber?: number
 ): SpotlightCardPosition {
   const safeVw = Math.max(300, viewportW);
-  const safeVh = Math.max(360, viewportH);
+  const safeVh = Math.max(300, viewportH);
+  const isMobileViewport = isMobileTourViewport(viewportW, viewportH);
+
+  // Mobile-Only compact card geometry (max-w-[275px]), leaving PC & Tablet 100% untouched
+  if (isMobileViewport) {
+    const mobileMargin = 8;
+    const isAiPanelStep = stepNumber === 5 || stepNumber === 6;
+    const maxMobileW = isAiPanelStep
+      ? Math.min(275, Math.max(196, Math.floor(safeVw * 0.43)))
+      : Math.min(275, Math.max(220, safeVw - mobileMargin * 2));
+    const estH = Math.min(cardHeight, safeVh - mobileMargin * 2);
+
+    // Missions 5 & 6 on mobile: compact card pinned bottom-left next to the 54vw right AI panel
+    if (isAiPanelStep) {
+      return {
+        left: mobileMargin,
+        top: Math.max(mobileMargin, Math.round(safeVh - estH - mobileMargin)),
+        width: maxMobileW,
+      };
+    }
+
+    // Mission 2 on mobile: keep left <aside> completely clear by pinning card right/bottom-right
+    if (stepNumber === 2) {
+      return {
+        left: Math.max(mobileMargin, Math.round(safeVw - maxMobileW - mobileMargin)),
+        top: Math.max(mobileMargin, Math.round(safeVh - estH - mobileMargin)),
+        width: maxMobileW,
+      };
+    }
+
+    // Mission 4 (Multi-Spotlight) or landscape phone: bottom-right compact corner to keep pitch & teams clear
+    if (preferredPlacement === 'corner-top-right' || safeVh < 500) {
+      return {
+        left: Math.max(mobileMargin, Math.round(safeVw - maxMobileW - mobileMargin)),
+        top: Math.max(mobileMargin, Math.round(safeVh - estH - mobileMargin)),
+        width: maxMobileW,
+      };
+    }
+
+    // Portrait mobile default: place cleanly below header targets or bottom center clamped
+    const rawTop =
+      targetRect && targetRect.top < safeVh * 0.45
+        ? targetRect.top + targetRect.height + 10
+        : safeVh - estH - mobileMargin;
+    const clampedTop = Math.min(
+      Math.max(mobileMargin, Math.round(rawTop)),
+      Math.max(mobileMargin, Math.round(safeVh - estH - mobileMargin))
+    );
+    return {
+      left: Math.max(mobileMargin, Math.round((safeVw - maxMobileW) / 2)),
+      top: clampedTop,
+      width: maxMobileW,
+    };
+  }
+
   const isCompactViewport = safeVw < 640;
   const maxCardW = preferredPlacement === 'corner-top-right' && safeVw >= 640 ? 336 : 368;
   const width = Math.min(maxCardW, Math.max(260, safeVw - VIEWPORT_MARGIN * 2));
@@ -325,6 +393,7 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
   const [targetRects, setTargetRects] = useState<SpotlightRect[]>([]);
   const [accentRects, setAccentRects] = useState<SpotlightRect[]>([]);
   const [sampleLoadedFeedback, setSampleLoadedFeedback] = useState(false);
+  const [isMobileMinimized, setIsMobileMinimized] = useState(false);
   const [viewport, setViewport] = useState<{ w: number; h: number }>({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -333,6 +402,7 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
   const [measuredCardH, setMeasuredCardH] = useState<number>(DEFAULT_CARD_HEIGHT);
 
   const current = SEVEN_MISSIONS[stepIdx] ?? SEVEN_MISSIONS[0];
+  const isMobileViewport = isMobileTourViewport(viewport.w, viewport.h);
 
   const measureTargets = useCallback(
     (scrollIntoViewIfNeeded = false) => {
@@ -350,6 +420,10 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
           const r = el.getBoundingClientRect();
           if (r.width > 0 && r.height > 0) {
             foundElements.push(el);
+            // Mission 2: once the expanded <aside> is found, don't duplicate its wrapper
+            if (current.step === 2 && el.tagName === 'ASIDE') {
+              break;
+            }
           }
         }
       }
@@ -402,30 +476,67 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
     [current, isOpen]
   );
 
-  // Mission 2: auto-expand LeftToolbar immediately on Tablet/Mobile if collapsed under "Herram."
+  // Mission 2: auto-expand LeftToolbar immediately on Tablet/Mobile + mobile auto-scroll to Sistemas/Plantel
+  // Missions 5 & 6 (Mobile-Only): auto-scroll inside AI panel to reveal DT learning, prompt & lock button
   useEffect(() => {
     if (!isOpen) return;
     setSampleLoadedFeedback(false);
     onStepChange?.(current.step);
 
-    if (current.step === 2 && typeof document !== 'undefined') {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    const mobileNow = isMobileTourViewport(window.innerWidth, window.innerHeight);
+    const timers: number[] = [];
+
+    if (current.step === 2) {
       const openToolsBtn = document.querySelector<HTMLButtonElement>(
         'button[aria-label="Abrir barra de herramientas tácticas"]'
       );
       if (openToolsBtn) {
         openToolsBtn.click();
       }
+      if (mobileNow) {
+        timers.push(
+          window.setTimeout(() => {
+            const leftAside = document.querySelector<HTMLElement>(
+              'aside[aria-label="Barra de herramientas tácticas"]'
+            );
+            if (leftAside) {
+              leftAside.scrollTo({ top: leftAside.scrollHeight, behavior: 'smooth' });
+            }
+          }, 120)
+        );
+      }
     }
+
+    if (mobileNow && (current.step === 5 || current.step === 6)) {
+      timers.push(
+        window.setTimeout(() => {
+          const targetSelector =
+            current.step === 5 ? '[data-tour-step="5-prompt"]' : '[data-tour-step="6"]';
+          const el =
+            document.querySelector<HTMLElement>(targetSelector) ??
+            document.querySelector<HTMLElement>('[data-tour-step="5-dt-learning"]');
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          }
+        }, 180)
+      );
+    }
+
+    return () => {
+      timers.forEach((id) => window.clearTimeout(id));
+    };
   }, [current.step, isOpen, onStepChange]);
 
   // Measure card height after render so vertical clamping is exact
   useLayoutEffect(() => {
     if (!isOpen || !cardRef.current) return;
     const h = cardRef.current.getBoundingClientRect().height;
-    if (h > 40) {
+    if (h > 32) {
       setMeasuredCardH(Math.ceil(h));
     }
-  }, [isOpen, stepIdx, viewport.w, sampleLoadedFeedback]);
+  }, [isOpen, stepIdx, viewport.w, viewport.h, sampleLoadedFeedback, isMobileMinimized]);
 
   // Measure target rects on open/step change + retries for lazy-loaded panels + resize/scroll tracking
   useEffect(() => {
@@ -490,10 +601,13 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
     viewport.w,
     viewport.h,
     current.preferredPlacement,
-    measuredCardH
+    measuredCardH,
+    current.step
   );
 
   const pad = 4;
+  const isMobileAiStep = isMobileViewport && (current.step === 5 || current.step === 6);
+  const effectiveMinimized = isMobileViewport && isMobileMinimized;
 
   return (
     <>
@@ -503,6 +617,11 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
         div:has(> [aria-label="Opciones de exportación"]),
         [data-tour-elevated-modal="true"] > div {
           z-index: 75 !important;
+        }
+        ${
+          isMobileAiStep
+            ? `[data-tour-step="5"] { max-width: 54vw !important; width: 54vw !important; }`
+            : ''
         }
       `}</style>
 
@@ -589,119 +708,227 @@ export const OnboardingMissionsTour: React.FC<OnboardingMissionsTourProps> = ({
         role="dialog"
         aria-modal="false"
         aria-label="Tour Guiado de las 7 Misiones"
-        className="fixed z-[65] pointer-events-auto transition-all duration-300 ease-out"
+        data-tour-mobile-compact={isMobileViewport ? 'true' : 'false'}
+        className={`fixed z-[65] pointer-events-auto transition-all duration-300 ease-out ${
+          isMobileViewport ? 'max-w-[275px]' : ''
+        }`}
         style={{
           left: `${cardPos.left}px`,
           top: `${cardPos.top}px`,
           width: `${cardPos.width}px`,
-          maxWidth: 'calc(100vw - 24px)',
+          maxWidth: isMobileViewport ? 'min(275px, calc(100vw - 16px))' : 'calc(100vw - 24px)',
         }}
       >
-        <div className="bg-slate-900/98 backdrop-blur-md border border-emerald-400/75 rounded-2xl shadow-2xl shadow-black/90 overflow-hidden">
+        <div
+          className={`bg-slate-900/98 backdrop-blur-md border border-emerald-400/75 rounded-2xl shadow-2xl shadow-black/90 overflow-hidden ${
+            isMobileViewport ? 'p-2.5 space-y-1.5' : ''
+          }`}
+        >
           {/* Header */}
-          <div className="px-3.5 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-lg bg-emerald-600/25 border border-emerald-500/50 flex items-center justify-center shrink-0">
-                <Compass className="w-4 h-4 text-emerald-400" />
-              </div>
+          <div
+            className={
+              isMobileViewport
+                ? 'flex items-center justify-between gap-1.5 pb-1 border-b border-slate-800/80'
+                : 'px-3.5 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2'
+            }
+          >
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              {!isMobileViewport && (
+                <div className="w-7 h-7 rounded-lg bg-emerald-600/25 border border-emerald-500/50 flex items-center justify-center shrink-0">
+                  <Compass className="w-4 h-4 text-emerald-400" />
+                </div>
+              )}
               <div className="min-w-0">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-400">
-                  Tour Spotlight • Misión {current.step} de {SEVEN_MISSIONS.length}
+                <p className="text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider text-emerald-400 truncate">
+                  {isMobileViewport
+                    ? `Misión ${current.step}/${SEVEN_MISSIONS.length}`
+                    : `Tour Spotlight • Misión ${current.step} de ${SEVEN_MISSIONS.length}`}
                 </p>
-                <h3 className="text-xs sm:text-sm font-extrabold text-white truncate">
+                <h3
+                  className={
+                    isMobileViewport
+                      ? 'text-[11px] font-extrabold text-white truncate'
+                      : 'text-xs sm:text-sm font-extrabold text-white truncate'
+                  }
+                >
                   {current.title}
                 </h3>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handleDismiss}
-              aria-label="Saltar y cerrar tour de las 7 misiones"
-              className="shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 touch-manipulation"
-            >
-              <span>Saltar</span>
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            <div className="shrink-0 flex items-center gap-1">
+              {isMobileViewport && (
+                <button
+                  type="button"
+                  onClick={() => setIsMobileMinimized((v) => !v)}
+                  aria-label={
+                    effectiveMinimized
+                      ? 'Expandir tarjeta del tour'
+                      : 'Minimizar tarjeta del tour'
+                  }
+                  title={effectiveMinimized ? 'Expandir' : 'Minimizar'}
+                  className="min-w-[28px] min-h-[28px] px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-xs font-black flex items-center justify-center touch-manipulation"
+                >
+                  {effectiveMinimized ? (
+                    <Plus className="w-3.5 h-3.5" />
+                  ) : (
+                    <Minus className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
 
-          {/* Progress pills */}
-          <div className="px-3.5 pt-2.5 flex items-center gap-1">
-            {SEVEN_MISSIONS.map((m, idx) => (
-              <button
-                key={m.step}
-                type="button"
-                onClick={() => setStepIdx(idx)}
-                aria-label={`Ir a misión ${m.step}`}
-                className={`h-1.5 flex-1 rounded-full transition-all touch-manipulation ${
-                  idx === stepIdx
-                    ? 'bg-emerald-400'
-                    : idx < stepIdx
-                      ? 'bg-emerald-700'
-                      : 'bg-slate-800 hover:bg-slate-700'
-                }`}
-              />
-            ))}
-          </div>
+              {effectiveMinimized && !isLast && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setStepIdx((i) => Math.min(SEVEN_MISSIONS.length - 1, i + 1))
+                  }
+                  aria-label="Siguiente misión"
+                  className="min-w-[28px] min-h-[28px] px-1.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center touch-manipulation"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              )}
 
-          {/* Body */}
-          <div className="px-3.5 py-3 space-y-2">
-            <p className="text-[11px] font-bold text-sky-300">{current.subtitle}</p>
-            <p className="text-xs text-slate-200 leading-relaxed">{current.description}</p>
-
-            {/* Mission 5 Quick-Action Sample Prompt Button */}
-            {current.step === 5 && onInsertSamplePrompt && (
-              <button
-                type="button"
-                onClick={handleInsertSample}
-                className="w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors touch-manipulation"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>
-                  {sampleLoadedFeedback
-                    ? '✓ Consigna cargada — Pulsa "Generar Ejercicio con IA"'
-                    : 'Cargar consigna de ejemplo: Rondo 4v1'}
-                </span>
-              </button>
-            )}
-
-            <div className="px-2.5 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-800/60 text-[11px] text-emerald-200">
-              <strong className="font-bold">Consejo:</strong> {current.tip}
-            </div>
-          </div>
-
-          {/* Footer Controls */}
-          <div className="px-3.5 py-2.5 bg-slate-950/75 border-t border-slate-800 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
-              disabled={isFirst}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 touch-manipulation"
-            >
-              <ChevronLeft className="w-4 h-4" />
-              <span>Anterior</span>
-            </button>
-
-            {isLast ? (
               <button
                 type="button"
                 onClick={handleDismiss}
-                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation"
+                aria-label="Saltar y cerrar tour de las 7 misiones"
+                className={
+                  isMobileViewport
+                    ? 'min-w-[28px] min-h-[28px] px-1.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[10px] font-bold flex items-center justify-center touch-manipulation'
+                    : 'shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 touch-manipulation'
+                }
               >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Finalizar Tour</span>
+                {!isMobileViewport && <span>Saltar</span>}
+                <X className="w-3.5 h-3.5" />
               </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setStepIdx((i) => Math.min(SEVEN_MISSIONS.length - 1, i + 1))}
-                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 touch-manipulation"
-              >
-                <span>Siguiente Misión</span>
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            )}
+            </div>
           </div>
+
+          {!effectiveMinimized && (
+            <>
+              {/* Progress pills */}
+              <div
+                className={
+                  isMobileViewport
+                    ? 'flex items-center gap-1'
+                    : 'px-3.5 pt-2.5 flex items-center gap-1'
+                }
+              >
+                {SEVEN_MISSIONS.map((m, idx) => (
+                  <button
+                    key={m.step}
+                    type="button"
+                    onClick={() => setStepIdx(idx)}
+                    aria-label={`Ir a misión ${m.step}`}
+                    className={`h-1.5 flex-1 rounded-full transition-all touch-manipulation ${
+                      idx === stepIdx
+                        ? 'bg-emerald-400'
+                        : idx < stepIdx
+                          ? 'bg-emerald-700'
+                          : 'bg-slate-800 hover:bg-slate-700'
+                    }`}
+                  />
+                ))}
+              </div>
+
+              {/* Body */}
+              <div className={isMobileViewport ? 'space-y-1.5' : 'px-3.5 py-3 space-y-2'}>
+                {!isMobileViewport && (
+                  <p className="text-[11px] font-bold text-sky-300">{current.subtitle}</p>
+                )}
+                <p
+                  className={
+                    isMobileViewport
+                      ? 'text-[11px] text-slate-200 leading-snug line-clamp-2'
+                      : 'text-xs text-slate-200 leading-relaxed'
+                  }
+                >
+                  {current.description}
+                </p>
+
+                {/* Mission 5 Quick-Action Sample Prompt Button */}
+                {current.step === 5 && onInsertSamplePrompt && (
+                  <button
+                    type="button"
+                    onClick={handleInsertSample}
+                    className={
+                      isMobileViewport
+                        ? 'w-full min-h-[32px] px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-[10px] font-extrabold flex items-center justify-center gap-1 transition-colors touch-manipulation'
+                        : 'w-full min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-[11px] font-extrabold flex items-center justify-center gap-1.5 transition-colors touch-manipulation'
+                    }
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">
+                      {sampleLoadedFeedback
+                        ? '✓ Consigna cargada — Pulsa Generar'
+                        : 'Cargar ejemplo: Rondo 4v1'}
+                    </span>
+                  </button>
+                )}
+
+                {!isMobileViewport && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-emerald-950/50 border border-emerald-800/60 text-[11px] text-emerald-200">
+                    <strong className="font-bold">Consejo:</strong> {current.tip}
+                  </div>
+                )}
+              </div>
+
+              {/* Footer Controls */}
+              <div
+                className={
+                  isMobileViewport
+                    ? 'pt-1 border-t border-slate-800/80 flex items-center justify-between gap-1.5'
+                    : 'px-3.5 py-2.5 bg-slate-950/75 border-t border-slate-800 flex items-center justify-between gap-2'
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => setStepIdx((i) => Math.max(0, i - 1))}
+                  disabled={isFirst}
+                  className={
+                    isMobileViewport
+                      ? 'min-h-[32px] px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-0.5 touch-manipulation'
+                      : 'min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1 touch-manipulation'
+                  }
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>{isMobileViewport ? 'Ant.' : 'Anterior'}</span>
+                </button>
+
+                {isLast ? (
+                  <button
+                    type="button"
+                    onClick={handleDismiss}
+                    className={
+                      isMobileViewport
+                        ? 'flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-1 touch-manipulation'
+                        : 'flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 touch-manipulation'
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Finalizar Tour</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setStepIdx((i) => Math.min(SEVEN_MISSIONS.length - 1, i + 1))
+                    }
+                    className={
+                      isMobileViewport
+                        ? 'flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-extrabold flex items-center justify-center gap-0.5 touch-manipulation'
+                        : 'flex-1 min-h-[40px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1 touch-manipulation'
+                    }
+                  >
+                    <span>{isMobileViewport ? 'Siguiente' : 'Siguiente Misión'}</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
     </>

@@ -35,12 +35,14 @@ import {
 } from 'lucide-react';
 import {
   BoardState,
+  EquipmentType,
   GeminiExerciseResponse,
   GeminiScenario,
   PitchArrow,
   PitchEquipment,
   PitchMode,
   PitchPlayer,
+  PitchZone,
   TeamAppearance,
 } from '../types/tactical';
 import {
@@ -98,6 +100,106 @@ function clampVariantCoord(v: number, min: number, max: number): number {
   return Math.round(Math.min(max, Math.max(min, v)) * 10) / 10;
 }
 
+export type ExerciseVariantDomain = 'rondo' | 'ssg' | 'system' | 'duel' | 'drill';
+
+export interface VariantMethodologyContext {
+  coachProfile: CoachProfileMemory;
+  selectedMaterials: ReadonlyArray<string>;
+  modalidad: CoachModalityOption;
+  espacio: string;
+  objetivoTactico: string;
+  dtRulesText?: string;
+  basePrompt?: string;
+  variantCycleIndex?: number;
+}
+
+interface VariantConstraints {
+  allowedEquipment: Set<EquipmentType>;
+  forbidJokers: boolean;
+  forbidMiniGoals: boolean;
+  forbidExtraRivals: boolean;
+}
+
+function extractVariantConstraints(
+  ctx?: VariantMethodologyContext
+): VariantConstraints {
+  const allowedEquipment = new Set<EquipmentType>(
+    ctx
+      ? mapMaterialLabelsToEquipmentTypes([...ctx.selectedMaterials])
+      : ['cono', 'plato', 'pelota', 'arco']
+  );
+
+  const prohibitionCorpus = [
+    ...(ctx?.coachProfile?.antipatronesCorregidos ?? [])
+      .filter((a) => a.enabled)
+      .map((a) => `${a.errorDetectado} ${a.reglaEvitar}`),
+    ...(ctx?.coachProfile?.reglasBase ?? [])
+      .filter((r) => r.enabled)
+      .map((r) => `${r.title} ${r.text}`),
+    ctx?.dtRulesText || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  const forbidJokers =
+    /\b(sin\s+comod[ií]n|sin\s+comodines|0\s+comodines|no\s+(?:usar|agregar|poner|incluir)\s+comodines?)\b/i.test(
+      prohibitionCorpus
+    );
+  const forbidMiniGoals =
+    !allowedEquipment.has('arco') ||
+    /\b(sin\s+arcos?|sin\s+porter[ií]as?|no\s+(?:usar|agregar|poner)\s+arcos?)\b/i.test(
+      prohibitionCorpus
+    );
+  const forbidExtraRivals =
+    /\b(no\s+(?:agregar|sumar|rellenar)\s+rivales|sin\s+rivales\s+extra|no\s+rellenar\s+equipo\s*b)\b/i.test(
+      prohibitionCorpus
+    );
+
+  return {
+    allowedEquipment,
+    forbidJokers,
+    forbidMiniGoals,
+    forbidExtraRivals,
+  };
+}
+
+export function detectExerciseVariantDomain(
+  corpusText: string,
+  baseBoard: BoardState
+): ExerciseVariantDomain {
+  const norm = corpusText.toLowerCase();
+  const firstPlayers = baseBoard.frames[0]?.jugadores ?? [];
+  const teamACount = firstPlayers.filter((p) => p.equipo === 'A').length;
+  const teamBCount = firstPlayers.filter((p) => p.equipo === 'B').length;
+
+  if (
+    /\b(rondo|posesi[oó]n|conservaci[oó]n|4\s*v\s*1|4\s*v\s*2|5\s*v\s*2|6\s*v\s*2|3\s+rect[aá]ngulos|cuadrantes)\b/i.test(
+      norm
+    )
+  ) {
+    return 'rondo';
+  }
+  if (
+    /\b(1-[345]-\d|4-3-3|4-4-2|4-2-3-1|3-5-2|3-4-3|3-2-3|sistema\s+t[aá]ctico|salida\s+de\s+bal[oó]n|bloque\s+(?:alto|medio|bajo)|basculaci[oó]n)\b/i.test(
+      norm
+    ) ||
+    (teamACount >= 8 && teamBCount >= 7)
+  ) {
+    return 'system';
+  }
+  if (/\b(1\s*(?:v|vs\.?)\s*1|2\s*(?:v|vs\.?)\s*1|2\s*(?:v|vs\.?)\s*2|3\s*(?:v|vs\.?)\s*2|duelo)\b/i.test(norm)) {
+    return 'duel';
+  }
+  if (
+    /\b(reducido|ssg|espacio\s+reducido|3\s*(?:v|vs\.?)\s*3|4\s*(?:v|vs\.?)\s*4|5\s*(?:v|vs\.?)\s*5|6\s*(?:v|vs\.?)\s*6|7\s*(?:v|vs\.?)\s*7)\b/i.test(
+      norm
+    )
+  ) {
+    return 'ssg';
+  }
+  return 'drill';
+}
+
 /**
  * Compares two compiled boards to detect whether a generated Variant (`scenarios[1]`)
  * is functionally an identical clone of the Base (`scenarios[0]`).
@@ -126,6 +228,7 @@ export function areCompiledBoardsEquivalent(
     if (!bf || !cf) return false;
     if (bf.jugadores.length !== cf.jugadores.length) return false;
     if (bf.flechas.length !== cf.flechas.length) return false;
+    if (bf.zonas.length !== cf.zonas.length) return false;
 
     const baseJokers = bf.jugadores.filter((p) => p.equipo === 'neutral').length;
     const candJokers = cf.jugadores.filter((p) => p.equipo === 'neutral').length;
@@ -155,19 +258,60 @@ export function areCompiledBoardsEquivalent(
   return true;
 }
 
+function resolveHighContrastJokerColor(players: ReadonlyArray<PitchPlayer>): string {
+  const hasYellow = players.some(
+    (p) =>
+      p.equipo === 'C' ||
+      (typeof p.customColor === 'string' && /eab308|facc15/i.test(p.customColor))
+  );
+  return hasYellow ? '#38bdf8' : '#a3e635';
+}
+
+function getNextFreeJokerNumbers(players: ReadonlyArray<PitchPlayer>, count: number): number[] {
+  const used = new Set(players.filter((p) => p.equipo === 'neutral').map((p) => p.dorsal));
+  const free: number[] = [];
+  for (let n = 1; n <= 8 && free.length < count; n++) {
+    if (!used.has(n)) free.push(n);
+  }
+  return free;
+}
+
+function getNextFreeTeamDorsal(
+  players: ReadonlyArray<PitchPlayer>,
+  team: 'A' | 'B',
+  maxPlayers: number
+): number | null {
+  const teamPlayers = players.filter((p) => p.equipo === team);
+  if (teamPlayers.length >= maxPlayers) return null;
+  const used = new Set(teamPlayers.map((p) => p.dorsal));
+  for (let n = 2; n <= maxPlayers; n++) {
+    if (!used.has(n)) return n;
+  }
+  return null;
+}
+
+function resolveModalityPlayerCap(modalidad?: CoachModalityOption): number {
+  if (modalidad === 'Fútbol 5') return 5;
+  if (modalidad === 'Fútbol 7') return 7;
+  if (modalidad === 'Fútbol 9') return 9;
+  return 11;
+}
+
 /**
- * Applies a tangible geometric & tactical progression on top of a compiled Base board
- * when generating from scratch (`isBaseAnchored === false`) so `scenarios[1]` is
- * never a clone of `scenarios[0]`.
+ * Applies a tangible, domain-aware geometric & tactical progression on top of a deep clone
+ * of a compiled Base board (`scenarios[0]`), respecting DT Rules, active materials, surface,
+ * and modality so `scenarios[1]` is universally a REAL progression and never a clone.
  */
 export function buildProgressedUnlockedVariantBoard(
   baseBoard: BoardState,
   variantTitle: string,
-  variantDescription: string
+  variantDescription: string,
+  methodologyContext?: VariantMethodologyContext
 ): BoardState {
   const cloned = JSON.parse(JSON.stringify(baseBoard)) as BoardState;
   if (cloned.frames.length === 0) return cloned;
 
+  const constraints = extractVariantConstraints(methodologyContext);
   const firstFrame = cloned.frames[0];
   const allPts = [
     ...firstFrame.jugadores.map((p) => ({ x: p.x, y: p.y })),
@@ -181,12 +325,102 @@ export function buildProgressedUnlockedVariantBoard(
   const centerY = clampVariantCoord((minY + maxY) / 2, 20, 80);
 
   const cue = `${variantTitle} ${variantDescription}`.toLowerCase();
+  const fullCorpus = `${methodologyContext?.basePrompt || ''} ${methodologyContext?.objetivoTactico || ''} ${cue}`;
+  const domain = detectExerciseVariantDomain(fullCorpus, cloned);
+  const cycle = Math.max(0, methodologyContext?.variantCycleIndex ?? 0);
+
+  const wantsInteriorJoker =
+    /\b(\+\s*1|comod[ií]n\s+interior|por\s+dentro|apoyo\s+interno|tercer\s+hombre|pivote\s+interior|dentro\s+del\s+rondo|central\s+libre)\b/i.test(
+      cue
+    );
   const wantsMiniGoals =
     /\b(arco|arcos|porter[ií]a|porter[ií]as|finalizaci[oó]n|gol|remate|transici[oó]n)\b/i.test(
       cue
     );
+  const wantsExteriorJokers =
+    /\b(comod[ií]n|comodines|apoyos?\s+exterior|por\s+fuera|bandas?|extremos?|superioridad|neutro)\b/i.test(
+      cue
+    );
 
-  if (wantsMiniGoals) {
+  // Helper: Inject 1 real interior Joker (+1 / tercer hombre) inside the active zone
+  const applyInteriorJokerProgression = (): boolean => {
+    if (constraints.forbidJokers) return false;
+    const freeNums = getNextFreeJokerNumbers(firstFrame.jugadores, 1);
+    if (freeNums.length === 0) return false;
+    const jNum = freeNums[0];
+    const jokerColor = resolveHighContrastJokerColor(firstFrame.jugadores);
+
+    cloned.frames = cloned.frames.map((frame, fi) => {
+      const dxShift = fi % 2 === 0 ? 3.8 : -3.8;
+      const dyShift = fi % 3 === 0 ? -3.2 : 3.2;
+      let jx = clampVariantCoord(centerX + dxShift, Math.max(12, minX + 4), Math.min(88, maxX - 4));
+      let jy = clampVariantCoord(centerY + dyShift, Math.max(14, minY + 4), Math.min(86, maxY - 4));
+
+      // Keep minimum visual clearance from interior defenders
+      for (const p of frame.jugadores) {
+        if (Math.hypot(p.x - jx, p.y - jy) < 6.5) {
+          jx = clampVariantCoord(jx + (jx >= centerX ? 5.5 : -5.5), 14, 86);
+          jy = clampVariantCoord(jy + (jy >= centerY ? 4.5 : -4.5), 14, 86);
+        }
+      }
+
+      const interiorJoker: PitchPlayer = {
+        id: `joker-C${jNum}`,
+        dorsal: jNum,
+        nombre: `Comodín ${jNum}`,
+        sigla: `C${jNum}`,
+        equipo: 'neutral',
+        customColor: jokerColor,
+        customTextColor: '#0f172a',
+        x: jx,
+        y: jy,
+      };
+
+      const teamAPlayers = frame.jugadores.filter((p) => p.equipo === 'A');
+      const passer = teamAPlayers[fi % Math.max(1, teamAPlayers.length)] ?? frame.jugadores[0];
+      const receiver =
+        teamAPlayers[(fi + 2) % Math.max(1, teamAPlayers.length)] ??
+        teamAPlayers[teamAPlayers.length - 1] ??
+        passer;
+      const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
+      const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
+
+      const passIn: PitchArrow = {
+        id: `arr-var-int-in-${fi + 1}`,
+        tipo: 'pase',
+        x1: originX,
+        y1: originY,
+        x2: interiorJoker.x,
+        y2: interiorJoker.y,
+        color: jokerColor,
+        trajectory: 'raso',
+      };
+      const passOut: PitchArrow | null =
+        receiver && Math.hypot(receiver.x - interiorJoker.x, receiver.y - interiorJoker.y) > 4
+          ? {
+              id: `arr-var-int-out-${fi + 1}`,
+              tipo: 'pase',
+              x1: interiorJoker.x,
+              y1: interiorJoker.y,
+              x2: receiver.x,
+              y2: receiver.y,
+              color: '#facc15',
+              trajectory: 'raso',
+            }
+          : null;
+
+      return {
+        ...frame,
+        jugadores: [...frame.jugadores, interiorJoker],
+        flechas: passOut ? [...frame.flechas, passIn, passOut] : [...frame.flechas, passIn],
+      };
+    });
+    return true;
+  };
+
+  // Helper: Inject 2 portable mini-goals + finishing transition (ONLY if 'Arcos móviles' enabled)
+  const applyMiniGoalsProgression = (): boolean => {
+    if (constraints.forbidMiniGoals) return false;
     const leftGoalX = clampVariantCoord(Math.min(minX - 6, 12), 7, 26);
     const rightGoalX = clampVariantCoord(Math.max(maxX + 6, 88), 74, 93);
     const existingGoalCount = cloned.equipment.filter((e) => e.tipo === 'arco').length;
@@ -256,35 +490,21 @@ export function buildProgressedUnlockedVariantBoard(
         flechas: finishArrow ? [...frame.flechas, finishArrow] : frame.flechas,
       };
     });
+    return true;
+  };
 
-    return cloned;
-  }
-
-  // Primary progression: add 2 exterior support jokers (C1/C2 or next available) with
-  // dynamic lateral support movement and updated passing lanes across all frames.
-  const existingJokers = firstFrame.jugadores.filter((p) => p.equipo === 'neutral');
-  const usedJokerNums = new Set(existingJokers.map((p) => p.dorsal));
-  const freeJokerNums: number[] = [];
-  for (let n = 1; n <= 8 && freeJokerNums.length < 2; n++) {
-    if (!usedJokerNums.has(n)) freeJokerNums.push(n);
-  }
-
-  if (freeJokerNums.length >= 2) {
-    const hasYellowPlayers = firstFrame.jugadores.some(
-      (p) =>
-        p.equipo === 'C' ||
-        (typeof p.customColor === 'string' && /eab308|facc15/i.test(p.customColor))
-    );
-    const jokerColor = hasYellowPlayers ? '#38bdf8' : '#a3e635';
+  // Helper: Inject 2 exterior support Jokers on opposite flanks/channels
+  const applyExteriorJokersProgression = (): boolean => {
+    if (constraints.forbidJokers) return false;
+    const freeNums = getNextFreeJokerNumbers(firstFrame.jugadores, 2);
+    if (freeNums.length < 2) return false;
+    const jokerColor = resolveHighContrastJokerColor(firstFrame.jugadores);
     const topSupportY = clampVariantCoord(Math.min(minY - 7, 14), 8, 24);
     const botSupportY = clampVariantCoord(Math.max(maxY + 7, 86), 76, 92);
+    const [jNum1, jNum2] = freeNums;
 
-    const [jNum1, jNum2] = freeJokerNums;
     cloned.frames = cloned.frames.map((frame, fi) => {
       const lateralShift = fi % 2 === 0 ? -5.5 : 5.5;
-      const j1X = clampVariantCoord(centerX + lateralShift, 14, 86);
-      const j2X = clampVariantCoord(centerX - lateralShift, 14, 86);
-
       const joker1: PitchPlayer = {
         id: `joker-C${jNum1}`,
         dorsal: jNum1,
@@ -293,7 +513,7 @@ export function buildProgressedUnlockedVariantBoard(
         equipo: 'neutral',
         customColor: jokerColor,
         customTextColor: '#0f172a',
-        x: j1X,
+        x: clampVariantCoord(centerX + lateralShift, 14, 86),
         y: topSupportY,
       };
       const joker2: PitchPlayer = {
@@ -304,16 +524,14 @@ export function buildProgressedUnlockedVariantBoard(
         equipo: 'neutral',
         customColor: jokerColor,
         customTextColor: '#0f172a',
-        x: j2X,
+        x: clampVariantCoord(centerX - lateralShift, 14, 86),
         y: botSupportY,
       };
 
       const targetJoker = fi % 2 === 0 ? joker1 : joker2;
-      const primaryBall = frame.pelotas[0];
-      const passer =
-        frame.jugadores.find((p) => p.equipo === 'A') ?? frame.jugadores[0];
-      const originX = primaryBall ? primaryBall.x : passer?.x ?? centerX;
-      const originY = primaryBall ? primaryBall.y : passer?.y ?? centerY;
+      const passer = frame.jugadores.find((p) => p.equipo === 'A') ?? frame.jugadores[0];
+      const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
+      const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
 
       const supportPassArrow: PitchArrow = {
         id: `arr-var-support-${fi + 1}`,
@@ -332,48 +550,351 @@ export function buildProgressedUnlockedVariantBoard(
         flechas: [...frame.flechas, supportPassArrow],
       };
     });
+    return true;
+  };
 
-    return cloned;
-  }
+  // Helper: Tactical Systems progression (line heights, pressing, fullback overlap + winger inside)
+  const applySystemTacticalProgression = (): boolean => {
+    const wantsLowBlock = /\b(bloque\s+bajo|repliegue|compactar|proteger|defensiv)\b/i.test(cue) || cycle % 3 === 2;
+    const wantsOverlap = /\b(desdoblamiento|interioriz|amplitud|banda|carril|extremo)\b/i.test(cue) || cycle % 3 === 1;
 
-  // Fallback progression when 7-8 jokers are already present: high-press shift + diagonal pass
-  cloned.frames = cloned.frames.map((frame, fi) => {
-    const ball = frame.pelotas[0] ?? { x: centerX, y: centerY };
-    const nextPlayers = frame.jugadores.map((p) => {
-      if (p.equipo !== 'B') return p;
-      const dx = ball.x - p.x;
-      const dy = ball.y - p.y;
-      const dist = Math.hypot(dx, dy) || 1;
-      const stepPull = Math.min(5.5, dist * 0.28);
+    cloned.frames = cloned.frames.map((frame, fi) => {
+      const stepFactor = cloned.frames.length > 1 ? (fi + 1) / cloned.frames.length : 1;
+      const addedArrows: PitchArrow[] = [];
+
+      const nextPlayers = frame.jugadores.map((p) => {
+        if (p.dorsal === 1) return p; // Keep goalkeepers anchored
+        if (wantsOverlap && p.equipo === 'A') {
+          const isWideBand = p.y < 24 || p.y > 76;
+          if (isWideBand && p.x < 55) {
+            // Fullback overlaps wide and forward
+            const nx = clampVariantCoord(p.x + 9 * stepFactor, 12, 86);
+            const ny = clampVariantCoord(p.y < 50 ? Math.max(8, p.y - 4) : Math.min(92, p.y + 4), 8, 92);
+            if (fi === 0) {
+              addedArrows.push({
+                id: `arr-var-overlap-${p.id}`,
+                tipo: 'curva_flecha',
+                x1: p.x,
+                y1: p.y,
+                x2: clampVariantCoord(p.x + 11, 12, 88),
+                y2: ny,
+                cx: clampVariantCoord(p.x + 6, 10, 90),
+                cy: clampVariantCoord(p.y < 50 ? 6 : 94, 5, 95),
+                color: '#38bdf8',
+              });
+            }
+            return { ...p, x: nx, y: ny };
+          }
+          if (isWideBand && p.x >= 55) {
+            // Winger cuts inside into half-space
+            const ny = clampVariantCoord(p.y < 50 ? p.y + 11 * stepFactor : p.y - 11 * stepFactor, 22, 78);
+            return { ...p, y: ny };
+          }
+        }
+
+        const shiftX = wantsLowBlock
+          ? p.equipo === 'A'
+            ? -6.5 * stepFactor
+            : 4.5 * stepFactor
+          : p.equipo === 'A'
+            ? 7.5 * stepFactor
+            : -4.5 * stepFactor;
+        return {
+          ...p,
+          x: clampVariantCoord(p.x + shiftX, 10, 90),
+        };
+      });
+
+      const ball = frame.pelotas[0];
+      const leadA = nextPlayers.find((p) => p.equipo === 'A' && p.dorsal !== 1);
+      if (leadA) {
+        addedArrows.push({
+          id: `arr-var-sys-${fi + 1}`,
+          tipo: wantsLowBlock ? 'movimiento' : 'pase',
+          x1: ball?.x ?? leadA.x,
+          y1: ball?.y ?? leadA.y,
+          x2: clampVariantCoord((ball?.x ?? leadA.x) + (wantsLowBlock ? -10 : 12), 12, 88),
+          y2: clampVariantCoord((ball?.y ?? leadA.y) + (fi % 2 === 0 ? -7 : 7), 14, 86),
+          color: wantsLowBlock ? '#f97316' : '#facc15',
+          trajectory: 'raso',
+        });
+      }
+
       return {
-        ...p,
-        x: clampVariantCoord(p.x + (dx / dist) * stepPull, 8, 92),
-        y: clampVariantCoord(p.y + (dy / dist) * stepPull, 10, 90),
+        ...frame,
+        jugadores: nextPlayers,
+        flechas: [...frame.flechas, ...addedArrows],
       };
     });
-    const diagonalArrow: PitchArrow = {
-      id: `arr-var-switch-${fi + 1}`,
-      tipo: 'movimiento',
-      x1: ball.x,
-      y1: ball.y,
-      x2: clampVariantCoord(100 - ball.x, 15, 85),
-      y2: clampVariantCoord(100 - ball.y, 15, 85),
+    return true;
+  };
+
+  // Helper: Duels progression (1v1/2v1/2v2 -> add support/recovery player or orientation switch)
+  const applyDuelProgression = (): boolean => {
+    const cap = resolveModalityPlayerCap(methodologyContext?.modalidad);
+    const wantsDefensiveSupport = /\b(defens|recuper|cobertura|repliegue)\b/i.test(cue) || cycle % 2 === 1;
+    const supportTeam: 'A' | 'B' =
+      wantsDefensiveSupport && !constraints.forbidExtraRivals ? 'B' : 'A';
+    const nextDorsal = getNextFreeTeamDorsal(firstFrame.jugadores, supportTeam, cap);
+
+    if (nextDorsal !== null) {
+      const startX = clampVariantCoord(supportTeam === 'A' ? minX - 6 : maxX + 6, 12, 88);
+      const startY = clampVariantCoord(centerY + (cycle % 2 === 0 ? -16 : 16), 14, 86);
+      cloned.frames = cloned.frames.map((frame, fi) => {
+        const progress = cloned.frames.length > 1 ? fi / (cloned.frames.length - 1) : 1;
+        const px = clampVariantCoord(startX + (centerX - startX) * 0.55 * progress, 10, 90);
+        const py = clampVariantCoord(startY + (centerY - startY) * 0.45 * progress, 12, 88);
+        const supportPlayer: PitchPlayer = {
+          id: `var-duel-${supportTeam}-${nextDorsal}`,
+          dorsal: nextDorsal,
+          nombre: supportTeam === 'A' ? `Apoyo ${nextDorsal}` : `Cobertura ${nextDorsal}`,
+          equipo: supportTeam,
+          x: px,
+          y: py,
+        };
+        const runArrow: PitchArrow = {
+          id: `arr-var-duel-${fi + 1}`,
+          tipo: 'movimiento',
+          x1: px,
+          y1: py,
+          x2: clampVariantCoord(centerX, 16, 84),
+          y2: clampVariantCoord(centerY, 16, 84),
+          color: supportTeam === 'A' ? '#38bdf8' : '#f97316',
+        };
+        return {
+          ...frame,
+          jugadores: [...frame.jugadores, supportPlayer],
+          flechas: [...frame.flechas, runArrow],
+        };
+      });
+      return true;
+    }
+    return false;
+  };
+
+  // Helper: Drills / Analytical / Circuits progression (only using enabled materials!)
+  const applyDrillStationProgression = (): boolean => {
+    const preferredOrder: Array<PitchEquipment['tipo']> = [
+      'cono',
+      'plato',
+      'estaca',
+      'valla',
+      'escalera',
+      'arco',
+    ];
+    const chosenEqType = preferredOrder.find((t) => constraints.allowedEquipment.has(t));
+
+    const stationX = clampVariantCoord(centerX + (cycle % 2 === 0 ? 12 : -12), 18, 82);
+    const stationY = clampVariantCoord(centerY + (cycle % 2 === 0 ? -14 : 14), 16, 84);
+
+    if (chosenEqType) {
+      const stationColor =
+        chosenEqType === 'arco'
+          ? '#ffffff'
+          : chosenEqType === 'valla'
+            ? '#38bdf8'
+            : chosenEqType === 'plato' || chosenEqType === 'escalera'
+              ? '#facc15'
+              : '#f97316';
+      const newEq: PitchEquipment[] =
+        chosenEqType === 'cono' || chosenEqType === 'plato'
+          ? [
+              {
+                id: `eq-var-station-1-${Date.now()}`,
+                tipo: chosenEqType,
+                x: clampVariantCoord(stationX, 12, 88),
+                y: clampVariantCoord(stationY - 4, 10, 90),
+                color: stationColor,
+              },
+              {
+                id: `eq-var-station-2-${Date.now()}`,
+                tipo: chosenEqType,
+                x: clampVariantCoord(stationX, 12, 88),
+                y: clampVariantCoord(stationY + 4, 10, 90),
+                color: stationColor,
+              },
+            ]
+          : [
+              {
+                id: `eq-var-station-1-${Date.now()}`,
+                tipo: chosenEqType,
+                x: stationX,
+                y: stationY,
+                color: stationColor,
+                ...(chosenEqType === 'arco' ? { rotation: stationX > 50 ? -90 : 90, scale: 0.85 } : {}),
+              },
+            ];
+      cloned.equipment = [...cloned.equipment, ...newEq];
+    }
+
+    cloned.frames = cloned.frames.map((frame, fi) => {
+      const runner = frame.jugadores.find((p) => p.equipo === 'A' && p.dorsal !== 1) ?? frame.jugadores[0];
+      const nextPlayers = frame.jugadores.map((p) =>
+        runner && p.id === runner.id && fi >= 1
+          ? {
+              ...p,
+              x: clampVariantCoord((p.x + stationX) / 2, 10, 90),
+              y: clampVariantCoord((p.y + stationY) / 2, 12, 88),
+            }
+          : p
+      );
+      const drillArrow: PitchArrow = {
+        id: `arr-var-drill-${fi + 1}`,
+        tipo: fi % 2 === 0 ? 'zigzag' : 'pase',
+        x1: runner?.x ?? centerX,
+        y1: runner?.y ?? centerY,
+        x2: stationX,
+        y2: stationY,
+        color: fi % 2 === 0 ? '#38bdf8' : '#facc15',
+        trajectory: 'raso',
+      };
+      return {
+        ...frame,
+        jugadores: nextPlayers,
+        flechas: [...frame.flechas, drillArrow],
+      };
+    });
+    return true;
+  };
+
+  // Helper: Shaded scoring/support zone progression (zero disallowed materials or jokers)
+  const applyTacticalZoneProgression = (): void => {
+    const zoneW = clampVariantCoord(Math.max(14, (maxX - minX) * 0.35), 14, 30);
+    const zoneH = clampVariantCoord(Math.max(18, (maxY - minY) * 0.45), 18, 36);
+    const zoneX = clampVariantCoord(centerX - zoneW / 2, 10, 90 - zoneW);
+    const zoneY = clampVariantCoord(centerY - zoneH / 2, 10, 90 - zoneH);
+    const progressionZone: PitchZone = {
+      id: `zone-var-prog-${cycle + 1}`,
+      forma: 'rect',
+      x: zoneX,
+      y: zoneY,
+      width: zoneW,
+      height: zoneH,
       color: '#38bdf8',
-      trajectory: 'raso',
+      fillColor: '#38bdf8',
+      strokeColor: '#38bdf8',
+      fillOpacity: 0.18,
+      strokeStyle: 'dashed',
     };
-    return {
-      ...frame,
-      jugadores: nextPlayers,
-      flechas: [...frame.flechas, diagonalArrow],
-    };
-  });
+
+    cloned.frames = cloned.frames.map((frame, fi) => {
+      const ball = frame.pelotas[0] ?? { x: centerX, y: centerY };
+      const nextPlayers = frame.jugadores.map((p) => {
+        if (p.equipo !== 'B' || p.dorsal === 1) return p;
+        const dx = ball.x - p.x;
+        const dy = ball.y - p.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const pull = Math.min(5.5, dist * 0.28);
+        return {
+          ...p,
+          x: clampVariantCoord(p.x + (dx / dist) * pull, 8, 92),
+          y: clampVariantCoord(p.y + (dy / dist) * pull, 10, 90),
+        };
+      });
+      const switchArrow: PitchArrow = {
+        id: `arr-var-zone-${fi + 1}`,
+        tipo: 'pase',
+        x1: ball.x,
+        y1: ball.y,
+        x2: clampVariantCoord(centerX + (fi % 2 === 0 ? 14 : -14), 14, 86),
+        y2: clampVariantCoord(centerY + (fi % 2 === 0 ? -10 : 10), 14, 86),
+        color: '#38bdf8',
+        trajectory: 'raso',
+      };
+      return {
+        ...frame,
+        jugadores: nextPlayers,
+        zonas: [...frame.zonas, progressionZone],
+        flechas: [...frame.flechas, switchArrow],
+      };
+    });
+  };
+
+  // Universal domain-driven dispatcher (supports cycling via "Otra Variante")
+  let applied = false;
+  if (domain === 'rondo') {
+    if (wantsInteriorJoker && cycle === 0) {
+      applied = applyInteriorJokerProgression();
+    } else if (wantsMiniGoals && cycle === 0) {
+      applied = applyMiniGoalsProgression();
+    } else if (wantsExteriorJokers && cycle === 0) {
+      applied = applyExteriorJokersProgression();
+    } else {
+      const rondoSteps = [
+        applyInteriorJokerProgression,
+        applyExteriorJokersProgression,
+        applyMiniGoalsProgression,
+      ];
+      for (let attempt = 0; attempt < rondoSteps.length && !applied; attempt++) {
+        applied = rondoSteps[(cycle + attempt) % rondoSteps.length]();
+      }
+    }
+  } else if (domain === 'ssg') {
+    const ssgSteps = wantsMiniGoals
+      ? [applyMiniGoalsProgression, applyExteriorJokersProgression, applyInteriorJokerProgression]
+      : wantsInteriorJoker
+        ? [applyInteriorJokerProgression, applyMiniGoalsProgression, applyExteriorJokersProgression]
+        : [applyExteriorJokersProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
+    for (let attempt = 0; attempt < ssgSteps.length && !applied; attempt++) {
+      applied = ssgSteps[(cycle + attempt) % ssgSteps.length]();
+    }
+  } else if (domain === 'system') {
+    applied = applySystemTacticalProgression();
+  } else if (domain === 'duel') {
+    const duelSteps = wantsMiniGoals
+      ? [applyMiniGoalsProgression, applyDuelProgression, applyExteriorJokersProgression]
+      : [applyDuelProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
+    for (let attempt = 0; attempt < duelSteps.length && !applied; attempt++) {
+      applied = duelSteps[(cycle + attempt) % duelSteps.length]();
+    }
+  } else {
+    const drillSteps = wantsMiniGoals
+      ? [applyMiniGoalsProgression, applyDrillStationProgression, applyInteriorJokerProgression]
+      : [applyDrillStationProgression, applyInteriorJokerProgression, applyMiniGoalsProgression];
+    for (let attempt = 0; attempt < drillSteps.length && !applied; attempt++) {
+      applied = drillSteps[(cycle + attempt) % drillSteps.length]();
+    }
+  }
+
+  if (!applied || areCompiledBoardsEquivalent(baseBoard, cloned)) {
+    applyTacticalZoneProgression();
+  }
 
   return cloned;
 }
 
+const VARIANT_CYCLE_PRESETS: ReadonlyArray<{
+  domain?: ExerciseVariantDomain;
+  nombre: string;
+  descripcion: string;
+}> = [
+  {
+    nombre: 'Variante: Comodín Interior (+1 Tercer Hombre)',
+    descripcion:
+      'Incorpora 1 comodín interior (apoyo interno / tercer hombre) para activar juego por dentro y líneas de pase hacia el lado opuesto.',
+  },
+  {
+    nombre: 'Variante: Comodines Exteriores en Amplitud',
+    descripcion:
+      'Suma 2 comodines exteriores en bandas opuestas para generar superioridad numérica, apoyos laterales y cambios de orientación.',
+  },
+  {
+    nombre: 'Variante: Transición con Mini-Porterías de Finalización',
+    descripcion:
+      'Añade transición rápida y finalización en mini-porterías tras completar la secuencia de pases (si Arcos móviles está habilitado).',
+  },
+  {
+    nombre: 'Variante: Presión Coordinada y Zona de Progresión',
+    descripcion:
+      'Eleva la intensidad de presión y delimita una zona táctica de progresión con líneas de pase verticales y diagonales.',
+  },
+];
+
 /**
  * Ensures `scenarios[1]` generated without an anchored lock (`isBaseAnchored === false`)
- * delivers a genuine tactical progression over `scenarios[0]` rather than an identical clone.
+ * delivers a genuine, domain-appropriate tactical progression over `scenarios[0]` respecting
+ * DT Rules and enabled materials, and locks its compiled snapshot so loading it onto the
+ * board never re-compiles the Base prompt into a clone.
  */
 export function ensureDistinctUnlockedVariant(
   baseScenario: GeminiScenario,
@@ -384,12 +905,14 @@ export function ensureDistinctUnlockedVariant(
     isPitchFlipped: boolean;
     teamAppearance: TeamAppearance;
     coachProfile: CoachProfileMemory;
+    methodologyContext?: VariantMethodologyContext;
   }
 ): GeminiScenario {
   const variantOwnPrompt = `${candidateScenario.nombre || ''} ${candidateScenario.descripcion || ''}`.trim();
+  const isolatedCandidate = JSON.parse(JSON.stringify(candidateScenario)) as GeminiScenario;
   const candidateCompiled = compileAiScenarioToBoardState(
     {
-      ...candidateScenario,
+      ...isolatedCandidate,
       tacticalPrompt: variantOwnPrompt || undefined,
     },
     {
@@ -401,27 +924,44 @@ export function ensureDistinctUnlockedVariant(
     }
   );
 
-  if (!areCompiledBoardsEquivalent(baseCompiled, candidateCompiled)) {
-    return {
-      ...candidateScenario,
-      tacticalPrompt: variantOwnPrompt || candidateScenario.tacticalPrompt,
-    };
+  const cue = variantOwnPrompt.toLowerCase();
+  const promisesJoker = /\b(\+\s*1|comod[ií]n|comodines|apoyo\s+interno|tercer\s+hombre)\b/i.test(cue);
+  const baseJokerCount = (baseCompiled.frames[0]?.jugadores ?? []).filter(
+    (p) => p.equipo === 'neutral'
+  ).length;
+  const candJokerCount = (candidateCompiled.frames[0]?.jugadores ?? []).filter(
+    (p) => p.equipo === 'neutral'
+  ).length;
+  const constraints = extractVariantConstraints(compileOptions.methodologyContext);
+  const missedPromisedJoker =
+    promisesJoker && !constraints.forbidJokers && candJokerCount <= baseJokerCount;
+
+  const isEquivalent = areCompiledBoardsEquivalent(baseCompiled, candidateCompiled);
+
+  if (!isEquivalent && !missedPromisedJoker) {
+    // Lock the genuinely distinct compiled variant so "Cargar en Pizarra" loads it 1:1
+    return boardStateToLockedGeminiScenario(candidateCompiled, {
+      nombre: isolatedCandidate.nombre || 'Variante Táctica',
+      descripcion: isolatedCandidate.descripcion || variantOwnPrompt || 'Progresión táctica',
+      tacticalPrompt: variantOwnPrompt || isolatedCandidate.tacticalPrompt,
+    });
   }
 
-  const rawTitle = (candidateScenario.nombre || '').trim();
+  const rawTitle = (isolatedCandidate.nombre || '').trim();
   const baseTitle = (baseScenario.nombre || '').trim();
   const resolvedTitle =
     rawTitle && rawTitle.toLowerCase() !== baseTitle.toLowerCase()
       ? rawTitle
       : `Variante: ${baseTitle || 'Progresión táctica con apoyos'}`;
   const resolvedDescription =
-    (candidateScenario.descripcion || '').trim() ||
-    'Progresión táctica con comodines exteriores de apoyo y nuevas líneas de pase.';
+    (isolatedCandidate.descripcion || '').trim() ||
+    'Progresión táctica con comodines de apoyo y nuevas líneas de pase.';
 
   const progressedBoard = buildProgressedUnlockedVariantBoard(
     baseCompiled,
     resolvedTitle,
-    resolvedDescription
+    resolvedDescription,
+    compileOptions.methodologyContext
   );
 
   return boardStateToLockedGeminiScenario(progressedBoard, {
@@ -498,7 +1038,7 @@ interface AiAssistantPanelProps {
   trainerContextMemory?: string;
   onCaptureBoard: () => Promise<{ base64: string; mimeType: string }>;
   onLoadScenario: (scenario: GeminiScenario) => void;
-  onLoadBoardSnapshot?: (snapshot: BoardState, label?: string) => void;
+  onLoadBoardSnapshot?: (snapshot: BoardState, label?: string, customToast?: string) => void;
   onApplyVoiceTactics?: (parsed: ParsedVoiceTactics) => void;
   onSaveToLibrary: (
     response: GeminiExerciseResponse,
@@ -769,6 +1309,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [patternTitle, setPatternTitle] = useState('');
   const [isCorrectingAi, setIsCorrectingAi] = useState(false);
   const [correctionErrorNote, setCorrectionErrorNote] = useState('');
+  const variantCycleRef = useRef(0);
   const [editingPatternId, setEditingPatternId] = useState<string | null>(null);
   const [editingPatternDraft, setEditingPatternDraft] = useState('');
   const [editingAntiId, setEditingAntiId] = useState<string | null>(null);
@@ -953,21 +1494,39 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   const handleLoadScenarioCard = (esc: GeminiScenario, idx: number) => {
     setActiveScenarioIndex(idx);
-    if (esc.anchoredVariantLock) {
-      onLoadScenario(esc);
+    const isolatedEsc = JSON.parse(JSON.stringify(esc)) as GeminiScenario;
+
+    // For Variants (idx >= 1) or locked scenarios, compile & load the EXACT isolated snapshot
+    // without EVER re-compiling the Base prompt or dragging leftover frames/equipment.
+    if (isolatedEsc.anchoredVariantLock || idx >= 1) {
+      const compiledVariant = compileAiScenarioToBoardState(isolatedEsc, {
+        activePitchMode: isolatedEsc.tipoCancha || pitchMode,
+        isPitchFlipped: Boolean(isPitchFlipped),
+        tacticalPrompt: isolatedEsc.tacticalPrompt,
+        teamAppearance,
+        coachProfile,
+      });
+      const deepSnapshot = JSON.parse(JSON.stringify(compiledVariant)) as BoardState;
+      lastAiSnapshotRef.current = deepSnapshot;
+      if (onLoadBoardSnapshot) {
+        onLoadBoardSnapshot(
+          deepSnapshot,
+          isolatedEsc.nombre,
+          `Escenario "${isolatedEsc.nombre}" cargado en la pizarra`
+        );
+      } else {
+        onLoadScenario(isolatedEsc);
+      }
       return;
     }
 
     const prepared: GeminiScenario = {
-      ...applySpaceSelectionToScenario(esc, espacio, modalidad, {
+      ...applySpaceSelectionToScenario(isolatedEsc, espacio, modalidad, {
         currentPitchMode: pitchMode,
         promptText: prompt,
       }),
-      tacticalPrompt: prompt.trim() || esc.tacticalPrompt || undefined,
+      tacticalPrompt: prompt.trim() || isolatedEsc.tacticalPrompt || undefined,
     };
-    onLoadScenario(prepared);
-
-    // Auto-capture the loaded base exercise into anchoredScenario memory
     const compiledBase = compileAiScenarioToBoardState(prepared, {
       activePitchMode: pitchMode,
       isPitchFlipped: Boolean(isPitchFlipped),
@@ -975,9 +1534,22 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       teamAppearance,
       coachProfile,
     });
-    lastAiSnapshotRef.current = JSON.parse(JSON.stringify(compiledBase)) as BoardState;
-    const captured = captureAnchoredScenarioFromBoard(compiledBase, {
-      title: esc.nombre || result?.titulo,
+    const deepBaseSnapshot = JSON.parse(JSON.stringify(compiledBase)) as BoardState;
+    lastAiSnapshotRef.current = deepBaseSnapshot;
+
+    if (onLoadBoardSnapshot) {
+      onLoadBoardSnapshot(
+        deepBaseSnapshot,
+        prepared.nombre,
+        `Escenario "${prepared.nombre}" cargado en la pizarra`
+      );
+    } else {
+      onLoadScenario(prepared);
+    }
+
+    // Auto-capture the loaded Base exercise into anchoredScenario memory
+    const captured = captureAnchoredScenarioFromBoard(deepBaseSnapshot, {
+      title: isolatedEsc.nombre || result?.titulo,
       category: objetivoTactico,
       modality: modalidad,
     });
@@ -986,6 +1558,56 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       saveAnchoredScenarioToStorage(captured);
       onAnchoredScenarioChange?.(captured);
     }
+  };
+
+  /**
+   * Replaces ONLY `scenarios[1]` (keeping `scenarios[0]` 100% untouched) with a new
+   * domain-appropriate tactical progression respecting active DT Rules and enabled materials.
+   */
+  const handleRegenerateVariantOnly = () => {
+    if (!result || result.escenarios.length === 0) return;
+    const baseScenario = JSON.parse(JSON.stringify(result.escenarios[0])) as GeminiScenario;
+    const baseCompiled = compileAiScenarioToBoardState(baseScenario, {
+      activePitchMode: baseScenario.tipoCancha || pitchMode,
+      isPitchFlipped: Boolean(isPitchFlipped),
+      tacticalPrompt: baseScenario.tacticalPrompt || prompt.trim() || undefined,
+      teamAppearance,
+      coachProfile,
+    });
+
+    variantCycleRef.current += 1;
+    const nextCycle = variantCycleRef.current;
+    const preset = VARIANT_CYCLE_PRESETS[nextCycle % VARIANT_CYCLE_PRESETS.length];
+    const methodologyCtx: VariantMethodologyContext = {
+      coachProfile,
+      selectedMaterials,
+      modalidad,
+      espacio,
+      objetivoTactico,
+      dtRulesText: dtRules,
+      basePrompt: baseScenario.tacticalPrompt || prompt.trim(),
+      variantCycleIndex: nextCycle,
+    };
+
+    const progressedBoard = buildProgressedUnlockedVariantBoard(
+      baseCompiled,
+      preset.nombre,
+      preset.descripcion,
+      methodologyCtx
+    );
+    const nextVariantScenario = boardStateToLockedGeminiScenario(progressedBoard, {
+      nombre: preset.nombre,
+      descripcion: preset.descripcion,
+      tacticalPrompt: preset.nombre,
+    });
+
+    const nextResult: GeminiExerciseResponse = {
+      ...result,
+      escenarios: [baseScenario, nextVariantScenario],
+    };
+    setResult(nextResult);
+    onResultGenerated?.(nextResult);
+    showTimedToast('Nueva variante generada (Base intacta)');
   };
 
   const handleSaveDtRules = () => {
@@ -1559,38 +2181,67 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         onResultGenerated?.(stackedResult);
         showTimedToast('Variante actualizada sobre la Base Anclada (2 escenarios únicos)');
       } else {
-        const mappedScenarios = data.escenarios.map((esc, idx) => ({
-          ...applySpaceSelectionToScenario(esc, promptOverrides.espacio, promptOverrides.modalidad, {
-            currentPitchMode: pitchMode,
-            promptText: idx === 0 ? cleanPrompt || prompt : `${esc.nombre || ''} ${esc.descripcion || ''}`.trim() || cleanPrompt || prompt,
-          }),
-          tacticalPrompt:
-            idx === 0
-              ? cleanPrompt || prompt.trim() || esc.tacticalPrompt || undefined
-              : `${esc.nombre || ''} ${esc.descripcion || ''}`.trim() || esc.tacticalPrompt || undefined,
-        }));
+        variantCycleRef.current = 0;
+        const methodologyCtx: VariantMethodologyContext = {
+          coachProfile,
+          selectedMaterials,
+          modalidad: promptOverrides.modalidad,
+          espacio: promptOverrides.espacio,
+          objetivoTactico,
+          dtRulesText: dtRules,
+          basePrompt: cleanPrompt || prompt.trim(),
+          variantCycleIndex: 0,
+        };
+
+        const mappedScenarios = data.escenarios.map((esc, idx) => {
+          const isolated = JSON.parse(JSON.stringify(esc)) as GeminiScenario;
+          return {
+            ...applySpaceSelectionToScenario(isolated, promptOverrides.espacio, promptOverrides.modalidad, {
+              currentPitchMode: pitchMode,
+              promptText:
+                idx === 0
+                  ? cleanPrompt || prompt
+                  : `${isolated.nombre || ''} ${isolated.descripcion || ''}`.trim() || cleanPrompt || prompt,
+            }),
+            tacticalPrompt:
+              idx === 0
+                ? cleanPrompt || prompt.trim() || isolated.tacticalPrompt || undefined
+                : `${isolated.nombre || ''} ${isolated.descripcion || ''}`.trim() ||
+                  isolated.tacticalPrompt ||
+                  undefined,
+          };
+        });
 
         let baseCompiled: BoardState | null = null;
         if (mappedScenarios[0]) {
-          baseCompiled = compileAiScenarioToBoardState(mappedScenarios[0], {
-            activePitchMode: pitchMode,
-            isPitchFlipped: Boolean(isPitchFlipped),
-            tacticalPrompt: mappedScenarios[0].tacticalPrompt,
-            teamAppearance,
-            coachProfile,
-          });
+          baseCompiled = compileAiScenarioToBoardState(
+            JSON.parse(JSON.stringify(mappedScenarios[0])) as GeminiScenario,
+            {
+              activePitchMode: pitchMode,
+              isPitchFlipped: Boolean(isPitchFlipped),
+              tacticalPrompt: mappedScenarios[0].tacticalPrompt,
+              teamAppearance,
+              coachProfile,
+            }
+          );
         }
 
         const processedScenarios = mappedScenarios.map((esc, idx) => {
           if (idx === 1 && mappedScenarios[0] && baseCompiled) {
-            return ensureDistinctUnlockedVariant(mappedScenarios[0], esc, baseCompiled, {
-              activePitchMode: pitchMode,
-              isPitchFlipped: Boolean(isPitchFlipped),
-              teamAppearance,
-              coachProfile,
-            });
+            return ensureDistinctUnlockedVariant(
+              JSON.parse(JSON.stringify(mappedScenarios[0])) as GeminiScenario,
+              JSON.parse(JSON.stringify(esc)) as GeminiScenario,
+              JSON.parse(JSON.stringify(baseCompiled)) as BoardState,
+              {
+                activePitchMode: pitchMode,
+                isPitchFlipped: Boolean(isPitchFlipped),
+                teamAppearance,
+                coachProfile,
+                methodologyContext: methodologyCtx,
+              }
+            );
           }
-          return esc;
+          return JSON.parse(JSON.stringify(esc)) as GeminiScenario;
         });
 
         const processedResult: GeminiExerciseResponse = {
@@ -2717,6 +3368,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       <PlayCircle className="w-4 h-4" />
                       <span>Cargar en Pizarra</span>
                     </button>
+                    {idx === 1 && !isVariantMode && (
+                      <button
+                        type="button"
+                        onClick={handleRegenerateVariantOnly}
+                        aria-label="Cambiar solo esta variante manteniendo la base intacta"
+                        title="Otra Variante (mantiene la Base intacta)"
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1 touch-manipulation shrink-0"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
+                        <span className="hidden sm:inline">Otra</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleSaveScenario(esc)}

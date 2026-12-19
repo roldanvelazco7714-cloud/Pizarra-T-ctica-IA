@@ -182,6 +182,238 @@ type ExternalDragPayload =
       releaseCapture?: () => void;
     };
 
+const SMART_ARROW_PLAYER_CAPTURE_RADIUS = 4.8;
+const SMART_ARROW_BALL_CAPTURE_RADIUS = 5.2;
+const SMART_ARROW_POSSESSOR_BALL_RADIUS = 5.8;
+const SMART_ARROW_MAX_FRAMES = 30;
+
+export interface SmartArrowResult {
+  nextState: BoardState;
+  linkedTarget: 'player' | 'ball' | null;
+  targetStepNumber: number | null;
+}
+
+/**
+ * Links manual arrows drawn in Animation Mode to `Paso actual + 1`:
+ * - Desmarque ('movimiento'), Curva ('curva_flecha'), Zig-Zag ('zigzag') born on a player
+ *   create/update the next frame moving that player to (x2, y2) while keeping curve/zigzag geometry.
+ * - Pase ('pase') born on a ball or its possessor creates/updates the next frame moving
+ *   the ball to (x2, y2).
+ * - In Static Mode or when born in empty space, leaves the arrow strictly as visual drawing.
+ */
+export function applySmartArrowToBoardState(
+  prev: BoardState,
+  arrowDraft: Omit<PitchArrow, 'id'>,
+  arrowId = `arr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`
+): SmartArrowResult {
+  const frames = prev.frames;
+  const activeIdx = Math.min(Math.max(0, prev.activeFrameIndex), Math.max(0, frames.length - 1));
+  const activeFrame = frames[activeIdx];
+  if (!activeFrame) {
+    return { nextState: prev, linkedTarget: null, targetStepNumber: null };
+  }
+
+  const baseArrow: PitchArrow = { ...arrowDraft, id: arrowId };
+  const isAnimationMode = prev.boardMode !== 'static';
+
+  const commitPureDrawing = (): SmartArrowResult => ({
+    nextState: {
+      ...prev,
+      frames: frames.map((f, idx) =>
+        idx === activeIdx ? { ...f, flechas: [...f.flechas, baseArrow] } : f
+      ),
+    },
+    linkedTarget: null,
+    targetStepNumber: null,
+  });
+
+  if (!isAnimationMode) {
+    return commitPureDrawing();
+  }
+
+  const endX = clampNormX(baseArrow.x2);
+  const endY = clampNormY(baseArrow.y2);
+
+  const ensureNextFrame = (
+    updatedActiveFrame: AnimationFrame
+  ): { nextFrames: AnimationFrame[]; nextIdx: number } | null => {
+    const nextIdx = activeIdx + 1;
+    if (nextIdx < frames.length) {
+      const clonedNext = JSON.parse(JSON.stringify(frames[nextIdx])) as AnimationFrame;
+      const nextFrames = frames.map((f, idx) =>
+        idx === activeIdx ? updatedActiveFrame : idx === nextIdx ? clonedNext : f
+      );
+      return { nextFrames, nextIdx };
+    }
+    if (frames.length >= SMART_ARROW_MAX_FRAMES) {
+      return null;
+    }
+    const createdNext: AnimationFrame = {
+      id: `frame-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      paso: nextIdx + 1,
+      jugadores: JSON.parse(JSON.stringify(updatedActiveFrame.jugadores)),
+      pelotas: JSON.parse(JSON.stringify(updatedActiveFrame.pelotas)),
+      flechas: [],
+      zonas: JSON.parse(JSON.stringify(updatedActiveFrame.zonas)),
+      textos: JSON.parse(JSON.stringify(updatedActiveFrame.textos)),
+    };
+    const nextFrames = [
+      ...frames.slice(0, activeIdx),
+      updatedActiveFrame,
+      createdNext,
+      ...frames.slice(activeIdx + 1),
+    ].map((f, idx) => ({ ...f, paso: idx + 1 }));
+    return { nextFrames, nextIdx };
+  };
+
+  // Case 1: Desmarque / Curva / Zig-Zag born on an active player (Equipo A, Equipo B or Comodín)
+  if (
+    baseArrow.tipo === 'movimiento' ||
+    baseArrow.tipo === 'curva_flecha' ||
+    baseArrow.tipo === 'zigzag'
+  ) {
+    let matchedPlayer: PitchPlayer | null = null;
+    let bestDist = Infinity;
+    for (const p of activeFrame.jugadores) {
+      const d = Math.hypot(p.x - baseArrow.x1, p.y - baseArrow.y1);
+      if (d <= SMART_ARROW_PLAYER_CAPTURE_RADIUS && d < bestDist) {
+        bestDist = d;
+        matchedPlayer = p;
+      }
+    }
+
+    if (!matchedPlayer) {
+      return commitPureDrawing();
+    }
+
+    const updatedActiveFrame: AnimationFrame = {
+      ...activeFrame,
+      flechas: [...activeFrame.flechas, baseArrow],
+    };
+    const ensured = ensureNextFrame(updatedActiveFrame);
+    if (!ensured) {
+      return commitPureDrawing();
+    }
+
+    const { nextFrames, nextIdx } = ensured;
+    const targetFrame = nextFrames[nextIdx];
+    const hasPlayerInNext = targetFrame.jugadores.some((p) => p.id === matchedPlayer!.id);
+    const updatedPlayers = hasPlayerInNext
+      ? targetFrame.jugadores.map((p) =>
+          p.id === matchedPlayer!.id ? { ...p, x: endX, y: endY } : p
+        )
+      : [...targetFrame.jugadores, { ...matchedPlayer, x: endX, y: endY }];
+
+    nextFrames[nextIdx] = {
+      ...targetFrame,
+      jugadores: updatedPlayers,
+    };
+
+    return {
+      nextState: {
+        ...prev,
+        frames: nextFrames,
+      },
+      linkedTarget: 'player',
+      targetStepNumber: nextIdx + 1,
+    };
+  }
+
+  // Case 2: Pase born on a ball or on the current possessor of a ball
+  if (baseArrow.tipo === 'pase') {
+    let matchedBall = activeFrame.pelotas.reduce<
+      { ball: AnimationFrame['pelotas'][number]; dist: number } | null
+    >((best, b) => {
+      const d = Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1);
+      if (d <= SMART_ARROW_BALL_CAPTURE_RADIUS && (!best || d < best.dist)) {
+        return { ball: b, dist: d };
+      }
+      return best;
+    }, null)?.ball ?? null;
+
+    if (!matchedBall) {
+      let originPlayer: PitchPlayer | null = null;
+      let bestPlayerDist = Infinity;
+      for (const p of activeFrame.jugadores) {
+        const d = Math.hypot(p.x - baseArrow.x1, p.y - baseArrow.y1);
+        if (d <= SMART_ARROW_PLAYER_CAPTURE_RADIUS && d < bestPlayerDist) {
+          bestPlayerDist = d;
+          originPlayer = p;
+        }
+      }
+      if (originPlayer) {
+        let bestBallDist = Infinity;
+        for (const b of activeFrame.pelotas) {
+          const d = Math.hypot(b.x - originPlayer.x, b.y - originPlayer.y);
+          if (d <= SMART_ARROW_POSSESSOR_BALL_RADIUS && d < bestBallDist) {
+            bestBallDist = d;
+            matchedBall = b;
+          }
+        }
+      }
+    }
+
+    if (!matchedBall) {
+      return commitPureDrawing();
+    }
+
+    const linkedArrow: PitchArrow = {
+      ...baseArrow,
+      linkedBallId: matchedBall.id,
+    };
+    const updatedActiveFrame: AnimationFrame = {
+      ...activeFrame,
+      flechas: [...activeFrame.flechas, linkedArrow],
+    };
+    const ensured = ensureNextFrame(updatedActiveFrame);
+    if (!ensured) {
+      return commitPureDrawing();
+    }
+
+    const { nextFrames, nextIdx } = ensured;
+    const targetFrame = nextFrames[nextIdx];
+    const hasBallInNext = targetFrame.pelotas.some((b) => b.id === matchedBall!.id);
+    const updatedBalls = hasBallInNext
+      ? targetFrame.pelotas.map((b) =>
+          b.id === matchedBall!.id
+            ? {
+                ...b,
+                x: endX,
+                y: endY,
+                anchored: false,
+                ...(linkedArrow.trajectory ? { trajectory: linkedArrow.trajectory } : {}),
+              }
+            : b
+        )
+      : [
+          ...targetFrame.pelotas,
+          {
+            ...matchedBall,
+            x: endX,
+            y: endY,
+            anchored: false,
+            ...(linkedArrow.trajectory ? { trajectory: linkedArrow.trajectory } : {}),
+          },
+        ];
+
+    nextFrames[nextIdx] = {
+      ...targetFrame,
+      pelotas: updatedBalls,
+    };
+
+    return {
+      nextState: {
+        ...prev,
+        frames: nextFrames,
+      },
+      linkedTarget: 'ball',
+      targetStepNumber: nextIdx + 1,
+    };
+  }
+
+  return commitPureDrawing();
+}
+
 export function TacticalWorkspace() {
   const {
     account,
@@ -587,7 +819,7 @@ export function TacticalWorkspace() {
   );
 
   const handleLoadBoardSnapshot = useCallback(
-    (snapshot: BoardState, label?: string) => {
+    (snapshot: BoardState, label?: string, customToast?: string) => {
       stopPlayback();
       setSelectedItem(null);
       const clean = sanitizeBoardState(JSON.parse(JSON.stringify(snapshot)) as BoardState);
@@ -596,7 +828,11 @@ export function TacticalWorkspace() {
         boardMode: clean.frames.length >= 2 ? 'animation' : clean.boardMode,
         activeFrameIndex: 0,
       });
-      if (label) showToast(`Patrón "${label}" cargado en la pizarra`);
+      if (customToast) {
+        showToast(customToast);
+      } else if (label) {
+        showToast(`Patrón "${label}" cargado en la pizarra`);
+      }
     },
     [stopPlayback, setBoardState, showToast]
   );
@@ -711,15 +947,21 @@ export function TacticalWorkspace() {
   const handleAddArrow = useCallback(
     (arrow: Omit<AnimationFrame['flechas'][number], 'id'>) => {
       pushUndoEntry({ kind: 'drawing' });
-      updateActiveFrame((f) => ({
-        ...f,
-        flechas: [
-          ...f.flechas,
-          { ...arrow, id: `arr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` },
-        ],
-      }));
+      let feedbackMsg: string | null = null;
+      setBoardState((prev) => {
+        const res = applySmartArrowToBoardState(prev, arrow);
+        if (res.linkedTarget === 'player' && res.targetStepNumber) {
+          feedbackMsg = `Trayectoria vinculada automáticamente al Paso ${res.targetStepNumber}`;
+        } else if (res.linkedTarget === 'ball' && res.targetStepNumber) {
+          feedbackMsg = `Pase vinculado al balón en Paso ${res.targetStepNumber}`;
+        }
+        return res.nextState;
+      });
+      if (feedbackMsg) {
+        showToast(feedbackMsg);
+      }
     },
-    [pushUndoEntry, updateActiveFrame]
+    [pushUndoEntry, showToast]
   );
 
   const handleAddZone = useCallback(
@@ -1333,7 +1575,7 @@ export function TacticalWorkspace() {
     [activeProfileId]
   );
 
-  // Load AI Scenario onto the Board with exact surface projection & inventory control
+  // Load AI Scenario onto the Board with exact surface projection & deep isolation
   const handleLoadScenario = useCallback(
     (scenario: GeminiScenario) => {
       if (!Array.isArray(scenario.fotogramas) || scenario.fotogramas.length === 0) {
@@ -1341,19 +1583,22 @@ export function TacticalWorkspace() {
       }
       stopPlayback();
       setSelectedItem(null);
+      const isolatedScenario = JSON.parse(JSON.stringify(scenario)) as GeminiScenario;
       setBoardState((prev) => {
-        const nextBoard = compileAiScenarioToBoardState(scenario, {
+        const nextBoard = compileAiScenarioToBoardState(isolatedScenario, {
           activePitchMode: prev.pitchMode,
           isPitchFlipped: Boolean(prev.isPitchFlipped),
           showThirdsZones: Boolean(prev.showThirdsZones),
           showPlayerNames: Boolean(prev.showPlayerNames),
-          tacticalPrompt: scenario.tacticalPrompt,
-          existingEquipment: prev.equipment,
+          tacticalPrompt: isolatedScenario.tacticalPrompt,
           teamAppearance: prev.teamAppearance,
         });
+        const cleanNext = sanitizeBoardState(
+          JSON.parse(JSON.stringify(nextBoard)) as BoardState
+        );
         return {
-          ...nextBoard,
-          boardMode: nextBoard.frames.length >= 2 ? 'animation' : 'static',
+          ...cleanNext,
+          boardMode: cleanNext.frames.length >= 2 ? 'animation' : 'static',
           activeFrameIndex: 0,
         };
       });
@@ -1638,6 +1883,38 @@ export function TacticalWorkspace() {
                   >
                     <Box className="w-3 h-3" />
                     <span>3D</span>
+                  </button>
+                </div>
+
+                <div
+                  className="shrink-0 flex md:hidden items-center bg-slate-900 border border-slate-800 rounded-xl p-0.5 gap-0.5 whitespace-nowrap"
+                  title="Pizarra Estática vs Modo Animación"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleSetBoardWorkMode('static')}
+                    aria-label="Modo Pizarra Estática"
+                    className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] px-1.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-0.5 transition-all ${
+                      boardWorkMode === 'static'
+                        ? 'bg-sky-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <PenTool className="w-3 h-3 shrink-0" />
+                    <span>Estát.</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetBoardWorkMode('animation')}
+                    aria-label="Modo Animación"
+                    className={`shrink-0 whitespace-nowrap touch-manipulation min-h-[28px] px-1.5 py-1 rounded-lg text-[10px] font-bold flex items-center gap-0.5 transition-all ${
+                      boardWorkMode === 'animation'
+                        ? 'bg-emerald-700 text-white shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Clapperboard className="w-3 h-3 shrink-0" />
+                    <span>Anim.</span>
                   </button>
                 </div>
 

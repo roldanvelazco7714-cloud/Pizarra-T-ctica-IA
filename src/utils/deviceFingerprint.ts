@@ -156,7 +156,7 @@ function getCanonicalPlatform(): CanonicalPlatform {
     return 'ios';
   }
   if (isAppleTouchDesktopSpoof(ua, rawPlatform, chPlatform, maxTouchPoints)) {
-    const { screenMin } = getNormalizedScreenMetrics();
+    const screenMin = getNormalizedScreenMin();
     return screenMin > 0 && screenMin < 600 ? 'ios' : 'ipados';
   }
   if (isAndroidOrTouchArmContext(nav)) {
@@ -178,16 +178,11 @@ function getCanonicalPlatform(): CanonicalPlatform {
   return (chPlatform || rawPlatform || 'unknown').trim().toLowerCase() || 'unknown';
 }
 
-function getNormalizedScreenMetrics(): {
-  screenMin: number;
-  screenMax: number;
-  colorDepth: number;
-  devicePixelRatio: number;
-} {
-  if (typeof window === 'undefined') {
-    return { screenMin: 0, screenMax: 0, colorDepth: 24, devicePixelRatio: 1 };
-  }
+export const STABLE_DEVICE_ID_KEY = 'ptia_stable_device_id_v2';
+const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365 * 5; // 5 years
 
+function getNormalizedScreenMin(): number {
+  if (typeof window === 'undefined') return 0;
   const rawWidth =
     typeof window.screen?.width === 'number' && Number.isFinite(window.screen.width)
       ? Math.max(0, Math.round(window.screen.width))
@@ -196,63 +191,137 @@ function getNormalizedScreenMetrics(): {
     typeof window.screen?.height === 'number' && Number.isFinite(window.screen.height)
       ? Math.max(0, Math.round(window.screen.height))
       : 0;
-
-  const screenMin = Math.min(rawWidth, rawHeight);
-  const screenMax = Math.max(rawWidth, rawHeight);
-  const colorDepth =
-    typeof window.screen?.colorDepth === 'number' &&
-    Number.isFinite(window.screen.colorDepth) &&
-    window.screen.colorDepth > 0
-      ? Math.round(window.screen.colorDepth)
-      : 24;
-  const dprRaw =
-    typeof window.devicePixelRatio === 'number' &&
-    Number.isFinite(window.devicePixelRatio) &&
-    window.devicePixelRatio > 0
-      ? window.devicePixelRatio
-      : 1;
-  const devicePixelRatio = Number(dprRaw.toFixed(2));
-
-  return { screenMin, screenMax, colorDepth, devicePixelRatio };
+  return Math.min(rawWidth, rawHeight);
 }
 
-function getWebGLSignature(): { vendor: string; renderer: string } {
-  if (typeof document === 'undefined') {
-    return { vendor: 'unknown', renderer: 'unknown' };
+function readCookieValue(name: string): string | null {
+  if (typeof document === 'undefined' || typeof document.cookie !== 'string') {
+    return null;
   }
-
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = (canvas.getContext('webgl') ||
-      canvas.getContext('experimental-webgl')) as WebGLRenderingContext | null;
-    if (!gl) {
-      return { vendor: 'no-webgl', renderer: 'no-webgl' };
+  const encodedPrefix = `${encodeURIComponent(name)}=`;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(encodedPrefix)) {
+      const raw = trimmed.slice(encodedPrefix.length).trim();
+      try {
+        const decoded = decodeURIComponent(raw).trim();
+        if (decoded) return decoded;
+      } catch {
+        if (raw) return raw;
+      }
     }
+  }
+  return null;
+}
 
-    try {
-      const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
-      const rawVendor = debugExt
-        ? gl.getParameter(debugExt.UNMASKED_VENDOR_WEBGL)
-        : gl.getParameter(gl.VENDOR);
-      const rawRenderer = debugExt
-        ? gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL)
-        : gl.getParameter(gl.RENDERER);
+function writeCookieValue(name: string, value: string): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const secureFlag =
+      typeof window !== 'undefined' && window.location?.protocol === 'https:'
+        ? '; Secure'
+        : '';
+    document.cookie = `${encodeURIComponent(name)}=${encodeURIComponent(
+      value
+    )}; path=/; max-age=${COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secureFlag}`;
+  } catch {
+    // Ignore cookie write failures in restricted environments
+  }
+}
 
-      const normalize = (val: unknown, fallback: string): string =>
-        typeof val === 'string' && val.trim()
-          ? val.replace(/\s+/g, ' ').trim().toLowerCase()
-          : fallback;
+function generateRandomDeviceToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().toLowerCase();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  return `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
-      return {
-        vendor: normalize(rawVendor, 'unknown-vendor'),
-        renderer: normalize(rawRenderer, 'unknown-renderer'),
-      };
-    } finally {
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
+/**
+ * Reads or creates a persistent per-installation device ID redundantly stored in
+ * both `localStorage` and a first-party `cookie`, cross-syncing both stores so
+ * Chrome and the installed PWA on the same Tablet/Phone always share the exact same ID.
+ */
+export function getOrCreateStableDeviceId(): string {
+  let fromStorage: string | null = null;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const val = window.localStorage.getItem(STABLE_DEVICE_ID_KEY);
+      if (val && val.trim().length >= 8) {
+        fromStorage = val.trim();
+      }
     }
   } catch {
-    return { vendor: 'webgl-error', renderer: 'webgl-error' };
+    fromStorage = null;
   }
+
+  const fromCookie = readCookieValue(STABLE_DEVICE_ID_KEY);
+  const resolved = fromCookie || fromStorage || generateRandomDeviceToken();
+
+  // Cross-sync both redundant stores so Chrome <-> PWA stay locked to the same ID
+  if (fromStorage !== resolved) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(STABLE_DEVICE_ID_KEY, resolved);
+      }
+    } catch {
+      // Ignore storage quota/private-mode errors
+    }
+  }
+  if (fromCookie !== resolved) {
+    writeCookieValue(STABLE_DEVICE_ID_KEY, resolved);
+  }
+
+  return resolved;
+}
+
+export interface StableHardwarePayloadInput {
+  canonicalPlatform: CanonicalPlatform;
+  hardwareConcurrency: number;
+  deviceMemory: number | 'na';
+  hasTouch: boolean;
+  stableDeviceId: string;
+}
+
+/**
+ * Pure deterministic payload builder excluding ALL volatile properties
+ * (no innerWidth/innerHeight, screen dimensions, orientation, devicePixelRatio,
+ * zoom, WebGL, or standalone PWA display-mode).
+ */
+export function buildStableFingerprintPayload(
+  input: StableHardwarePayloadInput
+): string {
+  const safeCores =
+    typeof input.hardwareConcurrency === 'number' &&
+    Number.isFinite(input.hardwareConcurrency) &&
+    input.hardwareConcurrency > 0
+      ? Math.round(input.hardwareConcurrency)
+      : 0;
+  const safeMem =
+    typeof input.deviceMemory === 'number' &&
+    Number.isFinite(input.deviceMemory) &&
+    input.deviceMemory > 0
+      ? input.deviceMemory
+      : 'na';
+  const touchToken = input.hasTouch ? 'touch' : 'no-touch';
+  const safePlatform = (input.canonicalPlatform || 'unknown').trim().toLowerCase();
+  const safeId = (input.stableDeviceId || 'anon').trim();
+
+  return [
+    'v2-stable',
+    safePlatform,
+    safeCores,
+    safeMem,
+    touchToken,
+    safeId,
+  ].join('|');
 }
 
 function encodeUtf8Bytes(input: string): Uint8Array {
@@ -407,7 +476,7 @@ export function classifyDeviceCategory(): DeviceCategory {
   const chPlatform = nav.userAgentData?.platform || '';
   const maxTouchPoints =
     typeof nav.maxTouchPoints === 'number' ? nav.maxTouchPoints : 0;
-  const { screenMin } = getNormalizedScreenMetrics();
+  const screenMin = getNormalizedScreenMin();
   const canonicalPlatform = getCanonicalPlatform();
 
   // Priority 1: Apple iPad / iPhone (including Desktop Mode where iPadOS/iOS spoofs Macintosh / MacIntel)
@@ -492,8 +561,6 @@ export function buildReadableDeviceName(deviceType: DeviceCategory): string {
 
 async function computeDeviceFingerprint(): Promise<DeviceFingerprint> {
   const nav = getExtendedNavigator();
-  const { screenMin, screenMax, colorDepth, devicePixelRatio } =
-    getNormalizedScreenMetrics();
   const canonicalPlatform = getCanonicalPlatform();
   const hardwareConcurrency =
     nav &&
@@ -501,39 +568,22 @@ async function computeDeviceFingerprint(): Promise<DeviceFingerprint> {
     Number.isFinite(nav.hardwareConcurrency)
       ? nav.hardwareConcurrency
       : 0;
-  const deviceMemory =
+  const deviceMemory: number | 'na' =
     nav &&
     typeof nav.deviceMemory === 'number' &&
     Number.isFinite(nav.deviceMemory)
       ? nav.deviceMemory
       : 'na';
+  const hasTouch = nav ? hasRealTouchScreen(nav) : false;
+  const stableDeviceId = getOrCreateStableDeviceId();
 
-  let timeZone = 'unknown';
-  try {
-    timeZone =
-      Intl.DateTimeFormat().resolvedOptions().timeZone?.toLowerCase() ||
-      'unknown';
-  } catch {
-    timeZone = 'unknown';
-  }
-
-  const language = (nav?.language || 'unknown').trim().toLowerCase();
-  const webgl = getWebGLSignature();
-
-  const payload = [
-    'v1',
-    screenMin,
-    screenMax,
-    colorDepth,
-    devicePixelRatio,
+  const payload = buildStableFingerprintPayload({
     canonicalPlatform,
     hardwareConcurrency,
     deviceMemory,
-    timeZone,
-    language,
-    webgl.vendor,
-    webgl.renderer,
-  ].join('|');
+    hasTouch,
+    stableDeviceId,
+  });
 
   const machineHash = await sha256Hex(payload);
   const deviceType = classifyDeviceCategory();
@@ -544,6 +594,10 @@ async function computeDeviceFingerprint(): Promise<DeviceFingerprint> {
     deviceType,
     deviceName,
   };
+}
+
+export function resetCachedDeviceFingerprint(): void {
+  cachedFingerprintPromise = null;
 }
 
 export function getDeviceFingerprint(): Promise<DeviceFingerprint> {
