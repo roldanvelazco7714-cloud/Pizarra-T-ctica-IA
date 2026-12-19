@@ -62,6 +62,7 @@ import {
   moveTextAnnotationInState,
   placeSquadPlayerInState,
   removeTeamFromBoardState,
+  resolveInterpolatedSample,
   restoreTeamToBoardState,
   rotateEquipmentInState,
   scaleEquipmentInState,
@@ -266,7 +267,7 @@ export function applySmartArrowToBoardState(
     return { nextFrames, nextIdx };
   };
 
-  // Case 1: Desmarque / Curva / Zig-Zag born on an active player (Equipo A, Equipo B or Comodín)
+  // Case 1: Desmarque / Curva / Zig-Zag born on an active player (and linked ball on zig-zag dribble)
   if (
     baseArrow.tipo === 'movimiento' ||
     baseArrow.tipo === 'curva_flecha' ||
@@ -282,13 +283,37 @@ export function applySmartArrowToBoardState(
       }
     }
 
-    if (!matchedPlayer) {
+    let matchedZigzagBall: AnimationFrame['pelotas'][number] | null = null;
+    if (baseArrow.tipo === 'zigzag') {
+      let bestBallDist = Infinity;
+      for (const b of activeFrame.pelotas) {
+        if (b.anchored) continue;
+        const dArrow = Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1);
+        const dPlayer = matchedPlayer
+          ? Math.hypot(b.x - matchedPlayer.x, b.y - matchedPlayer.y)
+          : Infinity;
+        if (
+          (dArrow <= SMART_ARROW_BALL_CAPTURE_RADIUS ||
+            dPlayer <= SMART_ARROW_POSSESSOR_BALL_RADIUS) &&
+          Math.min(dArrow, dPlayer) < bestBallDist
+        ) {
+          bestBallDist = Math.min(dArrow, dPlayer);
+          matchedZigzagBall = b;
+        }
+      }
+    }
+
+    if (!matchedPlayer && !matchedZigzagBall) {
       return commitPureDrawing();
     }
 
+    const storedArrow: PitchArrow = matchedZigzagBall
+      ? { ...baseArrow, linkedBallId: matchedZigzagBall.id }
+      : baseArrow;
+
     const updatedActiveFrame: AnimationFrame = {
       ...activeFrame,
-      flechas: [...activeFrame.flechas, baseArrow],
+      flechas: [...activeFrame.flechas, storedArrow],
     };
     const ensured = ensureNextFrame(updatedActiveFrame);
     if (!ensured) {
@@ -297,16 +322,38 @@ export function applySmartArrowToBoardState(
 
     const { nextFrames, nextIdx } = ensured;
     const targetFrame = nextFrames[nextIdx];
-    const hasPlayerInNext = targetFrame.jugadores.some((p) => p.id === matchedPlayer!.id);
-    const updatedPlayers = hasPlayerInNext
-      ? targetFrame.jugadores.map((p) =>
-          p.id === matchedPlayer!.id ? { ...p, x: endX, y: endY } : p
-        )
-      : [...targetFrame.jugadores, { ...matchedPlayer, x: endX, y: endY }];
+    const updatedPlayers = matchedPlayer
+      ? targetFrame.jugadores.some((p) => p.id === matchedPlayer!.id)
+        ? targetFrame.jugadores.map((p) =>
+            p.id === matchedPlayer!.id ? { ...p, x: endX, y: endY } : p
+          )
+        : [...targetFrame.jugadores, { ...matchedPlayer, x: endX, y: endY }]
+      : targetFrame.jugadores;
+
+    let updatedBalls = targetFrame.pelotas;
+    if (matchedZigzagBall) {
+      const ballDestX = matchedPlayer
+        ? clampNormX(endX + (matchedZigzagBall.x - matchedPlayer.x))
+        : endX;
+      const ballDestY = matchedPlayer
+        ? clampNormY(endY + (matchedZigzagBall.y - matchedPlayer.y))
+        : endY;
+      updatedBalls = targetFrame.pelotas.some((b) => b.id === matchedZigzagBall!.id)
+        ? targetFrame.pelotas.map((b) =>
+            b.id === matchedZigzagBall!.id
+              ? { ...b, x: ballDestX, y: ballDestY, anchored: false }
+              : b
+          )
+        : [
+            ...targetFrame.pelotas,
+            { ...matchedZigzagBall, x: ballDestX, y: ballDestY, anchored: false },
+          ];
+    }
 
     nextFrames[nextIdx] = {
       ...targetFrame,
       jugadores: updatedPlayers,
+      pelotas: updatedBalls,
     };
 
     return {
@@ -314,7 +361,7 @@ export function applySmartArrowToBoardState(
         ...prev,
         frames: nextFrames,
       },
-      linkedTarget: 'player',
+      linkedTarget: matchedPlayer ? 'player' : 'ball',
       targetStepNumber: nextIdx + 1,
     };
   }
@@ -562,11 +609,17 @@ export function TacticalWorkspace() {
     [boardState.frames]
   );
 
+  const zigzagStepFlags = useMemo(
+    () => boardState.frames.map((f) => f.flechas.some((a) => a.tipo === 'zigzag')),
+    [boardState.frames]
+  );
+
   const {
     isPlaying,
     speed,
     displayFrameIndex,
     transitionMs,
+    activeZigzagTransition,
     setSpeed,
     togglePlay: handleTogglePlay,
     stopPlayback,
@@ -575,7 +628,8 @@ export function TacticalWorkspace() {
     boardState.frames.length,
     boardState.activeFrameIndex,
     clearSelectionOnPlaybackStart,
-    frameDurationsMs
+    frameDurationsMs,
+    zigzagStepFlags
   );
 
   // Debounced auto-save to localStorage & active TrainerProfile sync
@@ -674,6 +728,19 @@ export function TacticalWorkspace() {
       ? boardState.frames[displayFrameIndex + 1]
       : undefined;
   const isFinalFrame = displayFrameIndex >= boardState.frames.length - 1;
+  const liveZigzagSample = useMemo(() => {
+    if (!isPlaying || !activeZigzagTransition) return null;
+    const fromF = boardState.frames[activeZigzagTransition.fromIdx];
+    const toF = boardState.frames[activeZigzagTransition.toIdx];
+    if (!fromF || !toF) return null;
+    return resolveInterpolatedSample(
+      fromF,
+      toF,
+      activeZigzagTransition.tRaw,
+      displayFrameIndex,
+      smartPassingEnabled
+    );
+  }, [isPlaying, activeZigzagTransition, boardState.frames, displayFrameIndex, smartPassingEnabled]);
 
   useEffect(() => {
     return () => {
@@ -2161,13 +2228,17 @@ export function TacticalWorkspace() {
                 shapeStrokeColor={shapeStrokeColor}
                 shapeFillOpacity={shapeFillOpacity}
                 shapeStrokeStyle={shapeStrokeStyle}
-                players={currentFrame.jugadores}
-                balls={currentFrame.pelotas}
+                players={liveZigzagSample ? liveZigzagSample.players : currentFrame.jugadores}
+                balls={liveZigzagSample ? liveZigzagSample.balls : currentFrame.pelotas}
                 prevFrameBalls={prevFrame?.pelotas}
                 nextFrameBalls={nextFrame?.pelotas}
                 isFinalFrame={isFinalFrame}
                 equipment={boardState.equipment}
-                arrows={currentFrame.flechas}
+                arrows={
+                  liveZigzagSample && activeZigzagTransition && activeZigzagTransition.tRaw < 1
+                    ? liveZigzagSample.fromFrame.flechas
+                    : currentFrame.flechas
+                }
                 zones={currentFrame.zonas}
                 texts={currentFrame.textos || []}
                 teamAppearance={boardState.teamAppearance}
@@ -2175,7 +2246,7 @@ export function TacticalWorkspace() {
                 playerPhotos={playerPhotos}
                 isPlaying={isPlaying}
                 cleanCaptureMode={isCapturingClean || isExportingVideo}
-                transitionMs={transitionMs}
+                transitionMs={liveZigzagSample ? 0 : transitionMs}
                 placementEquipment={placementEquipment}
                 onPlaceEquipmentAt={handlePlaceEquipmentOnPitch}
                 selectedItem={selectedItem}

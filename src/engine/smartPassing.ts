@@ -1,5 +1,6 @@
 import { AnimationFrame, PitchArrow, PitchBall } from '../types/tactical';
 import { clampNormX, clampNormY } from '../utils/coordinates';
+import { sampleZigzagArrowAt } from '../utils/drawingGeometry';
 
 /** Maximum normalized distance (0..100) from a pass arrow's origin to auto-link a ball. */
 export const SMART_PASS_LINK_RADIUS = 14;
@@ -7,6 +8,7 @@ export const SMART_PASS_LINK_RADIUS = 14;
 export interface SmartPassTrajectory {
   ballId: string;
   arrowId: string;
+  arrowTipo?: 'pase' | 'zigzag';
   startX: number;
   startY: number;
   endX: number;
@@ -16,18 +18,20 @@ export interface SmartPassTrajectory {
 }
 
 /**
- * Finds the best geometrically linked pass arrow (`tipo === 'pase'`) for each non-anchored ball
- * in a frame. A pass links to a ball either via explicit `linkedBallId` or by nearest origin
+ * Finds the best geometrically linked pass/dribble arrow (`tipo === 'pase' | 'zigzag'`) for each
+ * non-anchored ball in a frame. Links either via explicit `linkedBallId` or by nearest origin
  * `(x1, y1)` within `SMART_PASS_LINK_RADIUS`.
  *
- * Strictly preserves ball independence: if no pass arrow originates near a ball, that ball
+ * Strictly preserves ball independence: if no pass/zigzag arrow originates near a ball, that ball
  * has no Smart Pass trajectory and will NOT be translated automatically.
  */
 export function resolveSmartPassTrajectories(
   frame: Pick<AnimationFrame, 'pelotas' | 'flechas'>
 ): Map<string, SmartPassTrajectory> {
   const trajectories = new Map<string, SmartPassTrajectory>();
-  const passArrows = (frame.flechas || []).filter((a) => a.tipo === 'pase');
+  const passArrows = (frame.flechas || []).filter(
+    (a) => a.tipo === 'pase' || a.tipo === 'zigzag'
+  );
   if (passArrows.length === 0 || !frame.pelotas || frame.pelotas.length === 0) {
     return trajectories;
   }
@@ -41,7 +45,7 @@ export function resolveSmartPassTrajectories(
     let matchedArrow: PitchArrow | null =
       passArrows.find((a) => !usedArrowIds.has(a.id) && a.linkedBallId === ball.id) ?? null;
 
-    // 2. Otherwise find closest pass arrow origin within SMART_PASS_LINK_RADIUS
+    // 2. Otherwise find closest pass/zigzag arrow origin within SMART_PASS_LINK_RADIUS
     if (!matchedArrow) {
       let bestDist = SMART_PASS_LINK_RADIUS;
       for (const arrow of passArrows) {
@@ -63,6 +67,7 @@ export function resolveSmartPassTrajectories(
         trajectories.set(ball.id, {
           ballId: ball.id,
           arrowId: matchedArrow.id,
+          arrowTipo: matchedArrow.tipo === 'zigzag' ? 'zigzag' : 'pase',
           startX: clampNormX(matchedArrow.x1),
           startY: clampNormY(matchedArrow.y1),
           endX: clampNormX(matchedArrow.x2),
@@ -78,14 +83,17 @@ export function resolveSmartPassTrajectories(
 }
 
 /**
- * Evaluates a point along a Smart Pass trajectory at eased parameter `t` (0..1),
- * strictly following the pass vector's origin, length, and orientation.
+ * Evaluates a point along a Smart Pass / Zig-Zag trajectory at eased parameter `t` (0..1),
+ * sampling the real zig-zag polyline for `'zigzag'` arrows and the straight vector for `'pase'`.
  */
 export function evaluateSmartPassAt(
   traj: SmartPassTrajectory,
   t: number
 ): { x: number; y: number } {
   const clampedT = Math.max(0, Math.min(1, t));
+  if (traj.arrowTipo === 'zigzag') {
+    return sampleZigzagArrowAt(traj.startX, traj.startY, traj.endX, traj.endY, clampedT);
+  }
   return {
     x: Number((traj.startX + (traj.endX - traj.startX) * clampedT).toFixed(2)),
     y: Number((traj.startY + (traj.endY - traj.startY) * clampedT).toFixed(2)),

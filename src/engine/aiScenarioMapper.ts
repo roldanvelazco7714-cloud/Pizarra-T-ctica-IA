@@ -26,7 +26,12 @@ import {
   sanitizeZones,
 } from './polygonValidation';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
-import { buildRondoFrames, parseRondoRequest } from './rondoEngine';
+import {
+  RondoSpec,
+  buildRondoFrames,
+  mergeVariantRondoSpecWithBase,
+  parseRondoRequest,
+} from './rondoEngine';
 import {
   compileAnchoredVariantToBoardState,
   normalizeMovableGoalRotation,
@@ -102,11 +107,15 @@ import {
   detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
+  enforceAdditiveBoardInheritance,
+  enforcePolygonSpatialDirectivesOnFrames,
+  extractReferencePolygon,
   getTacticalLaneForY,
   getTacticalLaneNumberForY,
   getTacticalLaneSpec,
   isElevenVsElevenDuelFrames,
   isNineVsNineDuelFrames,
+  isPointInPolygon,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
   normalizeHalfPitchDuelFrames,
@@ -140,11 +149,15 @@ export {
   detectNineVsNineDuelSystemsFromPrompt,
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
+  enforceAdditiveBoardInheritance,
+  enforcePolygonSpatialDirectivesOnFrames,
+  extractReferencePolygon,
   getTacticalLaneForY,
   getTacticalLaneNumberForY,
   getTacticalLaneSpec,
   isElevenVsElevenDuelFrames,
   isNineVsNineDuelFrames,
+  isPointInPolygon,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
   normalizeNineVsNineDuelFrames,
@@ -410,6 +423,8 @@ function detectScenarioCoordScale(scenario: GeminiScenario): CoordScaleDetection
       inspectY(a?.y1);
       inspectX(a?.x2);
       inspectY(a?.y2);
+      inspectX(a?.cx);
+      inspectY(a?.cy);
     }
     for (const t of fg?.textos || []) {
       inspectX(t?.x);
@@ -1009,13 +1024,58 @@ export function compileAiScenarioToBoardState(
   options: CompileAiScenarioOptions = {}
 ): BoardState {
   if (scenario.anchoredVariantLock) {
-    return sanitizeBoardState(
-      compileAnchoredVariantToBoardState(scenario, {
-        isPitchFlipped: Boolean(options.isPitchFlipped),
-        showPlayerNames: Boolean(options.showPlayerNames),
-        teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,
-      })
-    );
+    let lockedBoard = compileAnchoredVariantToBoardState(scenario, {
+      isPitchFlipped: Boolean(options.isPitchFlipped),
+      showPlayerNames: Boolean(options.showPlayerNames),
+      teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,
+    });
+    // Preserve curve control points (cx, cy) on locked scenarios
+    lockedBoard = {
+      ...lockedBoard,
+      frames: lockedBoard.frames.map((frame, fIdx) => {
+        const rawArrows = scenario.fotogramas?.[fIdx]?.flechas || [];
+        return {
+          ...frame,
+          flechas: frame.flechas.map((arrow, aIdx) => {
+            const raw = rawArrows[aIdx];
+            const hasCx = typeof raw?.cx === 'number' && Number.isFinite(raw.cx);
+            const hasCy = typeof raw?.cy === 'number' && Number.isFinite(raw.cy);
+            if (!hasCx && !hasCy) return arrow;
+            return {
+              ...arrow,
+              ...(hasCx ? { cx: round2(Math.max(0, Math.min(100, raw.cx as number))) } : {}),
+              ...(hasCy ? { cy: round2(Math.max(0, Math.min(100, raw.cy as number))) } : {}),
+            };
+          }),
+        };
+      }),
+    };
+    const lockedPrompt = [
+      options.tacticalPrompt,
+      scenario.tacticalPrompt,
+      scenario.nombre,
+      scenario.descripcion,
+    ]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .join(' ');
+    if (scenario.baseInheritance) {
+      lockedBoard = enforceAdditiveBoardInheritance(
+        scenario.baseInheritance,
+        lockedBoard,
+        lockedPrompt
+      );
+    }
+    const lockedMatrix = getPitchSurfaceMatrix(lockedBoard.pitchMode, Boolean(lockedBoard.isPitchFlipped));
+    lockedBoard = {
+      ...lockedBoard,
+      frames: enforcePolygonSpatialDirectivesOnFrames(
+        lockedBoard.frames,
+        lockedBoard.equipment,
+        lockedPrompt,
+        lockedMatrix.innerSafe
+      ),
+    };
+    return sanitizeBoardState(lockedBoard);
   }
 
   const optPrompt = typeof options.tacticalPrompt === 'string' ? options.tacticalPrompt.trim() : '';
@@ -1028,7 +1088,47 @@ export function compileAiScenarioToBoardState(
           ? scenPrompt
           : `${optPrompt} ${scenPrompt}`
       : optPrompt || scenPrompt;
-  const rondoSpec = parseRondoRequest(primaryUserPrompt);
+
+  const variantRondoSpec = parseRondoRequest(primaryUserPrompt);
+  const baseRondoSpec = scenario.basePrompt ? parseRondoRequest(scenario.basePrompt) : null;
+  let rondoSpec: RondoSpec | null =
+    baseRondoSpec && variantRondoSpec
+      ? mergeVariantRondoSpecWithBase(baseRondoSpec, variantRondoSpec)
+      : variantRondoSpec;
+
+  // If a variant inherits from a rondo base without repeating "rondo" in its own title/description,
+  // merge the base prompt + variant prompt so the variant stays strictly additive over the base rondo.
+  if (!rondoSpec && baseRondoSpec && primaryUserPrompt) {
+    const combinedParsed = parseRondoRequest(`${scenario.basePrompt} ${primaryUserPrompt}`);
+    if (combinedParsed) {
+      rondoSpec = mergeVariantRondoSpecWithBase(baseRondoSpec, combinedParsed);
+    }
+  }
+
+  // Never let a variant rondo drop base attackers, defenders, or interior/exterior jokers
+  if (rondoSpec && scenario.baseInheritance?.jugadores?.length && !rondoSpec.noJokersExplicit) {
+    const basePlayers = scenario.baseInheritance.jugadores;
+    const basePoly = extractReferencePolygon(
+      scenario.baseInheritance.materialesEnCancha,
+      scenario.baseInheritance.zonasEnCancha
+    );
+    const baseA = basePlayers.filter((p) => p.equipo === 'A').length;
+    const baseB = basePlayers.filter((p) => p.equipo === 'B').length;
+    const baseNeutrals = basePlayers.filter((p) => p.equipo === 'neutral');
+    const baseInNeutrals =
+      basePoly.length >= 3
+        ? baseNeutrals.filter((p) => isPointInPolygon(p, basePoly)).length
+        : 0;
+    const baseOutNeutrals = baseNeutrals.length - baseInNeutrals;
+
+    rondoSpec = {
+      ...rondoSpec,
+      outer: rondoSpec.explicitVsCount ? Math.max(baseA || rondoSpec.outer, rondoSpec.outer) : Math.max(baseA, rondoSpec.outer),
+      inner: rondoSpec.explicitVsCount ? Math.max(baseB || rondoSpec.inner, rondoSpec.inner) : Math.max(baseB, rondoSpec.inner),
+      insideJokers: Math.max(baseInNeutrals, rondoSpec.insideJokers),
+      jokers: Math.max(baseOutNeutrals, rondoSpec.jokers),
+    };
+  }
 
   const requestedPitchMode: PitchMode =
     scenario.tipoCancha || options.activePitchMode || 'f11';
@@ -1227,6 +1327,18 @@ export function compileAiScenarioToBoardState(
     const rawArrows: PitchArrow[] = (fg?.flechas || []).map((a, aIdx) => {
       const p1 = projectCoordPair(a?.x1, a?.y1, scale, matrix, matrix.playable);
       const p2 = projectCoordPair(a?.x2, a?.y2, scale, matrix, matrix.playable);
+      const hasCx = typeof a?.cx === 'number' && Number.isFinite(a.cx);
+      const hasCy = typeof a?.cy === 'number' && Number.isFinite(a.cy);
+      const ctrl =
+        hasCx || hasCy
+          ? projectCoordPair(
+              hasCx ? (a.cx as number) : (a.x1 + a.x2) / 2,
+              hasCy ? (a.cy as number) : (a.y1 + a.y2) / 2,
+              scale,
+              matrix,
+              matrix.playable
+            )
+          : null;
       const rawTipo = a?.tipo as ArrowStyleType | undefined;
       const tipo: ArrowStyleType =
         rawTipo && VALID_ARROW_STYLES.has(rawTipo) ? rawTipo : 'pase';
@@ -1237,6 +1349,8 @@ export function compileAiScenarioToBoardState(
         y1: p1.y,
         x2: p2.x,
         y2: p2.y,
+        ...(ctrl && hasCx ? { cx: ctrl.x } : {}),
+        ...(ctrl && hasCy ? { cy: ctrl.y } : {}),
         color: sanitizeSafeColor(
           a?.color,
           tipo === 'movimiento' || tipo === 'zigzag' ? '#facc15' : '#ffffff'
@@ -1578,7 +1692,16 @@ export function compileAiScenarioToBoardState(
     finalEquipment = aligned.equipment;
   }
 
-  return sanitizeBoardState({
+  if (!rondoBuild) {
+    safeFrames = enforcePolygonSpatialDirectivesOnFrames(
+      safeFrames,
+      finalEquipment,
+      primaryUserPrompt || effectiveMatrixPrompt,
+      matrix.innerSafe
+    );
+  }
+
+  let compiledBoard: BoardState = {
     pitchMode,
     isPitchFlipped,
     showThirdsZones: effectiveShowThirdsZones,
@@ -1588,5 +1711,26 @@ export function compileAiScenarioToBoardState(
     frames: safeFrames,
     activeFrameIndex: 0,
     teamAppearance: options.teamAppearance || DEFAULT_TEAM_APPEARANCE,
-  });
+  };
+
+  if (scenario.baseInheritance) {
+    // When rondoBuild already compiled the exact polygon geometry (cones + inherited counts),
+    // avoid overlaying raw AI cone coordinates on top of the exact rondo cones while still
+    // preserving non-cone equipment (e.g. goals, hurdles) and all base player counts.
+    const effectiveBaseInheritance = rondoBuild
+      ? {
+          ...scenario.baseInheritance,
+          materialesEnCancha: scenario.baseInheritance.materialesEnCancha.filter(
+            (m) => m.tipo !== 'cono' && m.tipo !== 'plato'
+          ),
+        }
+      : scenario.baseInheritance;
+    compiledBoard = enforceAdditiveBoardInheritance(
+      effectiveBaseInheritance,
+      compiledBoard,
+      primaryUserPrompt || effectiveMatrixPrompt
+    );
+  }
+
+  return sanitizeBoardState(compiledBoard);
 }

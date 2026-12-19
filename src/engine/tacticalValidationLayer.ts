@@ -1,7 +1,14 @@
 import {
   AnimationFrame,
+  BoardState,
+  GeminiScenario,
+  GeminiScenarioBaseInheritance,
+  GeminiZone,
+  PitchEquipment,
   PitchMode,
   PitchPlayer,
+  PitchTeamId,
+  PitchZone,
   TeamId,
 } from '../types/tactical';
 
@@ -2292,13 +2299,29 @@ export function reanchorBallsAndPassesOnFrames(
           );
           const normPasser = normById.get(origPasser.id);
           const normReceiver = origReceiver ? normById.get(origReceiver.id) : undefined;
-          if (!normPasser || !normReceiver) return { ...arr };
+          if (!origReceiver || !normPasser || !normReceiver) return { ...arr };
+          const hasCtrl =
+            arr.tipo === 'curva_flecha' &&
+            typeof arr.cx === 'number' &&
+            Number.isFinite(arr.cx) &&
+            typeof arr.cy === 'number' &&
+            Number.isFinite(arr.cy);
+          const ctrlDx =
+            ((normPasser.x - origPasser.x) + (normReceiver.x - origReceiver.x)) / 2;
+          const ctrlDy =
+            ((normPasser.y - origPasser.y) + (normReceiver.y - origReceiver.y)) / 2;
           return {
             ...arr,
             x1: Number(normPasser.x.toFixed(2)),
             y1: Number(normPasser.y.toFixed(2)),
             x2: Number(normReceiver.x.toFixed(2)),
             y2: Number(normReceiver.y.toFixed(2)),
+            ...(hasCtrl
+              ? {
+                  cx: clampCoordinate(arr.cx! + ctrlDx, 0, 100),
+                  cy: clampCoordinate(arr.cy! + ctrlDy, 0, 100),
+                }
+              : {}),
           };
         }
 
@@ -2698,4 +2721,1247 @@ export function normalizeHalfPitchDuelFrames(
 
   reanchorBallsAndPassesOnFrames(frames, workingFrames);
   return workingFrames;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Universal Polygon Spatial Geometry & Strict Additive Variant Inheritance   */
+/* -------------------------------------------------------------------------- */
+
+export interface PolygonPoint {
+  x: number;
+  y: number;
+}
+
+export interface PolygonEdge {
+  a: PolygonPoint;
+  b: PolygonPoint;
+  mid: PolygonPoint;
+  len: number;
+  tangent: PolygonPoint;
+  outwardNormal: PolygonPoint;
+}
+
+export interface SpatialBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface SpatialPlacementDirectives {
+  wantsOnVertices: boolean;
+  wantsBetweenVertices: boolean;
+  wantsInside: boolean;
+  wantsOutside: boolean;
+  wantsExteriorAmplitude: boolean;
+  preferredSides: Array<'top' | 'bottom' | 'left' | 'right'>;
+}
+
+export function getPolygonCentroid(poly: ReadonlyArray<PolygonPoint>): PolygonPoint {
+  const n = poly.length;
+  if (n === 0) return { x: 50, y: 50 };
+  if (n < 3) {
+    const sx = poly.reduce((acc, p) => acc + p.x, 0);
+    const sy = poly.reduce((acc, p) => acc + p.y, 0);
+    return { x: sx / n, y: sy / n };
+  }
+  let signedArea2 = 0;
+  let cx = 0;
+  let cy = 0;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const cross = a.x * b.y - b.x * a.y;
+    signedArea2 += cross;
+    cx += (a.x + b.x) * cross;
+    cy += (a.y + b.y) * cross;
+  }
+  if (Math.abs(signedArea2) < 1e-5) {
+    const sx = poly.reduce((acc, p) => acc + p.x, 0);
+    const sy = poly.reduce((acc, p) => acc + p.y, 0);
+    return { x: sx / n, y: sy / n };
+  }
+  return {
+    x: cx / (3 * signedArea2),
+    y: cy / (3 * signedArea2),
+  };
+}
+
+export function orderPolygonVerticesCCW(points: ReadonlyArray<PolygonPoint>): PolygonPoint[] {
+  const unique: PolygonPoint[] = [];
+  for (const pt of points) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (unique.some((u) => Math.hypot(u.x - pt.x, u.y - pt.y) < 0.8)) continue;
+    unique.push({ x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) });
+  }
+  if (unique.length < 3) return unique;
+  const meanX = unique.reduce((s, p) => s + p.x, 0) / unique.length;
+  const meanY = unique.reduce((s, p) => s + p.y, 0) / unique.length;
+  return unique
+    .slice()
+    .sort((a, b) => Math.atan2(a.y - meanY, a.x - meanX) - Math.atan2(b.y - meanY, b.x - meanX));
+}
+
+export function distancePointToSegment(
+  pt: PolygonPoint,
+  a: PolygonPoint,
+  b: PolygonPoint
+): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-8) return Math.hypot(pt.x - a.x, pt.y - a.y);
+  const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / lenSq));
+  return Math.hypot(pt.x - (a.x + dx * t), pt.y - (a.y + dy * t));
+}
+
+export function isPointInPolygon(
+  pt: PolygonPoint,
+  poly: ReadonlyArray<PolygonPoint>
+): boolean {
+  if (poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersects =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+export function distanceToPolygonBoundary(
+  pt: PolygonPoint,
+  poly: ReadonlyArray<PolygonPoint>
+): number {
+  if (poly.length < 2) return Infinity;
+  let minD = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const d = distancePointToSegment(pt, poly[i], poly[(i + 1) % poly.length]);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+export function getPolygonInradius(poly: ReadonlyArray<PolygonPoint>): number {
+  if (poly.length < 3) return 0;
+  const centroid = getPolygonCentroid(poly);
+  return distanceToPolygonBoundary(centroid, poly);
+}
+
+export function getPolygonEdges(poly: ReadonlyArray<PolygonPoint>): PolygonEdge[] {
+  const n = poly.length;
+  if (n < 3) return [];
+  const centroid = getPolygonCentroid(poly);
+  const edges: PolygonEdge[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    const tangent = len > 1e-6 ? { x: dx / len, y: dy / len } : { x: 1, y: 0 };
+    const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+    let nx = -tangent.y;
+    let ny = tangent.x;
+    if (nx * (mid.x - centroid.x) + ny * (mid.y - centroid.y) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    edges.push({
+      a,
+      b,
+      mid,
+      len,
+      tangent,
+      outwardNormal: { x: nx, y: ny },
+    });
+  }
+  return edges;
+}
+
+export function extractReferencePolygon(
+  equipment?: ReadonlyArray<{ tipo: string; x: number; y: number }>,
+  zones?: ReadonlyArray<Pick<PitchZone, 'forma' | 'x' | 'y' | 'width' | 'height' | 'points'> | GeminiZone>
+): PolygonPoint[] {
+  const safeZones = Array.isArray(zones) ? zones : [];
+  const cones = (Array.isArray(equipment) ? equipment : []).filter(
+    (e) => (e.tipo === 'cono' || e.tipo === 'plato') && Number.isFinite(e.x) && Number.isFinite(e.y)
+  );
+
+  if (cones.length >= 3 && cones.length <= 12 && safeZones.length <= 1) {
+    const ordered = orderPolygonVerticesCCW(cones);
+    if (ordered.length >= 3 && getPolygonInradius(ordered) >= 2.5) {
+      return ordered;
+    }
+  }
+
+  for (const z of safeZones) {
+    if (!z) continue;
+    if (z.forma === 'polygon' && Array.isArray(z.points) && z.points.length >= 3) {
+      const ordered = orderPolygonVerticesCCW(z.points);
+      if (ordered.length >= 3 && getPolygonInradius(ordered) >= 2.5) {
+        return ordered;
+      }
+    }
+    if (
+      typeof z.x === 'number' &&
+      typeof z.y === 'number' &&
+      typeof z.width === 'number' &&
+      typeof z.height === 'number' &&
+      z.width >= 6 &&
+      z.height >= 6
+    ) {
+      if (z.forma === 'triangle') {
+        return orderPolygonVerticesCCW([
+          { x: z.x + z.width / 2, y: z.y },
+          { x: z.x + z.width, y: z.y + z.height },
+          { x: z.x, y: z.y + z.height },
+        ]);
+      }
+      if (z.forma === 'ellipse') {
+        const cx = z.x + z.width / 2;
+        const cy = z.y + z.height / 2;
+        const rx = z.width / 2;
+        const ry = z.height / 2;
+        return Array.from({ length: 12 }, (_, k) => {
+          const ang = (2 * Math.PI * k) / 12;
+          return {
+            x: Number((cx + Math.cos(ang) * rx).toFixed(2)),
+            y: Number((cy + Math.sin(ang) * ry).toFixed(2)),
+          };
+        });
+      }
+      return orderPolygonVerticesCCW([
+        { x: z.x, y: z.y },
+        { x: z.x + z.width, y: z.y },
+        { x: z.x + z.width, y: z.y + z.height },
+        { x: z.x, y: z.y + z.height },
+      ]);
+    }
+  }
+
+  if (cones.length >= 3) {
+    const ordered = orderPolygonVerticesCCW(cones);
+    if (ordered.length >= 3 && getPolygonInradius(ordered) >= 2.5) {
+      return ordered;
+    }
+  }
+  return [];
+}
+
+/**
+ * Projects any point strictly INSIDE `poly` with at least `effectiveMargin` clearance from every edge.
+ */
+export function projectPointStrictlyInsidePolygon(
+  pt: PolygonPoint,
+  poly: ReadonlyArray<PolygonPoint>,
+  minEdgeMargin = 2.6
+): PolygonPoint {
+  if (poly.length < 3) return { x: clampCoordinate(pt.x, 4, 96), y: clampCoordinate(pt.y, 4, 96) };
+  const centroid = getPolygonCentroid(poly);
+  const inradius = getPolygonInradius(poly);
+  const effectiveMargin = Math.min(minEdgeMargin, Math.max(0.8, inradius * 0.42));
+
+  if (isPointInPolygon(pt, poly) && distanceToPolygonBoundary(pt, poly) >= effectiveMargin) {
+    return { x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) };
+  }
+
+  let lo = 0;
+  let hi = 1;
+  let best: PolygonPoint = centroid;
+  for (let step = 0; step < 18; step++) {
+    const mid = (lo + hi) / 2;
+    const cand = {
+      x: centroid.x + (pt.x - centroid.x) * mid,
+      y: centroid.y + (pt.y - centroid.y) * mid,
+    };
+    if (isPointInPolygon(cand, poly) && distanceToPolygonBoundary(cand, poly) >= effectiveMargin) {
+      best = cand;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return { x: Number(best.x.toFixed(2)), y: Number(best.y.toFixed(2)) };
+}
+
+/**
+ * Separates interior tokens strictly inside `poly` so none overlap each other, perimeter
+ * players, or the polygon boundary.
+ */
+export function resolveInteriorPolygonPositions(
+  interiorIds: ReadonlyArray<string>,
+  positions: Map<string, PolygonPoint>,
+  poly: ReadonlyArray<PolygonPoint>,
+  fixedObstacles: ReadonlyArray<PolygonPoint>,
+  minSep = MIN_PLAYER_SEPARATION,
+  minEdgeMargin = 2.6
+): void {
+  if (interiorIds.length === 0 || poly.length < 3) return;
+  const centroid = getPolygonCentroid(poly);
+  const inradius = getPolygonInradius(poly);
+  const effectiveMargin = Math.min(minEdgeMargin, Math.max(0.8, inradius * 0.36));
+
+  for (const id of interiorIds) {
+    const cur = positions.get(id) ?? centroid;
+    positions.set(id, projectPointStrictlyInsidePolygon(cur, poly, effectiveMargin));
+  }
+
+  const effectiveSep = Math.min(
+    minSep,
+    interiorIds.length <= 1 ? minSep : Math.max(4.6, inradius * 0.85)
+  );
+
+  for (let iter = 0; iter < 60; iter++) {
+    let moved = false;
+    for (let i = 0; i < interiorIds.length; i++) {
+      const idA = interiorIds[i];
+      const a = positions.get(idA);
+      if (!a) continue;
+
+      for (let j = i + 1; j < interiorIds.length; j++) {
+        const idB = interiorIds[j];
+        const b = positions.get(idB);
+        if (!b) continue;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= effectiveSep) continue;
+        if (d < 0.05) {
+          const ang = (i * 2.1 + j * 1.3 + iter * 0.4) % (Math.PI * 2);
+          dx = Math.cos(ang);
+          dy = Math.sin(ang);
+          d = 1;
+        }
+        const push = (effectiveSep - d) * 0.56;
+        const nx = dx / d;
+        const ny = dy / d;
+        positions.set(
+          idA,
+          projectPointStrictlyInsidePolygon(
+            { x: a.x - nx * push, y: a.y - ny * push },
+            poly,
+            effectiveMargin
+          )
+        );
+        positions.set(
+          idB,
+          projectPointStrictlyInsidePolygon(
+            { x: b.x + nx * push, y: b.y + ny * push },
+            poly,
+            effectiveMargin
+          )
+        );
+        moved = true;
+      }
+
+      const curA = positions.get(idA)!;
+      for (const obs of fixedObstacles) {
+        let dx = curA.x - obs.x;
+        let dy = curA.y - obs.y;
+        let d = Math.hypot(dx, dy);
+        if (d >= effectiveSep) continue;
+        if (d < 0.05) {
+          dx = centroid.x - obs.x || 1;
+          dy = centroid.y - obs.y || 0;
+          d = Math.hypot(dx, dy) || 1;
+        }
+        const push = (effectiveSep - d) * 0.72;
+        positions.set(
+          idA,
+          projectPointStrictlyInsidePolygon(
+            { x: curA.x + (dx / d) * push, y: curA.y + (dy / d) * push },
+            poly,
+            effectiveMargin
+          )
+        );
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+
+  for (let i = 0; i < interiorIds.length; i++) {
+    const id = interiorIds[i];
+    const cur = positions.get(id);
+    if (!cur) continue;
+    const others: PolygonPoint[] = [
+      ...fixedObstacles,
+      ...interiorIds
+        .filter((oid) => oid !== id)
+        .map((oid) => positions.get(oid))
+        .filter((p): p is PolygonPoint => Boolean(p)),
+    ];
+    const curMinDist = others.reduce(
+      (min, o) => Math.min(min, Math.hypot(cur.x - o.x, cur.y - o.y)),
+      Infinity
+    );
+    if (curMinDist >= effectiveSep - 0.1) continue;
+
+    let bestPt = cur;
+    let bestScore = curMinDist;
+    const xs = poly.map((p) => p.x);
+    const ys = poly.map((p) => p.y);
+    const minX = Math.min(...xs);
+    const maxX = Math.max(...xs);
+    const minY = Math.min(...ys);
+    const maxY = Math.max(...ys);
+
+    for (let gx = 1; gx <= 9; gx++) {
+      for (let gy = 1; gy <= 9; gy++) {
+        const cand = {
+          x: minX + ((maxX - minX) * gx) / 10,
+          y: minY + ((maxY - minY) * gy) / 10,
+        };
+        if (
+          !isPointInPolygon(cand, poly) ||
+          distanceToPolygonBoundary(cand, poly) < effectiveMargin
+        ) {
+          continue;
+        }
+        const dMin = others.reduce(
+          (min, o) => Math.min(min, Math.hypot(cand.x - o.x, cand.y - o.y)),
+          Infinity
+        );
+        if (dMin > bestScore) {
+          bestScore = dMin;
+          bestPt = { x: Number(cand.x.toFixed(2)), y: Number(cand.y.toFixed(2)) };
+        }
+      }
+    }
+    positions.set(id, bestPt);
+  }
+}
+
+/**
+ * Computes strictly exterior positions around ANY polygon (square, rectangle, triangle,
+ * diamond, pentagon, hexagon, circle), prioritizing opposite flanks/bands when amplitude
+ * is requested, NEVER stacking behind an existing perimeter attacker, and ensuring clean
+ * passing lanes that avoid crossing over resting interior defenders.
+ */
+export function computeCleanExteriorAmplitudeSlots(
+  poly: ReadonlyArray<PolygonPoint>,
+  count: number,
+  existingPlayers: ReadonlyArray<{ x: number; y: number; equipo: PitchTeamId }>,
+  surface: SpatialBounds,
+  options?: {
+    preferredSides?: ReadonlyArray<'top' | 'bottom' | 'left' | 'right'>;
+    amplitudeMode?: boolean;
+    outwardMargin?: number;
+  }
+): PolygonPoint[] {
+  if (count <= 0) return [];
+  if (poly.length < 3) {
+    const cx = (surface.minX + surface.maxX) / 2;
+    return Array.from({ length: count }, (_, idx) => ({
+      x: clampCoordinate(cx + (idx % 2 === 0 ? -12 : 12), surface.minX + 3, surface.maxX - 3),
+      y: clampCoordinate(
+        idx % 2 === 0 ? surface.minY + 6 : surface.maxY - 6,
+        surface.minY + 3,
+        surface.maxY - 3
+      ),
+    }));
+  }
+
+  const centroid = getPolygonCentroid(poly);
+  const xs = poly.map((p) => p.x);
+  const ys = poly.map((p) => p.y);
+  const pMinX = Math.min(...xs);
+  const pMaxX = Math.max(...xs);
+  const pMinY = Math.min(...ys);
+  const pMaxY = Math.max(...ys);
+  const pW = Math.max(8, pMaxX - pMinX);
+  const pH = Math.max(8, pMaxY - pMinY);
+
+  const outMarginX = Math.max(options?.outwardMargin ?? 7.5, Math.min(12, pW * 0.28));
+  const outMarginY = Math.max(options?.outwardMargin ?? 7.5, Math.min(12, pH * 0.28));
+
+  const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
+    x: clampCoordinate(pt.x, surface.minX + 2.5, surface.maxX - 2.5),
+    y: clampCoordinate(pt.y, surface.minY + 2.5, surface.maxY - 2.5),
+  });
+
+  const defenders = existingPlayers.filter((p) => p.equipo === 'B');
+  const attackers = existingPlayers.filter((p) => p.equipo !== 'B');
+
+  const topSpace = pMinY - surface.minY;
+  const botSpace = surface.maxY - pMaxY;
+  const leftSpace = pMinX - surface.minX;
+  const rightSpace = surface.maxX - pMaxX;
+
+  type SideId = 'top' | 'bottom' | 'left' | 'right';
+  const defaultSideOrder: SideId[] =
+    options?.preferredSides && options.preferredSides.length > 0
+      ? [...options.preferredSides]
+      : Math.min(topSpace, botSpace) >= 8 ||
+          Math.min(topSpace, botSpace) >= Math.min(leftSpace, rightSpace) - 2
+        ? ['top', 'bottom', 'left', 'right']
+        : ['left', 'right', 'top', 'bottom'];
+
+  const buildSideCandidates = (side: SideId): Array<{ pt: PolygonPoint; side: SideId }> => {
+    const out: Array<{ pt: PolygonPoint; side: SideId }> = [];
+    const fracs = [0.0, 0.16, 0.28, 0.5, 0.72, 0.84, 1.0];
+    for (const u of fracs) {
+      let raw: PolygonPoint;
+      if (side === 'top') {
+        raw = { x: pMinX + pW * u, y: pMinY - outMarginY };
+      } else if (side === 'bottom') {
+        raw = { x: pMinX + pW * u, y: pMaxY + outMarginY };
+      } else if (side === 'left') {
+        raw = { x: pMinX - outMarginX, y: pMinY + pH * u };
+      } else {
+        raw = { x: pMaxX + outMarginX, y: pMinY + pH * u };
+      }
+      const clamped = clampSurf(raw);
+      if (!isPointInPolygon(clamped, poly) && distanceToPolygonBoundary(clamped, poly) >= 3.2) {
+        out.push({ pt: clamped, side });
+      }
+    }
+    return out;
+  };
+
+  const chosen: PolygonPoint[] = [];
+
+  const scoreCandidate = (cand: PolygonPoint, side: SideId, slotIdx: number): number => {
+    let score = 0;
+    const boundaryDist = distanceToPolygonBoundary(cand, poly);
+    if (isPointInPolygon(cand, poly)) return -1e6;
+    if (boundaryDist < 4.5) score -= (4.5 - boundaryDist) * 40;
+    else score += Math.min(12, boundaryDist) * 1.2;
+
+    const allRef = [...existingPlayers, ...chosen];
+    for (const p of allRef) {
+      const d = Math.hypot(cand.x - p.x, cand.y - p.y);
+      if (d < 7.5) {
+        score -= (7.5 - d) * 65;
+      } else if (d < 10.5) {
+        score -= (10.5 - d) * 10;
+      }
+    }
+
+    const candVecX = cand.x - centroid.x;
+    const candVecY = cand.y - centroid.y;
+    const candR = Math.hypot(candVecX, candVecY);
+    const candAng = Math.atan2(candVecY, candVecX);
+    for (const att of attackers) {
+      const attVecX = att.x - centroid.x;
+      const attVecY = att.y - centroid.y;
+      const attR = Math.hypot(attVecX, attVecY);
+      if (attR < 2 || candR <= attR - 1.5) continue;
+      let angDiff = Math.abs(candAng - Math.atan2(attVecY, attVecX));
+      if (angDiff > Math.PI) angDiff = 2 * Math.PI - angDiff;
+      const perpDist = distancePointToSegment(att, centroid, cand);
+      if (angDiff < 0.28 || perpDist < 4.4) {
+        score -= 220;
+      } else if (angDiff < 0.42) {
+        score -= 45;
+      }
+    }
+
+    const sortedMates = attackers
+      .slice()
+      .sort(
+        (a, b) =>
+          Math.hypot(cand.x - a.x, cand.y - a.y) - Math.hypot(cand.x - b.x, cand.y - b.y)
+      )
+      .slice(0, 2);
+
+    for (const mate of sortedMates) {
+      let laneClean = true;
+      for (const def of defenders) {
+        const dSeg = distancePointToSegment(def, cand, mate);
+        if (dSeg < 4.5) {
+          score -= (4.5 - dSeg) * 45;
+          laneClean = false;
+        }
+      }
+      for (const otherAtt of attackers) {
+        if (otherAtt === mate) continue;
+        const dSeg = distancePointToSegment(otherAtt, cand, mate);
+        if (dSeg < 3.6) {
+          score -= (3.6 - dSeg) * 35;
+          laneClean = false;
+        }
+      }
+      if (laneClean) score += 28;
+    }
+
+    if (chosen.length > 0 && (options?.amplitudeMode || count === 2)) {
+      const prev = chosen[0];
+      const oppX = (cand.x - centroid.x) * (prev.x - centroid.x);
+      const oppY = (cand.y - centroid.y) * (prev.y - centroid.y);
+      if (side === 'top' || side === 'bottom') {
+        if (oppY < 0) score += 35;
+        if (oppX <= 0) score += 16;
+      } else {
+        if (oppX < 0) score += 35;
+        if (oppY <= 0) score += 16;
+      }
+    }
+
+    if (slotIdx === 0 && (side === 'top' || side === 'left')) score += 4;
+    return score;
+  };
+
+  for (let i = 0; i < count; i++) {
+    const targetSide = defaultSideOrder[i % defaultSideOrder.length];
+    let cands = buildSideCandidates(targetSide);
+    if (cands.length === 0) {
+      for (const fallbackSide of defaultSideOrder) {
+        cands = buildSideCandidates(fallbackSide);
+        if (cands.length > 0) break;
+      }
+    }
+    if (cands.length === 0) {
+      const edges = getPolygonEdges(poly);
+      const edge = edges[i % Math.max(1, edges.length)];
+      if (edge) {
+        cands = [
+          {
+            pt: clampSurf({
+              x: edge.mid.x + edge.outwardNormal.x * 5.5,
+              y: edge.mid.y + edge.outwardNormal.y * 5.5,
+            }),
+            side: targetSide,
+          },
+        ];
+      }
+    }
+
+    let bestPt: PolygonPoint | null = null;
+    let bestScore = -Infinity;
+    for (const c of cands) {
+      const sc = scoreCandidate(c.pt, c.side, i);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestPt = c.pt;
+      }
+    }
+
+    if (bestPt) {
+      chosen.push({ x: Number(bestPt.x.toFixed(2)), y: Number(bestPt.y.toFixed(2)) });
+    }
+  }
+
+  return chosen;
+}
+
+export function parseSpatialPlacementDirectives(promptText?: string): SpatialPlacementDirectives {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const wantsBetweenVertices =
+    /\b(?:entre\s+(?:los\s+)?(?:conos?|vertices?|esquinas?)|en\s+el\s+medio\s+de\s+cada\s+(?:lado|arista)|en\s+(?:la\s+)?mitad\s+de\s+cada\s+(?:lado|arista)|puntos?\s+medios?\s+de\s+(?:cada\s+|los\s+)?(?:lados?|aristas?))\b/.test(
+      raw
+    );
+  const wantsOnVertices =
+    !wantsBetweenVertices &&
+    /\b(?:en\s+(?:los?|las?|cada)\s+(?:conos?|vertices?|esquinas?|puntas?)|sobre\s+(?:los?|las?)\s+(?:conos?|vertices?|esquinas?)|en\s+(?:vertices?|esquinas?))\b/.test(
+      raw
+    );
+  const wantsInside =
+    /\b(?:adentro|por\s+dentro|intern[oa]s?|interior(?:es)?|dentro\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))\b/.test(
+      raw
+    );
+  const wantsOutside =
+    /\b(?:afuera|por\s+fuera|extern[oa]s?|exterior(?:es)?|fuera\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))\b/.test(
+      raw
+    );
+  const wantsExteriorAmplitude =
+    /\b(?:comodines?\s+exteriores?\s+en\s+amplitud|exteriores?\s+en\s+amplitud|amplitud\s+con\s+comodines?|bandas?\s+opuest[oa]s?|laterales?\s+opuest[oa]s?)\b/.test(
+      raw
+    ) ||
+    (wantsOutside && /\b(?:amplitud|bandas?|laterales?)\b/.test(raw));
+
+  const preferredSides: Array<'top' | 'bottom' | 'left' | 'right'> = [];
+  if (/\b(?:arriba|superior|borde\s+superior|lado\s+superior)\b/.test(raw)) preferredSides.push('top');
+  if (/\b(?:abajo|inferior|borde\s+inferior|lado\s+inferior)\b/.test(raw)) preferredSides.push('bottom');
+  if (/\b(?:izquierda|lado\s+izquierdo|borde\s+izquierdo)\b/.test(raw)) preferredSides.push('left');
+  if (/\b(?:derecha|lado\s+derecho|borde\s+derecho)\b/.test(raw)) preferredSides.push('right');
+
+  return {
+    wantsOnVertices,
+    wantsBetweenVertices,
+    wantsInside,
+    wantsOutside,
+    wantsExteriorAmplitude,
+    preferredSides,
+  };
+}
+
+/**
+ * Enforces polygon spatial placement rules (inside vs outside amplitude vs vertices vs edge midpoints)
+ * on any compiled AnimationFrame[] that has a clear cone/zone polygon.
+ */
+export function enforcePolygonSpatialDirectivesOnFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  promptText: string | undefined,
+  surface: SpatialBounds
+): AnimationFrame[] {
+  if (frames.length === 0) return frames as AnimationFrame[];
+  const directives = parseSpatialPlacementDirectives(promptText);
+  const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
+  if (poly.length < 3) return frames as AnimationFrame[];
+
+  const edges = getPolygonEdges(poly);
+  const needsCheck =
+    directives.wantsOnVertices ||
+    directives.wantsBetweenVertices ||
+    directives.wantsInside ||
+    directives.wantsOutside ||
+    directives.wantsExteriorAmplitude;
+
+  if (!needsCheck) return frames as AnimationFrame[];
+
+  return frames.map((fg, fIdx) => {
+    const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
+
+    if ((directives.wantsOnVertices || directives.wantsBetweenVertices) && fIdx === 0) {
+      const teamA = nextPlayers.filter((p) => p.equipo === 'A' && p.rolEntidad !== 'staff');
+      const targets: PolygonPoint[] = directives.wantsOnVertices
+        ? poly.map((v) => ({ ...v }))
+        : edges.map((e) => ({ ...e.mid }));
+
+      if (teamA.length > 0 && teamA.length <= targets.length) {
+        const used = new Set<number>();
+        for (const p of teamA) {
+          let bestIdx = -1;
+          let bestDist = Infinity;
+          targets.forEach((t, idx) => {
+            if (used.has(idx)) return;
+            const d = Math.hypot(p.x - t.x, p.y - t.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = idx;
+            }
+          });
+          if (bestIdx >= 0) {
+            used.add(bestIdx);
+            p.x = Number(targets[bestIdx].x.toFixed(2));
+            p.y = Number(targets[bestIdx].y.toFixed(2));
+          }
+        }
+      }
+    }
+
+    const neutrals = nextPlayers.filter((p) => p.equipo === 'neutral');
+    if (neutrals.length > 0) {
+      const nonNeutrals = nextPlayers.filter((p) => p.equipo !== 'neutral');
+      const interiorNeutrals: PitchPlayer[] = [];
+      const exteriorNeutrals: PitchPlayer[] = [];
+
+      const hasAnyInside = neutrals.some((n) => isPointInPolygon(n, poly));
+      const hasAnyOutside = neutrals.some((n) => !isPointInPolygon(n, poly));
+
+      if (hasAnyInside && hasAnyOutside) {
+        // Mixed interior + exterior jokers (e.g. Base C1 inside + Variant C2/C3 outside):
+        // strictly preserve each joker's zone so Base C1 is never pulled outside!
+        for (const n of neutrals) {
+          if (isPointInPolygon(n, poly)) interiorNeutrals.push(n);
+          else exteriorNeutrals.push(n);
+        }
+      } else if (directives.wantsExteriorAmplitude && !directives.wantsInside) {
+        exteriorNeutrals.push(...neutrals);
+      } else if (
+        directives.wantsInside &&
+        !directives.wantsOutside &&
+        !directives.wantsExteriorAmplitude
+      ) {
+        interiorNeutrals.push(...neutrals);
+      } else {
+        for (const n of neutrals) {
+          if (isPointInPolygon(n, poly)) interiorNeutrals.push(n);
+          else exteriorNeutrals.push(n);
+        }
+      }
+
+      if (interiorNeutrals.length > 0) {
+        const interiorDefenders = nextPlayers.filter(
+          (p) => p.equipo === 'B' && isPointInPolygon(p, poly)
+        );
+        const posMap = new Map<string, PolygonPoint>();
+        const interiorIds: string[] = [];
+        for (const p of [...interiorNeutrals, ...interiorDefenders]) {
+          interiorIds.push(p.id);
+          posMap.set(p.id, { x: p.x, y: p.y });
+        }
+        const fixedPerimeter = nextPlayers
+          .filter((p) => !posMap.has(p.id))
+          .map((p) => ({ x: p.x, y: p.y }));
+        resolveInteriorPolygonPositions(
+          interiorIds,
+          posMap,
+          poly,
+          fixedPerimeter,
+          MIN_PLAYER_SEPARATION,
+          2.6
+        );
+        for (const p of [...interiorNeutrals, ...interiorDefenders]) {
+          const resolved = posMap.get(p.id);
+          if (resolved) {
+            p.x = Number(resolved.x.toFixed(2));
+            p.y = Number(resolved.y.toFixed(2));
+          }
+        }
+      }
+
+      if (exteriorNeutrals.length > 0) {
+        const centroid = getPolygonCentroid(poly);
+        const needsCleanExterior =
+          directives.wantsExteriorAmplitude ||
+          exteriorNeutrals.some((j) => {
+            if (isPointInPolygon(j, poly) || distanceToPolygonBoundary(j, poly) < 3.2) return true;
+            if (nonNeutrals.some((p) => Math.hypot(p.x - j.x, p.y - j.y) < 7.0)) return true;
+            const jR = Math.hypot(j.x - centroid.x, j.y - centroid.y);
+            return nonNeutrals.some((p) => {
+              if (p.equipo === 'B') return false;
+              const pR = Math.hypot(p.x - centroid.x, p.y - centroid.y);
+              return jR > pR - 1.0 && distancePointToSegment(p, centroid, j) < 4.0;
+            });
+          });
+
+        if (needsCleanExterior) {
+          const slots = computeCleanExteriorAmplitudeSlots(
+            poly,
+            exteriorNeutrals.length,
+            [...nonNeutrals, ...interiorNeutrals],
+            surface,
+            {
+              preferredSides: directives.preferredSides,
+              amplitudeMode: directives.wantsExteriorAmplitude || exteriorNeutrals.length === 2,
+            }
+          );
+          exteriorNeutrals.forEach((j, idx) => {
+            const slot = slots[idx];
+            if (slot) {
+              const shiftX =
+                fIdx === 0
+                  ? 0
+                  : idx % 2 === 0
+                    ? fIdx % 2 === 0
+                      ? -1.2
+                      : 1.2
+                    : fIdx % 2 === 0
+                      ? 1.2
+                      : -1.2;
+              const cand = {
+                x: clampCoordinate(slot.x + shiftX, surface.minX + 2.5, surface.maxX - 2.5),
+                y: slot.y,
+              };
+              const safe =
+                !isPointInPolygon(cand, poly) &&
+                nonNeutrals.every((p) => Math.hypot(p.x - cand.x, p.y - cand.y) >= 6.8)
+                  ? cand
+                  : slot;
+              j.x = Number(safe.x.toFixed(2));
+              j.y = Number(safe.y.toFixed(2));
+            }
+          });
+        }
+      }
+    }
+
+    return {
+      ...fg,
+      jugadores: nextPlayers,
+    };
+  });
+}
+
+export function promptExplicitlyRequestsRemoval(promptText?: string): boolean {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!raw) return false;
+  return /\b(?:quitar|quita|sacar|saca|eliminar|elimina|remover|remueve|retirar|retira|sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ningun\s+comodin)\b/.test(
+    raw
+  );
+}
+
+/**
+ * Guarantees strict additive inheritance from a Base `GeminiScenario` into a Variant `GeminiScenario`:
+ * - Never drops attackers, defenders, jokers (C1..), cones, goals, or zones from Base.
+ * - Restores any omitted Base token from the corresponding Base frame and separates overlaps.
+ */
+export function enforceAdditiveScenarioInheritance(
+  base: GeminiScenario,
+  variant: GeminiScenario,
+  promptText?: string
+): GeminiScenario {
+  if (promptExplicitlyRequestsRemoval(promptText)) {
+    return variant;
+  }
+
+  const mergedMaterials = (Array.isArray(variant.materialesEnCancha)
+    ? variant.materialesEnCancha
+    : []
+  ).map((m) => ({ ...m }));
+
+  for (const baseEq of base.materialesEnCancha || []) {
+    if (!baseEq || baseEq.tipo === 'pelota') continue;
+    const exists = mergedMaterials.some(
+      (vm) => vm.tipo === baseEq.tipo && Math.hypot(vm.x - baseEq.x, vm.y - baseEq.y) <= 4.0
+    );
+    if (!exists) {
+      mergedMaterials.push({ ...baseEq });
+    }
+  }
+
+  const baseZones = Array.isArray(base.zonasEnCancha) ? base.zonasEnCancha : [];
+  const variantZones = Array.isArray(variant.zonasEnCancha) ? variant.zonasEnCancha : [];
+  const mergedZones = variantZones.map((z) => ({
+    ...z,
+    ...(z.points ? { points: z.points.map((pt) => ({ ...pt })) } : {}),
+  }));
+  for (const bz of baseZones) {
+    const exists = mergedZones.some(
+      (vz) =>
+        vz.forma === bz.forma &&
+        Math.abs(vz.x - bz.x) < 3 &&
+        Math.abs(vz.y - bz.y) < 3 &&
+        Math.abs(vz.width - bz.width) < 4 &&
+        Math.abs(vz.height - bz.height) < 4
+    );
+    if (!exists) {
+      mergedZones.push({
+        ...bz,
+        ...(bz.points ? { points: bz.points.map((pt) => ({ ...pt })) } : {}),
+      });
+    }
+  }
+
+  const baseFrames = Array.isArray(base.fotogramas) ? base.fotogramas : [];
+  const variantFrames = Array.isArray(variant.fotogramas) ? variant.fotogramas : [];
+  if (baseFrames.length === 0) {
+    return {
+      ...variant,
+      materialesEnCancha: mergedMaterials,
+      zonasEnCancha: mergedZones,
+    };
+  }
+
+  const refPoly = extractReferencePolygon(
+    mergedMaterials,
+    mergedZones.length > 0 ? mergedZones : baseFrames[0]?.zonas
+  );
+
+  const effectiveVariantFrames =
+    variantFrames.length > 0 ? variantFrames : baseFrames.map((bf) => ({ ...bf }));
+
+  const mergedFrames = effectiveVariantFrames.map((vFrame, fIdx) => {
+    const bFrame = baseFrames[Math.min(fIdx, baseFrames.length - 1)] ?? baseFrames[0];
+    const bPlayers = Array.isArray(bFrame?.jugadores) ? bFrame.jugadores : [];
+    const vPlayers = (Array.isArray(vFrame?.jugadores) ? vFrame.jugadores : []).map((p) => ({
+      ...p,
+    }));
+
+    const matchedVariantIndices = new Set<number>();
+    const missingBasePlayers: typeof bPlayers = [];
+
+    for (const bp of bPlayers) {
+      const baseNeutralInside =
+        bp.equipo === 'neutral' && refPoly.length >= 3 ? isPointInPolygon(bp, refPoly) : null;
+      const spatialOk = (vp: (typeof vPlayers)[number]): boolean =>
+        baseNeutralInside === null || isPointInPolygon(vp, refPoly) === baseNeutralInside;
+
+      let matchIdx = vPlayers.findIndex(
+        (vp, idx) =>
+          !matchedVariantIndices.has(idx) &&
+          vp.id === bp.id &&
+          vp.equipo === bp.equipo &&
+          spatialOk(vp)
+      );
+      if (matchIdx < 0 && bp.equipo === 'neutral' && bp.sigla) {
+        matchIdx = vPlayers.findIndex(
+          (vp, idx) =>
+            !matchedVariantIndices.has(idx) &&
+            vp.equipo === 'neutral' &&
+            vp.sigla?.toUpperCase() === bp.sigla?.toUpperCase() &&
+            spatialOk(vp)
+        );
+      }
+      if (matchIdx < 0) {
+        matchIdx = vPlayers.findIndex(
+          (vp, idx) =>
+            !matchedVariantIndices.has(idx) &&
+            vp.equipo === bp.equipo &&
+            vp.dorsal === bp.dorsal &&
+            spatialOk(vp)
+        );
+      }
+      if (matchIdx < 0 && bp.equipo !== 'neutral') {
+        matchIdx = vPlayers.findIndex(
+          (vp, idx) => !matchedVariantIndices.has(idx) && vp.equipo === bp.equipo
+        );
+      }
+      if (matchIdx < 0 && bp.equipo === 'neutral') {
+        matchIdx = vPlayers.findIndex(
+          (vp, idx) => !matchedVariantIndices.has(idx) && vp.equipo === 'neutral' && spatialOk(vp)
+        );
+      }
+
+      if (matchIdx >= 0) {
+        matchedVariantIndices.add(matchIdx);
+      } else {
+        missingBasePlayers.push({ ...bp });
+      }
+    }
+
+    const usedIds = new Set(vPlayers.map((p) => p.id));
+    const usedNeutralDorsals = new Set<number>();
+    for (const bp of bPlayers) {
+      if (bp.equipo === 'neutral') usedNeutralDorsals.add(bp.dorsal);
+    }
+
+    const restoredPlayers = missingBasePlayers.map((bp) => {
+      if (bp.equipo === 'neutral') {
+        for (let vi = 0; vi < vPlayers.length; vi++) {
+          if (matchedVariantIndices.has(vi)) continue;
+          const vp = vPlayers[vi];
+          if (vp.equipo === 'neutral' && (vp.dorsal === bp.dorsal || vp.id === bp.id)) {
+            let nextD = 1;
+            while (
+              usedNeutralDorsals.has(nextD) ||
+              vPlayers.some((other) => other.equipo === 'neutral' && other.dorsal === nextD)
+            ) {
+              nextD++;
+            }
+            usedNeutralDorsals.add(nextD);
+            vp.dorsal = nextD;
+            vp.id = `neutral-c${nextD}`;
+            vp.sigla = `C${nextD}`;
+            vp.nombre = `Comodín ${nextD}`;
+          }
+        }
+      }
+      let nextId = bp.id;
+      if (usedIds.has(nextId)) {
+        nextId = `${bp.id}-base`;
+      }
+      usedIds.add(nextId);
+      return { ...bp, id: nextId };
+    });
+
+    const combined = [...vPlayers, ...restoredPlayers];
+
+    for (let i = 0; i < combined.length; i++) {
+      for (let j = i + 1; j < combined.length; j++) {
+        const a = combined[i];
+        const b = combined[j];
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist >= MIN_PLAYER_SEPARATION) continue;
+        if (dist < 0.05) {
+          dx = 1;
+          dy = 0.6;
+          dist = Math.hypot(dx, dy);
+        }
+        const push = (MIN_PLAYER_SEPARATION - dist) * 0.55;
+        const aWasIn = refPoly.length >= 3 && isPointInPolygon(a, refPoly);
+        const bWasIn = refPoly.length >= 3 && isPointInPolygon(b, refPoly);
+        const na = {
+          x: clampCoordinate(a.x - (dx / dist) * push, 4, 96),
+          y: clampCoordinate(a.y - (dy / dist) * push, 4, 96),
+        };
+        const nb = {
+          x: clampCoordinate(b.x + (dx / dist) * push, 4, 96),
+          y: clampCoordinate(b.y + (dy / dist) * push, 4, 96),
+        };
+        const finalA = aWasIn ? projectPointStrictlyInsidePolygon(na, refPoly, 2.2) : na;
+        const finalB = bWasIn ? projectPointStrictlyInsidePolygon(nb, refPoly, 2.2) : nb;
+        a.x = finalA.x;
+        a.y = finalA.y;
+        b.x = finalB.x;
+        b.y = finalB.y;
+      }
+    }
+
+    const frameZones =
+      Array.isArray(vFrame.zonas) && vFrame.zonas.length > 0 ? vFrame.zonas : mergedZones;
+
+    return {
+      ...vFrame,
+      jugadores: combined,
+      zonas: frameZones,
+    };
+  });
+
+  return {
+    ...variant,
+    materialesEnCancha: mergedMaterials,
+    zonasEnCancha: mergedZones,
+    fotogramas: mergedFrames,
+  };
+}
+
+/**
+ * Guarantees strict additive inheritance at the compiled `BoardState` level so rendering
+ * NEVER drops any attacker, defender, joker (C1..), cone, goal, or zone from the Base exercise.
+ */
+export function enforceAdditiveBoardInheritance(
+  base: GeminiScenarioBaseInheritance,
+  board: BoardState,
+  promptText?: string
+): BoardState {
+  if (promptExplicitlyRequestsRemoval(promptText) || board.frames.length === 0) {
+    return board;
+  }
+
+  const nextEquipment = board.equipment.map((e) => ({ ...e }));
+  for (const baseEq of base.materialesEnCancha || []) {
+    if (!baseEq || baseEq.tipo === 'pelota') continue;
+    const exists = nextEquipment.some(
+      (eq) => eq.tipo === baseEq.tipo && Math.hypot(eq.x - baseEq.x, eq.y - baseEq.y) <= 4.0
+    );
+    if (!exists) {
+      nextEquipment.push({
+        id: `base-restored-eq-${nextEquipment.length}`,
+        tipo: baseEq.tipo,
+        x: clampCoordinate(baseEq.x, 3, 97),
+        y: clampCoordinate(baseEq.y, 3, 97),
+        color: baseEq.color || '#f97316',
+        ...(typeof baseEq.rotation === 'number' ? { rotation: baseEq.rotation } : {}),
+        ...(typeof baseEq.scale === 'number' ? { scale: baseEq.scale } : {}),
+      });
+    }
+  }
+
+  const refPoly = extractReferencePolygon(nextEquipment, board.frames[0]?.zonas);
+  const basePlayers = Array.isArray(base.jugadores) ? base.jugadores : [];
+
+  const nextFrames: AnimationFrame[] = board.frames.map((frame) => {
+    const players = frame.jugadores.map((p) => ({ ...p }));
+    const matched = new Set<number>();
+
+    for (const bp of basePlayers) {
+      const baseNeutralInside =
+        bp.equipo === 'neutral' && refPoly.length >= 3 ? isPointInPolygon(bp, refPoly) : null;
+      const spatialOk = (vp: (typeof players)[number]): boolean =>
+        baseNeutralInside === null || isPointInPolygon(vp, refPoly) === baseNeutralInside;
+
+      let matchIdx = players.findIndex(
+        (vp, idx) =>
+          !matched.has(idx) && vp.id === bp.id && vp.equipo === bp.equipo && spatialOk(vp)
+      );
+      if (matchIdx < 0 && bp.equipo === 'neutral' && bp.sigla) {
+        matchIdx = players.findIndex(
+          (vp, idx) =>
+            !matched.has(idx) &&
+            vp.equipo === 'neutral' &&
+            vp.sigla?.toUpperCase() === bp.sigla?.toUpperCase() &&
+            spatialOk(vp)
+        );
+      }
+      if (matchIdx < 0) {
+        matchIdx = players.findIndex(
+          (vp, idx) =>
+            !matched.has(idx) &&
+            vp.equipo === bp.equipo &&
+            vp.dorsal === bp.dorsal &&
+            spatialOk(vp)
+        );
+      }
+      if (matchIdx < 0 && bp.equipo !== 'neutral') {
+        matchIdx = players.findIndex((vp, idx) => !matched.has(idx) && vp.equipo === bp.equipo);
+      }
+      if (matchIdx < 0 && bp.equipo === 'neutral') {
+        matchIdx = players.findIndex(
+          (vp, idx) => !matched.has(idx) && vp.equipo === 'neutral' && spatialOk(vp)
+        );
+      }
+
+      if (matchIdx >= 0) {
+        matched.add(matchIdx);
+        continue;
+      }
+
+      if (bp.equipo === 'neutral') {
+        for (let vi = 0; vi < players.length; vi++) {
+          if (matched.has(vi)) continue;
+          const vp = players[vi];
+          if (vp.equipo === 'neutral' && (vp.dorsal === bp.dorsal || vp.id === bp.id)) {
+            let nextD = 1;
+            while (
+              nextD === bp.dorsal ||
+              players.some((o) => o.equipo === 'neutral' && o.dorsal === nextD)
+            ) {
+              nextD++;
+            }
+            vp.dorsal = nextD;
+            vp.id = `neutral-c${nextD}`;
+            vp.sigla = `C${nextD}`;
+            vp.nombre = `Comodín ${nextD}`;
+          }
+        }
+      }
+
+      const restoredPos =
+        refPoly.length >= 3 && isPointInPolygon(bp, refPoly)
+          ? projectPointStrictlyInsidePolygon({ x: bp.x, y: bp.y }, refPoly, 2.4)
+          : { x: clampCoordinate(bp.x, 4, 96), y: clampCoordinate(bp.y, 4, 96) };
+
+      players.push({
+        id: players.some((p) => p.id === bp.id) ? `${bp.id}-base` : bp.id,
+        dorsal: bp.dorsal,
+        nombre: bp.nombre,
+        equipo: bp.equipo,
+        ...(bp.customColor ? { customColor: bp.customColor } : {}),
+        ...(bp.customTextColor ? { customTextColor: bp.customTextColor } : {}),
+        ...(bp.sigla ? { sigla: bp.sigla } : {}),
+        ...(bp.posicion ? { posicion: bp.posicion } : bp.isGK ? { posicion: 'POR' } : {}),
+        x: restoredPos.x,
+        y: restoredPos.y,
+      });
+    }
+
+    if (refPoly.length >= 3) {
+      const interior = players.filter((p) => isPointInPolygon(p, refPoly));
+      if (interior.length > 0) {
+        const posMap = new Map<string, PolygonPoint>(
+          interior.map((p) => [p.id, { x: p.x, y: p.y }])
+        );
+        const exteriorObs = players
+          .filter((p) => !posMap.has(p.id))
+          .map((p) => ({ x: p.x, y: p.y }));
+        resolveInteriorPolygonPositions(
+          interior.map((p) => p.id),
+          posMap,
+          refPoly,
+          exteriorObs,
+          MIN_PLAYER_SEPARATION,
+          2.4
+        );
+        for (const p of interior) {
+          const resolved = posMap.get(p.id);
+          if (resolved) {
+            p.x = resolved.x;
+            p.y = resolved.y;
+          }
+        }
+      }
+    }
+
+    return {
+      ...frame,
+      jugadores: players,
+    };
+  });
+
+  return {
+    ...board,
+    equipment: nextEquipment,
+    frames: nextFrames,
+  };
 }

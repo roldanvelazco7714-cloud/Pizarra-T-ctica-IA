@@ -15,6 +15,7 @@ import {
   TeamId,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from '../utils/coordinates';
+import { sampleZigzagTrajectoryBetween } from '../utils/drawingGeometry';
 import { FULL_PITCH_TEAM_X_BOUNDS, isFullPitchMode } from '../utils/formations';
 import {
   clampEquipmentScale,
@@ -115,16 +116,57 @@ export function getFrameTransitionDurationMs(
   return getTransitionDurationMs(speed);
 }
 
+const ZIGZAG_LINK_RADIUS = 12;
+
 /**
- * Deterministic ID-keyed player interpolation with Selective Anchoring (Directive 4):
+ * Matches a moving player or ball `(from -> to)` to a `'zigzag'` arrow in `fromArrows`
+ * (either via explicit `linkedBallId` or by matching both origin and destination within
+ * `ZIGZAG_LINK_RADIUS`). Returns `null` for straight/curved arrows so their behavior stays unchanged.
+ */
+function findLinkedZigzagArrow(
+  fromPt: { x: number; y: number },
+  toPt: { x: number; y: number },
+  fromArrows?: ReadonlyArray<PitchArrow>,
+  ballId?: string
+): PitchArrow | null {
+  if (!fromArrows || fromArrows.length === 0) return null;
+  const zigzags = fromArrows.filter((a) => a.tipo === 'zigzag');
+  if (zigzags.length === 0) return null;
+
+  if (ballId) {
+    const explicit = zigzags.find((a) => a.linkedBallId === ballId);
+    if (explicit) return explicit;
+  }
+
+  let best: PitchArrow | null = null;
+  let bestScore = Infinity;
+  for (const arrow of zigzags) {
+    const dStart = Math.hypot(arrow.x1 - fromPt.x, arrow.y1 - fromPt.y);
+    const dEnd = Math.hypot(arrow.x2 - toPt.x, arrow.y2 - toPt.y);
+    if (dStart <= ZIGZAG_LINK_RADIUS && dEnd <= ZIGZAG_LINK_RADIUS) {
+      const score = dStart + dEnd;
+      if (score < bestScore) {
+        bestScore = score;
+        best = arrow;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Deterministic ID-keyed player interpolation with Selective Anchoring (Directive 4)
+ * and real zig-zag polyline tracking when linked to a `'zigzag'` arrow:
  * - Players with `anchored === true` in `fromFrame` or `toFrame` maintain rigid spatial
  *   coordinates (`pFrom.x, pFrom.y`) during transitions.
- * - Unanchored players interpolate smoothly only when coordinates change.
+ * - Players linked to a `'zigzag'` arrow sample the real zig-zag polyline from `drawingGeometry`.
+ * - Straight and curved arrows keep existing interpolation behavior unchanged.
  */
 export function interpolatePlayers(
   fromList: ReadonlyArray<PitchPlayer>,
   toList: ReadonlyArray<PitchPlayer>,
-  t: number
+  t: number,
+  fromArrows?: ReadonlyArray<PitchArrow>
 ): InterpolatedPlayer[] {
   const fromMap = new Map(fromList.map((p) => [p.id, p]));
   const toMap = new Map(toList.map((p) => [p.id, p]));
@@ -135,12 +177,25 @@ export function interpolatePlayers(
     if (pTo) {
       const isAnchored = Boolean(pFrom.anchored || pTo.anchored);
       const unchanged = isAnchored || (pFrom.x === pTo.x && pFrom.y === pTo.y);
-      result.push({
-        ...pTo,
-        x: unchanged ? pFrom.x : lerp(pFrom.x, pTo.x, t),
-        y: unchanged ? pFrom.y : lerp(pFrom.y, pTo.y, t),
-        alpha: 1,
-      });
+      if (unchanged) {
+        result.push({
+          ...pTo,
+          x: pFrom.x,
+          y: pFrom.y,
+          alpha: 1,
+        });
+      } else {
+        const linkedZigzag = findLinkedZigzagArrow(pFrom, pTo, fromArrows);
+        const pos = linkedZigzag
+          ? sampleZigzagTrajectoryBetween(pFrom, pTo, linkedZigzag, t)
+          : { x: lerp(pFrom.x, pTo.x, t), y: lerp(pFrom.y, pTo.y, t) };
+        result.push({
+          ...pTo,
+          x: pos.x,
+          y: pos.y,
+          alpha: 1,
+        });
+      }
     } else {
       result.push({ ...pFrom, alpha: 1 - t });
     }
@@ -226,12 +281,16 @@ export function interpolateBalls(
 
       const manuallyMoved = bFrom.x !== bTo.x || bFrom.y !== bTo.y;
       if (manuallyMoved) {
+        const linkedZigzag = findLinkedZigzagArrow(bFrom, bTo, fromArrows, id);
         const travelDist = Math.hypot(bTo.x - bFrom.x, bTo.y - bFrom.y);
         const arc = computeAerialArcKinematics(t, travelDist, isAerial);
+        const pos = linkedZigzag
+          ? sampleZigzagTrajectoryBetween(bFrom, bTo, linkedZigzag, t)
+          : { x: lerp(bFrom.x, bTo.x, t), y: lerp(bFrom.y, bTo.y, t) };
         result.push({
           ...bTo,
-          x: lerp(bFrom.x, bTo.x, t),
-          y: lerp(bFrom.y, bTo.y, t),
+          x: pos.x,
+          y: pos.y,
           alpha: 1,
           travelDist,
           ...arc,
@@ -353,7 +412,7 @@ export function resolveInterpolatedSample(
     displayIdx,
     players: sameFrame
       ? fromFrame.jugadores.map((p) => ({ ...p, alpha: 1 }))
-      : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, tEased),
+      : interpolatePlayers(fromFrame.jugadores, toFrame.jugadores, tEased, fromFrame.flechas),
     balls: sameFrame
       ? fromFrame.pelotas.map((b) => ({
           ...b,

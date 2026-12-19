@@ -1,8 +1,11 @@
 import { QuotaFeatureKey } from '../types/subscription';
 import {
+  ArrowStyleType,
   BoardState,
   EquipmentType,
   GeminiExerciseResponse,
+  GeminiScenario,
+  GeminiScenarioBaseInheritance,
   GeminiVideoInventory,
   GeminiVideoInventoryAsset,
   GeminiZone,
@@ -11,6 +14,7 @@ import {
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
+import { enforceAdditiveScenarioInheritance } from '../engine/tacticalValidationLayer';
 import {
   MIN_PLAYER_SEPARATION,
   normalizeMovableGoalRotation,
@@ -157,6 +161,8 @@ export interface CompactBoardSnapshot {
       y1: number;
       x2: number;
       y2: number;
+      cx?: number;
+      cy?: number;
       color: string;
     }>;
   }>;
@@ -191,6 +197,12 @@ export function buildCompactBoardSnapshot(boardState: BoardState): CompactBoardS
         y1: a.y1,
         x2: a.x2,
         y2: a.y2,
+        ...(typeof a.cx === 'number' && Number.isFinite(a.cx)
+          ? { cx: Number(Math.max(0, Math.min(100, a.cx)).toFixed(2)) }
+          : {}),
+        ...(typeof a.cy === 'number' && Number.isFinite(a.cy)
+          ? { cy: Number(Math.max(0, Math.min(100, a.cy)).toFixed(2)) }
+          : {}),
         color: a.color,
       })),
     })),
@@ -363,6 +375,14 @@ const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'arco',
   'estaca',
 ]);
+const VALID_ARROW_TYPES = new Set<ArrowStyleType>([
+  'pase',
+  'movimiento',
+  'linea_continua',
+  'linea_discontinua',
+  'curva_flecha',
+  'zigzag',
+]);
 
 function sanitizeGeminiZones(rawZones: unknown): GeminiZone[] {
   if (!Array.isArray(rawZones)) return [];
@@ -488,9 +508,67 @@ function isJokerLikePlayer(j: {
   return false;
 }
 
-function sanitizeExerciseResponse(
+function clampControlCoord(val: unknown): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  return Number(Math.max(0, Math.min(100, val)).toFixed(2));
+}
+
+function buildBaseInheritanceFromScenario(
+  base: GeminiScenario
+): GeminiScenarioBaseInheritance {
+  return {
+    jugadores: (base.fotogramas[0]?.jugadores || []).map((p) => ({ ...p })),
+    materialesEnCancha: (base.materialesEnCancha || []).map((m) => ({ ...m })),
+    ...(base.zonasEnCancha && base.zonasEnCancha.length > 0
+      ? {
+          zonasEnCancha: base.zonasEnCancha.map((z) => ({
+            ...z,
+            ...(z.points ? { points: z.points.map((pt) => ({ ...pt })) } : {}),
+          })),
+        }
+      : {}),
+  };
+}
+
+function snapshotToBaseScenario(snapshot: CompactBoardSnapshot): GeminiScenario {
+  return {
+    nombre: 'Base',
+    descripcion: 'Estado base del lienzo',
+    tipoCancha: snapshot.pitchMode,
+    dividirEnTercios: snapshot.showThirdsZones,
+    materialesEnCancha: snapshot.materialesEnCancha.map((m) => ({ ...m })),
+    fotogramas: snapshot.fotogramas.map((fg) => ({
+      paso: fg.paso,
+      jugadores: fg.jugadores.map((j) => ({
+        ...j,
+        ...(j.equipo === 'neutral' ? { sigla: `C${Math.max(1, Math.min(8, j.dorsal))}` } : {}),
+      })),
+      pelotas: fg.pelotas.map((b) => ({ ...b })),
+      flechas: fg.flechas.map((a) => {
+        const rawTipo = typeof a.tipo === 'string' ? (a.tipo.trim() as ArrowStyleType) : 'pase';
+        const tipo: ArrowStyleType = VALID_ARROW_TYPES.has(rawTipo) ? rawTipo : 'pase';
+        return {
+          tipo,
+          x1: clampNormX(a.x1),
+          y1: clampNormY(a.y1),
+          x2: clampNormX(a.x2),
+          y2: clampNormY(a.y2),
+          ...(clampControlCoord(a.cx) !== undefined ? { cx: clampControlCoord(a.cx) } : {}),
+          ...(clampControlCoord(a.cy) !== undefined ? { cy: clampControlCoord(a.cy) } : {}),
+          color: a.color,
+        };
+      }),
+    })),
+  };
+}
+
+export function sanitizeExerciseResponse(
   raw: GeminiExerciseResponse,
-  allowedEquipmentTypes?: EquipmentType[]
+  allowedEquipmentTypes?: EquipmentType[],
+  context?: {
+    prompt?: string;
+    baseBoardSnapshot?: CompactBoardSnapshot | null;
+  }
 ): GeminiExerciseResponse {
   const met = raw.metodologia || ({} as GeminiExerciseResponse['metodologia']);
   const allowedSet =
@@ -499,22 +577,9 @@ function sanitizeExerciseResponse(
   const videoInventory = sanitizeVideoInventory(raw.videoInventory);
   const modelUsed = sanitizeText(raw.modelUsed, 64);
 
-  return {
-    titulo: sanitizeText(raw.titulo, 120) || 'Ejercicio Táctico',
-    ...(videoInventory ? { videoInventory } : {}),
-    ...(modelUsed ? { modelUsed } : {}),
-    ...(typeof raw.usedFallback === 'boolean' ? { usedFallback: raw.usedFallback } : {}),
-    metodologia: {
-      objetivoPrincipal:
-        sanitizeMultilineText(met.objetivoPrincipal, 600) || 'Trabajo técnico-táctico en campo.',
-      organizacion:
-        sanitizeMultilineText(met.organizacion, 800) || 'Distribución según diagrama.',
-      materiales: sanitizeTextList(met.materiales, 120, 30),
-      reglasDeProvocacion: sanitizeTextList(met.reglasDeProvocacion, 240, 30),
-      consignasClaves: sanitizeTextList(met.consignasClaves, 240, 30),
-      duracionSugerida: sanitizeText(met.duracionSugerida, 80) || '2 x 10 min',
-    },
-    escenarios: (Array.isArray(raw.escenarios) ? raw.escenarios : []).map((esc, sIdx) => ({
+  const sanitizedScenarios: GeminiScenario[] = (
+    Array.isArray(raw.escenarios) ? raw.escenarios : []
+  ).map((esc, sIdx) => ({
       nombre: sanitizeText(esc.nombre, 180) || `Escenario ${sIdx + 1}`,
       descripcion: sanitizeMultilineText(esc.descripcion, 800),
       tipoCancha: VALID_PITCH_MODES.has(esc.tipoCancha) ? esc.tipoCancha : 'f11',
@@ -663,17 +728,25 @@ function sanitizeExerciseResponse(
                 y: clampNormY(b.y),
               }))
             : [],
-          flechas: (Array.isArray(fg.flechas) ? fg.flechas : []).map((a) => ({
-            tipo: a.tipo === 'movimiento' ? 'movimiento' : 'pase',
-            x1: clampNormX(a.x1),
-            y1: clampNormY(a.y1),
-            x2: clampNormX(a.x2),
-            y2: clampNormY(a.y2),
-            color: sanitizeSafeColor(
-              a.color,
-              a.tipo === 'movimiento' ? '#facc15' : '#ffffff'
-            ),
-          })),
+          flechas: (Array.isArray(fg.flechas) ? fg.flechas : []).map((a) => {
+            const rawTipo =
+              typeof a?.tipo === 'string' ? (a.tipo.trim() as ArrowStyleType) : 'pase';
+            const tipo: ArrowStyleType = VALID_ARROW_TYPES.has(rawTipo) ? rawTipo : 'pase';
+            const cx = clampControlCoord(a?.cx);
+            const cy = clampControlCoord(a?.cy);
+            const defaultColor =
+              tipo === 'movimiento' || tipo === 'zigzag' ? '#facc15' : '#ffffff';
+            return {
+              tipo,
+              x1: clampNormX(a.x1),
+              y1: clampNormY(a.y1),
+              x2: clampNormX(a.x2),
+              y2: clampNormY(a.y2),
+              ...(cx !== undefined ? { cx } : {}),
+              ...(cy !== undefined ? { cy } : {}),
+              color: sanitizeSafeColor(a.color, defaultColor),
+            };
+          }),
           zonas: frameZones,
           textos: (Array.isArray(fg.textos) ? fg.textos : [])
             .map((t) => ({
@@ -689,7 +762,54 @@ function sanitizeExerciseResponse(
             .filter((t) => t.text.length > 0),
         };
       }),
-    })),
+    }));
+
+  const snapshotBase = context?.baseBoardSnapshot
+    ? snapshotToBaseScenario(context.baseBoardSnapshot)
+    : null;
+  const cleanBasePrompt =
+    typeof context?.prompt === 'string' && context.prompt.trim()
+      ? context.prompt.trim()
+      : undefined;
+
+  const inheritedScenarios: GeminiScenario[] = sanitizedScenarios.map((esc, idx) => {
+    if (snapshotBase) {
+      const inherited = enforceAdditiveScenarioInheritance(snapshotBase, esc, cleanBasePrompt);
+      return {
+        ...inherited,
+        ...(cleanBasePrompt ? { basePrompt: cleanBasePrompt } : {}),
+        baseInheritance: buildBaseInheritanceFromScenario(snapshotBase),
+      };
+    }
+    if (idx >= 1 && sanitizedScenarios[0]) {
+      const baseScen = sanitizedScenarios[0];
+      const variantPrompt = `${esc.nombre || ''} ${esc.descripcion || ''}`.trim();
+      const inherited = enforceAdditiveScenarioInheritance(baseScen, esc, variantPrompt);
+      return {
+        ...inherited,
+        ...(cleanBasePrompt ? { basePrompt: cleanBasePrompt } : {}),
+        baseInheritance: buildBaseInheritanceFromScenario(baseScen),
+      };
+    }
+    return esc;
+  });
+
+  return {
+    titulo: sanitizeText(raw.titulo, 120) || 'Ejercicio Táctico',
+    ...(videoInventory ? { videoInventory } : {}),
+    ...(modelUsed ? { modelUsed } : {}),
+    ...(typeof raw.usedFallback === 'boolean' ? { usedFallback: raw.usedFallback } : {}),
+    metodologia: {
+      objetivoPrincipal:
+        sanitizeMultilineText(met.objetivoPrincipal, 600) || 'Trabajo técnico-táctico en campo.',
+      organizacion:
+        sanitizeMultilineText(met.organizacion, 800) || 'Distribución según diagrama.',
+      materiales: sanitizeTextList(met.materiales, 120, 30),
+      reglasDeProvocacion: sanitizeTextList(met.reglasDeProvocacion, 240, 30),
+      consignasClaves: sanitizeTextList(met.consignasClaves, 240, 30),
+      duracionSugerida: sanitizeText(met.duracionSugerida, 80) || '2 x 10 min',
+    },
+    escenarios: inheritedScenarios,
   };
 }
 
@@ -821,7 +941,10 @@ export async function generateTacticalExercise(
       input.onRetry
     );
 
-    return sanitizeExerciseResponse(exercise, input.allowedEquipmentTypes);
+    return sanitizeExerciseResponse(exercise, input.allowedEquipmentTypes, {
+      prompt: input.prompt,
+      baseBoardSnapshot: input.baseBoardSnapshot,
+    });
   } catch (err) {
     if (err instanceof QuotaExceededError) {
       throw err;

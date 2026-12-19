@@ -11,7 +11,13 @@ import {
   PitchZone,
 } from '../types/tactical';
 import { getBasePitchMode, getCorridorOrientation } from '../utils/pitchOverlays';
-import { sanitizeAiPlayerName } from './tacticalValidationLayer';
+import {
+  computeCleanExteriorAmplitudeSlots,
+  distanceToPolygonBoundary,
+  isPointInPolygon,
+  resolveInteriorPolygonPositions,
+  sanitizeAiPlayerName,
+} from './tacticalValidationLayer';
 import {
   MIN_PLAYER_SEPARATION,
   normalizeMovableGoalRotation,
@@ -37,7 +43,8 @@ export type RondoShape =
   | 'diamond'
   | 'triangle'
   | 'pentagon'
-  | 'hexagon';
+  | 'hexagon'
+  | 'circle';
 
 export type RondoLayoutMode =
   | 'standard'
@@ -110,6 +117,10 @@ export interface RondoSpec {
   goalkeepersIncluded?: boolean;
   allInsideBox?: boolean;
   jokerSides?: Array<'top' | 'bottom' | 'left' | 'right'>;
+  jokerAmplitude?: boolean;
+  explicitVsCount?: boolean;
+  explicitShape?: boolean;
+  explicitVertexRule?: boolean;
   threeRectSpec?: ThreeRectanglesExplicitSpec;
   gridSpec?: GridQuadrantsSpec;
   horizontalZonesSpec?: HorizontalZonesSpec;
@@ -449,7 +460,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const teamCountMatch = raw.match(/\b(dos|tres|cuatro|[2-4])\s+equipos\b/);
   const explicitTeamCount = teamCountMatch ? clampInt(wordToNumber(teamCountMatch[1]), 2, 4) : null;
   const hasReducedContext =
-    /\b(?:reducido|posesion|rondo|rectangul|cuadrad|hexagon|pentagon|triangul|pasillo|comodin|multizona)\b/.test(
+    /\b(?:reducido|posesion|rondo|rectangul|cuadrad|hexagon|pentagon|triangul|rombo|diamante|circul|redond|pasillo|comodin|multizona)\b/.test(
       raw
     );
   const colorSplits = extractColorSplits(raw);
@@ -567,39 +578,69 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       raw
     );
 
-  // Neutral jokers placed INSIDE ("+ 1 por dentro", "+ 2 comodines por dentro", "1 comodin adentro")
+  // Neutral jokers placed INSIDE ("+ 1 por dentro", "con 1 comodin dentro del rondo", "1 comodin interno",
+  // "1 comodin adentro", "dentro del espacio/cuadrado/triangulo/rectangulo/rombo/circulo") vs OUTSIDE
+  // ("por fuera", "afuera", "externo", "exterior", "comodines exteriores en amplitud").
   // Do NOT misread "rondo 4 afuera y 2 adentro" (where "2 adentro" already defined inner defenders) as inside jokers.
   const consumedExplicitInsideOutside = !countMatch && Boolean(explicitOutMatch && explicitInMatch);
-  const insideJokerMatch = noJokersExplicit
-    ? null
-    : consumedExplicitInsideOutside
-      ? stripped.match(
-          /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b|\b(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
-        )
-      : stripped.match(
-          /(?:\+|con|y)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s*(?:comodin(?:es)?\s*)?(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/
-        );
-  const insideJokerToken = insideJokerMatch ? (insideJokerMatch[1] ?? insideJokerMatch[2] ?? '') : '';
-  let insideJokers =
-    !noJokersExplicit && !hasInteriorVsWithExterior && insideJokerToken
-      ? clampInt(wordToNumber(insideJokerToken), 0, 11)
-      : 0;
+  const insideQualifierRe =
+    /\b(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|intern[oa]s?|interior(?:es)?|en\s+el\s+centro)\b/;
+  const outsideQualifierRe =
+    /\b(?:por\s+fuera|afuera|fuera(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|extern[oa]s?|exterior(?:es)?|en\s+amplitud|en\s+(?:las\s+)?bandas?|bandas?\s+opuest[oa]s?|laterales?\s+opuest[oa]s?|arriba|abajo|izquierda|derecha)\b/;
+  const jokerAmplitude =
+    /\b(?:comodines?\s+exteriores?\s+en\s+amplitud|exteriores?\s+en\s+amplitud|amplitud\s+con\s+comodines?|bandas?\s+opuest[oa]s?|laterales?\s+opuest[oa]s?)\b/.test(
+      raw
+    ) ||
+    (outsideQualifierRe.test(raw) && /\bamplitud\b/.test(raw));
 
-  // Outside jokers: "sin comodines"/"0 comodines" -> 0; "un comodín"/"con comodín" -> 1; "con comodines" -> 2 (or side count); "N comodines" -> N
-  const jokerMatch = noJokersExplicit
-    ? null
-    : stripped.match(
-        /\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+comodin(?:es)?\b/
+  let insideJokers = 0;
+  let jokers = 0;
+
+  if (!noJokersExplicit) {
+    const jokerMentionRe =
+      /(?:\b(un|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|\d{1,2})\s+)?comodin(es)?\b/g;
+    let jm: RegExpExecArray | null;
+    let sawExplicitMention = false;
+
+    while ((jm = jokerMentionRe.exec(stripped)) !== null) {
+      sawExplicitMention = true;
+      const isPlural = Boolean(jm[2]);
+      const count = jm[1]
+        ? clampInt(wordToNumber(jm[1]), 1, 11)
+        : isPlural
+          ? Math.max(2, jokerSides.length)
+          : 1;
+
+      // Inspect only the local clause around this specific joker mention so
+      // "1 comodin dentro del rondo y 2 comodines exteriores" classifies each independently!
+      const afterFull = stripped.slice(jm.index + jm[0].length);
+      const afterLocal =
+        afterFull.split(/[,.;\n]|\b(?:y|con|\+)\s+(?:un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\b/)[0] ||
+        '';
+      const beforeFull = stripped.slice(Math.max(0, jm.index - 28), jm.index);
+      const beforeLocal = beforeFull.split(/[,.;\n]/).pop() || '';
+      const localWindow = `${beforeLocal} ${afterLocal}`;
+
+      const isInsideLocal = insideQualifierRe.test(localWindow);
+      const isOutsideLocal = outsideQualifierRe.test(localWindow);
+
+      if (isInsideLocal && !isOutsideLocal && !hasInteriorVsWithExterior) {
+        insideJokers = clampInt(Math.max(insideJokers, count), 0, 11);
+      } else {
+        jokers = clampInt(Math.max(jokers, count, jokerSides.length), 0, 11);
+      }
+    }
+
+    // Also support shorthand "+ 1 por dentro" / "con 1 adentro" without repeating the word "comodin"
+    if (!sawExplicitMention && !hasInteriorVsWithExterior && !consumedExplicitInsideOutside) {
+      const shorthandInsideMatch = stripped.match(
+        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|en\s+el\s+centro|intern[oa]s?|interior(?:es)?)\b/
       );
-  let jokers = noJokersExplicit
-    ? 0
-    : jokerMatch
-      ? clampInt(wordToNumber(jokerMatch[1]), 0, 11)
-      : /\bcomodines\b/.test(stripped)
-        ? Math.max(2, jokerSides.length)
-        : /\bcomodin\b/.test(stripped)
-          ? 1
-          : 0;
+      if (shorthandInsideMatch) {
+        insideJokers = clampInt(wordToNumber(shorthandInsideMatch[1]), 0, 11);
+      }
+    }
+  }
 
   const jokerColor: string | undefined =
     !noJokersExplicit && /\bcomodin/.test(raw)
@@ -613,16 +654,6 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
               ? '#fb923c'
               : undefined
       : undefined;
-
-  // Avoid double-counting when the only joker mentioned was "+ 1 comodin por dentro"
-  if (insideJokers > 0 && jokerMatch && insideJokerMatch) {
-    const jokerAfterPlus = /(?:\+|con|y)\s*(?:un|una|uno|dos|tres|cuatro|[1-4])\s+comodin(?:es)?\s+(?:por\s+dentro|adentro|en\s+el\s+centro|interior(?:es)?)\b/.test(
-      stripped
-    );
-    if (jokerAfterPlus && !hasExplicitExterior) {
-      jokers = 0;
-    }
-  }
 
   // Parse interior teams & exterior colored/interleaved sequence for interior_vs_with_exterior
   const interiorTeams: Array<{ team: 'A' | 'B' | 'C' | 'D'; count: number }> = [];
@@ -675,19 +706,39 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     ? clampInt(wordToNumber(playersPerTeamMatch[1]), 1, 11)
     : null;
 
-  const shape: RondoShape = /hexagon/.test(raw)
-    ? 'hexagon'
-    : /pentagon/.test(raw)
-      ? 'pentagon'
-      : /triangul/.test(raw)
-        ? 'triangle'
-        : /rombo|diamante/.test(raw)
-          ? 'diamond'
-          : /rectangul/.test(raw)
-            ? 'rectangle'
-            : 'square';
+  const explicitShape =
+    /hexagon|pentagon|triangul|rombo|diamante|rectangul|cuadrad|circul|redond|anillo|octogon/.test(
+      raw
+    );
+  const shape: RondoShape = /circul|redond|anillo|octogon/.test(raw)
+    ? 'circle'
+    : /hexagon/.test(raw)
+      ? 'hexagon'
+      : /pentagon/.test(raw)
+        ? 'pentagon'
+        : /triangul/.test(raw)
+          ? 'triangle'
+          : /rombo|diamante/.test(raw)
+            ? 'diamond'
+            : /rectangul/.test(raw)
+              ? 'rectangle'
+              : 'square';
 
-  const onVertices = /\ben\s+los\s+(?:conos|vertices|esquinas)\b/.test(raw);
+  // If user requested a triangular rondo without specifying NvM, default outer count to 3 (matching its 3 sides/vertices)
+  if (!countMatch && !hasExplicitInsideOutside && !hasExplicitColorCounts && shape === 'triangle') {
+    outer = 3;
+  }
+
+  const explicitBetweenVertices =
+    /\b(?:entre\s+(?:los\s+)?(?:conos?|vertices?|esquinas?)|en\s+el\s+medio\s+de\s+cada\s+(?:lado|arista)|en\s+(?:la\s+)?mitad\s+de\s+cada\s+(?:lado|arista)|puntos?\s+medios?\s+de\s+(?:cada\s+|los\s+)?(?:lados?|aristas?))\b/.test(
+      raw
+    );
+  const explicitOnVertices =
+    /\b(?:en\s+(?:los?|las?|cada)\s+(?:conos?|vertices?|esquinas?|puntas?)|sobre\s+(?:los?|las?)\s+(?:conos?|vertices?|esquinas?)|en\s+(?:vertices?|esquinas?))\b/.test(
+      raw
+    );
+  const onVertices = !explicitBetweenVertices && explicitOnVertices;
+  const explicitVertexRule = explicitBetweenVertices || explicitOnVertices;
 
   const swapRule =
     /(que\s+(?:toca|pasa)[^.,;]{0,25}sale|de\s+afuera\s+entra|el\s+de\s+afuera|intercambi)/.test(
@@ -891,9 +942,56 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     ...(goalkeepersIncluded ? { goalkeepersIncluded: true } : {}),
     ...(allInsideBox ? { allInsideBox: true } : {}),
     ...(jokerSides.length > 0 ? { jokerSides } : {}),
+    ...(jokerAmplitude ? { jokerAmplitude: true } : {}),
+    ...(Boolean(countMatch || hasExplicitInsideOutside) ? { explicitVsCount: true } : {}),
+    ...(explicitShape ? { explicitShape: true } : {}),
+    ...(explicitVertexRule ? { explicitVertexRule: true } : {}),
     ...(threeRectSpec ? { threeRectSpec } : {}),
     ...(gridSpec ? { gridSpec } : {}),
     ...(horizontalZonesSpec ? { horizontalZonesSpec } : {}),
+  };
+}
+
+/**
+ * Merges a Variant's RondoSpec onto its Base RondoSpec with strict additive inheritance:
+ * - Never drops attackers (`outer`), defenders (`inner`), or interior/exterior jokers from Base
+ *   unless explicitly removed.
+ * - Preserves Base `shape` and `onVertices` unless explicitly overridden by the Variant prompt.
+ */
+export function mergeVariantRondoSpecWithBase(
+  base: RondoSpec,
+  variant: RondoSpec
+): RondoSpec {
+  const outer = variant.explicitVsCount ? Math.max(base.outer, variant.outer) : base.outer;
+  const inner = variant.explicitVsCount ? Math.max(base.inner, variant.inner) : base.inner;
+  const insideJokers = variant.noJokersExplicit
+    ? 0
+    : Math.max(base.insideJokers, variant.insideJokers);
+  const jokers = variant.noJokersExplicit
+    ? 0
+    : Math.max(base.jokers, variant.jokers);
+  const mergedSides =
+    variant.jokerSides && variant.jokerSides.length > 0
+      ? variant.jokerSides
+      : base.jokerSides;
+
+  return {
+    ...base,
+    ...variant,
+    layoutMode: variant.layoutMode === 'standard' ? base.layoutMode : variant.layoutMode,
+    modules: Math.max(base.modules, variant.modules),
+    shape: variant.explicitShape ? variant.shape : base.shape,
+    onVertices: variant.explicitVertexRule ? variant.onVertices : base.onVertices,
+    outer,
+    inner,
+    insideJokers,
+    jokers,
+    hasExplicitExterior: base.hasExplicitExterior || variant.hasExplicitExterior || jokers > 0,
+    jokerAmplitude: Boolean(base.jokerAmplitude || variant.jokerAmplitude),
+    ...(mergedSides && mergedSides.length > 0 ? { jokerSides: mergedSides } : {}),
+    ...(variant.jokerColor || base.jokerColor
+      ? { jokerColor: variant.jokerColor || base.jokerColor }
+      : {}),
   };
 }
 
@@ -926,6 +1024,7 @@ const SHAPE_SIDES: Readonly<Record<RondoShape, number>> = {
   triangle: 3,
   pentagon: 5,
   hexagon: 6,
+  circle: 8,
 };
 
 const SHAPE_START_ANGLE: Readonly<Record<RondoShape, number>> = {
@@ -935,6 +1034,7 @@ const SHAPE_START_ANGLE: Readonly<Record<RondoShape, number>> = {
   triangle: -Math.PI / 2,
   pentagon: -Math.PI / 2,
   hexagon: 0,
+  circle: 0,
 };
 
 const SHAPE_DEFAULT_SIDE_M: Readonly<Record<RondoShape, number>> = {
@@ -944,13 +1044,13 @@ const SHAPE_DEFAULT_SIDE_M: Readonly<Record<RondoShape, number>> = {
   triangle: 9,
   pentagon: 7,
   hexagon: 6.5,
+  circle: 5.2,
 };
 
 const vAdd = (a: Vec, b: Vec): Vec => ({ x: a.x + b.x, y: a.y + b.y });
 const vSub = (a: Vec, b: Vec): Vec => ({ x: a.x - b.x, y: a.y - b.y });
 const vScale = (a: Vec, k: number): Vec => ({ x: a.x * k, y: a.y * k });
 const vLen = (a: Vec): number => Math.hypot(a.x, a.y);
-const vDot = (a: Vec, b: Vec): number => a.x * b.x + a.y * b.y;
 const vLerp = (a: Vec, b: Vec, t: number): Vec => ({
   x: a.x + (b.x - a.x) * t,
   y: a.y + (b.y - a.y) * t,
@@ -1001,18 +1101,23 @@ export function samplePerimeter(
   const total = edges.reduce((acc, e) => acc + e.len, 0);
 
   if (onVertices) {
-    const points: Vec[] = [];
-    for (let i = 0; i < count; i++) {
-      let remaining = (i / count) * total;
-      let placed: Vec = edges[0].a;
-      for (const e of edges) {
-        if (remaining <= e.len + 1e-9) {
-          placed = vLerp(e.a, e.b, e.len < 1e-9 ? 0 : remaining / e.len);
-          break;
-        }
-        remaining -= e.len;
-      }
-      points.push(placed);
+    // Exact polygon vertices for any shape (square, rectangle, triangle, diamond, pentagon, hexagon, circle)
+    if (count <= sides) {
+      return Array.from({ length: count }, (_, i) => {
+        const vIdx = Math.floor((i * sides) / count) % sides;
+        return { x: vertices[vIdx].x, y: vertices[vIdx].y };
+      });
+    }
+    // More players than vertices: place on ALL exact vertices first, then midpoints of longest edges
+    const points: Vec[] = vertices.map((v) => ({ x: v.x, y: v.y }));
+    const sortedEdgeIndices = edges
+      .map((e, idx) => ({ idx, len: e.len }))
+      .sort((a, b) => b.len - a.len);
+    const extra = count - sides;
+    for (let j = 0; j < extra; j++) {
+      const e = edges[sortedEdgeIndices[j % sortedEdgeIndices.length].idx];
+      const frac = extra > sides ? (Math.floor(j / sides) + 1) / (Math.ceil(extra / sides) + 1) : 0.5;
+      points.push(vLerp(e.a, e.b, frac));
     }
     return points;
   }
@@ -1311,10 +1416,23 @@ function buildModuleGeometry(
 ): ModuleGeometry {
   const sides = SHAPE_SIDES[spec.shape];
   let sideM = SHAPE_DEFAULT_SIDE_M[spec.shape];
+  if (spec.modules === 1 && (spec.insideJokers > 0 || spec.inner >= 2)) {
+    const spaciousTarget =
+      spec.shape === 'triangle'
+        ? spec.insideJokers > 0
+          ? 16
+          : 13
+        : spec.shape === 'circle'
+          ? 6.6
+          : spec.insideJokers > 0
+            ? 12.5
+            : 10.5;
+    sideM = Math.max(sideM, spaciousTarget);
+  }
   const radiusFor = (side: number) => side / (2 * Math.sin(Math.PI / sides));
 
-  const gapFactor = spec.jokers > 0 ? 0.45 : 0.18;
-  const rMax = (Math.min(cell.wM, cell.hM) / 2) * 0.9;
+  const gapFactor = spec.jokers > 0 ? 0.48 : 0.16;
+  const rMax = (Math.min(cell.wM, cell.hM) / 2) * 0.92;
   const rTotal = radiusFor(sideM) + gapFactor * sideM;
   if (rTotal > rMax) {
     sideM *= rMax / rTotal;
@@ -3330,35 +3448,44 @@ function applyRondoSpecRefinements(
     });
   }
 
-  // 2. Apply explicit joker color & deterministic 4-side joker placement (arriba/abajo/izquierda/derecha)
+  // 2. Apply explicit joker color & deterministic 4-side exterior joker placement (never displacing interior jokers)
   if (needsJokerColor || needsSidePlacement) {
-    const cx = (boxMinX + boxMaxX) / 2;
-    const cy = (boxMinY + boxMaxY) / 2;
     const sides = spec.jokerSides || [];
+    const boxPoly: Vec[] = [
+      { x: boxMinX, y: boxMinY },
+      { x: boxMaxX, y: boxMinY },
+      { x: boxMaxX, y: boxMaxY },
+      { x: boxMinX, y: boxMaxY },
+    ];
     frames = frames.map((fg) => {
-      const neutrals = fg.jugadores.filter((p) => p.equipo === 'neutral');
+      const exteriorNeutrals = fg.jugadores.filter(
+        (p) => p.equipo === 'neutral' && !p.id.includes('-in') && !isPointInPolygon(p, boxPoly)
+      );
       const sideCoords = new Map<string, { x: number; y: number }>();
-      if (needsSidePlacement && neutrals.length > 0 && sides.length > 0) {
-        const perEdge = Math.max(1, Math.ceil(neutrals.length / sides.length));
-        let idx = 0;
-        for (const side of sides) {
-          for (let k = 0; k < perEdge && idx < neutrals.length; k++) {
-            const frac = perEdge === 1 ? 0.5 : (k + 1) / (perEdge + 1);
-            const pos =
-              side === 'top'
-                ? { x: perEdge === 1 ? cx : boxMinX + (boxMaxX - boxMinX) * frac, y: Math.max(5, boxMinY - 3.5) }
-                : side === 'bottom'
-                  ? { x: perEdge === 1 ? cx : boxMinX + (boxMaxX - boxMinX) * frac, y: Math.min(95, boxMaxY + 3.5) }
-                  : side === 'left'
-                    ? { x: Math.max(5, boxMinX - 3.5), y: perEdge === 1 ? cy : boxMinY + (boxMaxY - boxMinY) * frac }
-                    : { x: Math.min(95, boxMaxX + 3.5), y: perEdge === 1 ? cy : boxMinY + (boxMaxY - boxMinY) * frac };
-            sideCoords.set(neutrals[idx].id, {
-              x: Number(clampNum(pos.x, 4, 96).toFixed(2)),
-              y: Number(clampNum(pos.y, 4, 96).toFixed(2)),
+      if (needsSidePlacement && exteriorNeutrals.length > 0 && sides.length > 0) {
+        const refPoly =
+          fg.zonas[0]?.forma === 'polygon' && fg.zonas[0].points && fg.zonas[0].points.length >= 3
+            ? fg.zonas[0].points
+            : boxPoly;
+        const others = fg.jugadores
+          .filter((p) => !exteriorNeutrals.some((en) => en.id === p.id))
+          .map((p) => ({ x: p.x, y: p.y, equipo: p.equipo }));
+        const slots = computeCleanExteriorAmplitudeSlots(
+          refPoly,
+          exteriorNeutrals.length,
+          others,
+          options.surface,
+          { preferredSides: sides, amplitudeMode: Boolean(spec.jokerAmplitude || sides.length === 2) }
+        );
+        exteriorNeutrals.forEach((n, idx) => {
+          const sl = slots[idx];
+          if (sl) {
+            sideCoords.set(n.id, {
+              x: Number(clampNum(sl.x, 4, 96).toFixed(2)),
+              y: Number(clampNum(sl.y, 4, 96).toFixed(2)),
             });
-            idx += 1;
           }
-        }
+        });
       }
       return {
         ...fg,
@@ -3591,12 +3718,14 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
       }
     }
 
-    // 2. Ring, inside joker & outside joker positions first, then anchor balls to REAL holder coordinates
+    // 2. Ring, inside joker, pressers & exterior amplitude jokers with strict polygon geometry
     const positions = new Map<string, Vec>();
     const ballsRel: Vec[] = [];
     const ballsAbs: Vec[] = [];
+    const modulePolysAbs = geoms.map((g) => g.vertices.map((v) => toAbs(g, v)));
+    const moduleHolderIds: string[] = [];
 
-    states.forEach((st) => {
+    states.forEach((st, m) => {
       const g = st.geom;
       const nextReceiverSlot = (st.holder.kind === 'ring' ? st.holder.i : 0) + 1;
       const pressCentroid = g.presserBases.reduce(
@@ -3604,9 +3733,11 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         { x: 0, y: 0 }
       );
 
+      // Keep Paso 1 (k === 0) on exact vertices / exact edge midpoints; gentle anticipation on k >= 1
       st.ring.forEach((id, i) => {
         let pos = g.ringSlots[i];
         const anticipates =
+          k >= 1 &&
           i === nextReceiverSlot % spec.outer &&
           !(st.holder.kind === 'ring' && st.holder.i === i);
         if (anticipates) {
@@ -3615,41 +3746,27 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         positions.set(id, toAbs(g, pos));
       });
 
-      // Interior neutral orange jokers ("+ 1 por dentro") sit in the interior center
+      // Interior neutral jokers ("adentro" / "interno" / "dentro del rondo") start strictly inside polygon
       st.insideJokers.forEach((id, j) => {
         if (st.insideJokers.length === 1) {
-          const drift = {
-            x: Math.cos(k * 0.9) * g.inradiusM * 0.12,
-            y: Math.sin(k * 0.9) * g.inradiusM * 0.12,
-          };
+          const drift =
+            k === 0
+              ? { x: 0, y: 0 }
+              : {
+                  x: Math.cos(k * 0.9) * g.inradiusM * 0.14,
+                  y: Math.sin(k * 0.9) * g.inradiusM * 0.14,
+                };
           positions.set(id, toAbs(g, drift));
         } else {
           const ang = (2 * Math.PI * j) / st.insideJokers.length + k * 0.35;
           positions.set(
             id,
             toAbs(g, {
-              x: Math.cos(ang) * g.inradiusM * 0.22,
-              y: Math.sin(ang) * g.inradiusM * 0.22,
+              x: Math.cos(ang) * g.inradiusM * 0.28,
+              y: Math.sin(ang) * g.inradiusM * 0.28,
             })
           );
         }
-      });
-
-      const refRel =
-        st.holder.kind === 'ring'
-          ? g.ringSlots[st.holder.i]
-          : st.holder.kind === 'joker'
-            ? g.jokerBases[st.holder.i].mid
-            : { x: 0, y: 0 };
-
-      st.jokers.forEach((id, j) => {
-        const anchor = g.jokerBases[j];
-        const lateral = clampNum(
-          vDot(vSub(refRel, anchor.mid), anchor.tangent),
-          -0.35 * g.sideM,
-          0.35 * g.sideM
-        );
-        positions.set(id, toAbs(g, vAdd(anchor.base, vScale(anchor.tangent, lateral * 0.8))));
       });
 
       const holderId =
@@ -3658,16 +3775,23 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
           : st.holder.kind === 'joker'
             ? st.jokers[st.holder.i]
             : st.insideJokers[st.holder.i];
-      const realHolderAbs = positions.get(holderId) ?? toAbs(g, refRel);
-      const realHolderRel: Vec = {
-        x: (realHolderAbs.x - g.center.x) * mx,
-        y: (realHolderAbs.y - g.center.y) * my,
-      };
-      ballsRel.push(realHolderRel);
-      ballsAbs.push({ ...realHolderAbs });
+      moduleHolderIds[m] = holderId;
+
+      const prelimRefRel =
+        st.holder.kind === 'ring'
+          ? g.ringSlots[st.holder.i]
+          : st.holder.kind === 'joker'
+            ? g.jokerBases[st.holder.i]?.mid ?? { x: 0, y: 0 }
+            : { x: 0, y: 0 };
+      const prelimHolderAbs = positions.get(holderId) ?? toAbs(g, prelimRefRel);
+      ballsRel.push({
+        x: (prelimHolderAbs.x - g.center.x) * mx,
+        y: (prelimHolderAbs.y - g.center.y) * my,
+      });
     });
 
     // 3. Pressers: centered inside the figure, basculating toward the ball / passing lane
+    const activePressersByModule: string[][] = geoms.map(() => []);
     presserGroups.forEach((group, origin) => {
       const rotated = spec.pressureRotation && spec.modules >= 2 && k >= rotationFrame;
       const hostIdx = rotated ? (origin + 1) % spec.modules : origin;
@@ -3677,13 +3801,85 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
       const nextSlot =
         hg.ringSlots[((host.holder.kind === 'ring' ? host.holder.i : 0) + 1) % spec.outer];
       group.forEach((id, j) => {
+        activePressersByModule[hostIdx].push(id);
         const base = hg.presserBases[j] ?? { x: 0, y: 0 };
-        const target = j === 0 ? vLerp(base, ball, 0.52) : vLerp(base, nextSlot, 0.34);
+        const target =
+          k === 0
+            ? base
+            : j === 0
+              ? vLerp(base, ball, 0.45)
+              : vLerp(base, nextSlot, 0.3);
         const maxR = hg.inradiusM * 0.82;
         const len = vLen(target);
         const bounded = len > maxR ? vScale(target, maxR / len) : target;
         positions.set(id, toAbs(hg, bounded));
       });
+    });
+
+    // 3b. Enforce strict interior polygon bounds & >= MIN_PLAYER_SEPARATION for insideJokers + pressers
+    states.forEach((st, m) => {
+      const polyAbs = modulePolysAbs[m];
+      const interiorIds = [...st.insideJokers, ...activePressersByModule[m]];
+      if (interiorIds.length > 0 && polyAbs.length >= 3) {
+        const perimeterObstacles = st.ring
+          .map((id) => positions.get(id))
+          .filter((p): p is Vec => Boolean(p));
+        resolveInteriorPolygonPositions(
+          interiorIds,
+          positions,
+          polyAbs,
+          perimeterObstacles,
+          MIN_PLAYER_SEPARATION,
+          2.6
+        );
+      }
+
+      // 3c. Exterior jokers: strictly outside perimeter on opposite flanks / clean passing lanes,
+      // NEVER stacked behind an existing perimeter attacker
+      if (st.jokers.length > 0) {
+        const existingForExt: Array<{ x: number; y: number; equipo: PitchTeamId }> = [];
+        st.ring.forEach((id) => {
+          const p = positions.get(id);
+          const meta = metas.get(id);
+          if (p) existingForExt.push({ x: p.x, y: p.y, equipo: meta?.equipo ?? 'A' });
+        });
+        [...st.insideJokers, ...activePressersByModule[m]].forEach((id) => {
+          const p = positions.get(id);
+          const meta = metas.get(id);
+          if (p) existingForExt.push({ x: p.x, y: p.y, equipo: meta?.equipo ?? 'B' });
+        });
+
+        const cleanSlots = computeCleanExteriorAmplitudeSlots(
+          polyAbs,
+          st.jokers.length,
+          existingForExt,
+          options.surface,
+          {
+            preferredSides: spec.jokerSides,
+            amplitudeMode: Boolean(spec.jokerAmplitude || st.jokers.length === 2),
+          }
+        );
+
+        st.jokers.forEach((id, j) => {
+          const slot = cleanSlots[j] ?? toAbs(st.geom, st.geom.jokerBases[j]?.base ?? { x: 0, y: 0 });
+          if (k === 0) {
+            positions.set(id, clampAbs(slot));
+          } else {
+            const microShift = (j % 2 === 0 ? 1 : -1) * (k % 2 === 0 ? -1.4 : 1.4);
+            const shifted = clampAbs({ x: slot.x + microShift, y: slot.y });
+            const isCleanShift =
+              !isPointInPolygon(shifted, polyAbs) &&
+              distanceToPolygonBoundary(shifted, polyAbs) >= 3.6 &&
+              existingForExt.every((p) => Math.hypot(p.x - shifted.x, p.y - shifted.y) >= 7.0);
+            positions.set(id, isCleanShift ? shifted : clampAbs(slot));
+          }
+        });
+      }
+
+      // Re-anchor ball to FINAL post-separation holder coordinates
+      const finalHolderPos =
+        positions.get(moduleHolderIds[m]) ?? toAbs(st.geom, { x: 0, y: 0 });
+      ballsAbs.push({ ...finalHolderPos });
     });
 
     snapshots.push({ players: positions, balls: ballsAbs });
@@ -3831,6 +4027,7 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     triangle: 'triángulo',
     pentagon: 'pentágono',
     hexagon: 'hexágono',
+    circle: 'círculo',
   };
   const totalJokers = spec.jokers + spec.insideJokers;
   const summary =

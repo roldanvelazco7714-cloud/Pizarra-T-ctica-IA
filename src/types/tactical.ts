@@ -277,12 +277,39 @@ export interface GeminiZone {
   fillOpacity?: number;
 }
 
+export interface GeminiScenarioBaseInheritance {
+  jugadores: Array<{
+    id: string;
+    dorsal: number;
+    nombre: string;
+    equipo: PitchTeamId;
+    customColor?: string;
+    customTextColor?: string;
+    sigla?: string;
+    posicion?: string;
+    isGK?: boolean;
+    x: number;
+    y: number;
+  }>;
+  materialesEnCancha: Array<{
+    tipo: EquipmentType;
+    x: number;
+    y: number;
+    color?: string;
+    scale?: number;
+    rotation?: number;
+  }>;
+  zonasEnCancha?: GeminiZone[];
+}
+
 export interface GeminiScenario {
   nombre: string;
   descripcion: string;
   tipoCancha: PitchMode;
   dividirEnTercios?: boolean;
   tacticalPrompt?: string;
+  basePrompt?: string;
+  baseInheritance?: GeminiScenarioBaseInheritance;
   anchoredVariantLock?: boolean;
   allowedEquipmentTypes?: EquipmentType[];
   zonasEnCancha?: GeminiZone[];
@@ -313,11 +340,13 @@ export interface GeminiScenario {
     }>;
     pelotas: Array<{ x: number; y: number }>;
     flechas: Array<{
-      tipo: 'pase' | 'movimiento' | 'linea_discontinua' | 'linea_continua';
+      tipo: ArrowStyleType;
       x1: number;
       y1: number;
       x2: number;
       y2: number;
+      cx?: number;
+      cy?: number;
       color?: string;
     }>;
     zonas?: GeminiZone[];

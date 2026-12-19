@@ -204,6 +204,120 @@ export function computeZigzagArrowGeometry(
 }
 
 /**
+ * Computes the exact normalized (0..100) polyline for a `'zigzag'` arrow by calling
+ * `computeZigzagArrowGeometry` in viewBox space (1000×650), guaranteeing 1:1 geometric
+ * parity between visual rendering and animated player/ball motion.
+ */
+export function computeZigzagNormalizedPolyline(
+  x1Norm: number,
+  y1Norm: number,
+  x2Norm: number,
+  y2Norm: number
+): Point2D[] {
+  const vx1 = (x1Norm / 100) * VIEW_W;
+  const vy1 = (y1Norm / 100) * VIEW_H;
+  const vx2 = (x2Norm / 100) * VIEW_W;
+  const vy2 = (y2Norm / 100) * VIEW_H;
+  const geom = computeZigzagArrowGeometry(vx1, vy1, vx2, vy2, 1);
+  if (!geom || geom.points.length < 2) {
+    return [
+      { x: clampNormX(x1Norm), y: clampNormY(y1Norm) },
+      { x: clampNormX(x2Norm), y: clampNormY(y2Norm) },
+    ];
+  }
+  const viewPts = [...geom.points];
+  const last = viewPts[viewPts.length - 1];
+  if (Math.hypot(geom.tipX - last.x, geom.tipY - last.y) > 0.5) {
+    viewPts.push({ x: geom.tipX, y: geom.tipY });
+  }
+  return viewPts.map((pt) => ({
+    x: Number(clampNormX((pt.x / VIEW_W) * 100).toFixed(3)),
+    y: Number(clampNormY((pt.y / VIEW_H) * 100).toFixed(3)),
+  }));
+}
+
+/**
+ * Samples a point at normalized arc-length parameter `t` (0..1) along a normalized (0..100)
+ * polyline using aspect-corrected viewBox arc length so speed along the wave is uniform.
+ */
+export function samplePolylineAt(points: ReadonlyArray<Point2D>, t: number): Point2D {
+  if (points.length === 0) return { x: 50, y: 50 };
+  if (points.length === 1 || t <= 0) {
+    return { x: Number(points[0].x.toFixed(2)), y: Number(points[0].y.toFixed(2)) };
+  }
+  const lastPt = points[points.length - 1];
+  if (t >= 1) {
+    return { x: Number(lastPt.x.toFixed(2)), y: Number(lastPt.y.toFixed(2)) };
+  }
+
+  const segLens: number[] = [];
+  let totalLen = 0;
+  for (let i = 0; i < points.length - 1; i++) {
+    const dx = ((points[i + 1].x - points[i].x) / 100) * VIEW_W;
+    const dy = ((points[i + 1].y - points[i].y) / 100) * VIEW_H;
+    const len = Math.hypot(dx, dy);
+    segLens.push(len);
+    totalLen += len;
+  }
+  if (totalLen < 1e-6) {
+    return { x: Number(lastPt.x.toFixed(2)), y: Number(lastPt.y.toFixed(2)) };
+  }
+
+  let remaining = Math.max(0, Math.min(1, t)) * totalLen;
+  for (let i = 0; i < segLens.length; i++) {
+    const len = segLens[i];
+    if (remaining <= len || i === segLens.length - 1) {
+      const localT = len < 1e-6 ? 1 : Math.max(0, Math.min(1, remaining / len));
+      return {
+        x: Number((points[i].x + (points[i + 1].x - points[i].x) * localT).toFixed(2)),
+        y: Number((points[i].y + (points[i + 1].y - points[i].y) * localT).toFixed(2)),
+      };
+    }
+    remaining -= len;
+  }
+  return { x: Number(lastPt.x.toFixed(2)), y: Number(lastPt.y.toFixed(2)) };
+}
+
+/**
+ * Evaluates a point directly along a `'zigzag'` arrow's drawn polyline at parameter `t` (0..1).
+ */
+export function sampleZigzagArrowAt(
+  x1Norm: number,
+  y1Norm: number,
+  x2Norm: number,
+  y2Norm: number,
+  t: number
+): Point2D {
+  const poly = computeZigzagNormalizedPolyline(x1Norm, y1Norm, x2Norm, y2Norm);
+  return samplePolylineAt(poly, t);
+}
+
+/**
+ * Evaluates a player/ball transition from `from` to `to` linked to a `'zigzag'` arrow,
+ * blending tiny start/end offsets smoothly so the entity follows the exact drawn wave
+ * without jumping at `t = 0` or `t = 1`.
+ */
+export function sampleZigzagTrajectoryBetween(
+  from: Point2D,
+  to: Point2D,
+  arrow: Pick<PitchArrow, 'x1' | 'y1' | 'x2' | 'y2'>,
+  t: number
+): Point2D {
+  const clampedT = Math.max(0, Math.min(1, t));
+  const wavePt = sampleZigzagArrowAt(arrow.x1, arrow.y1, arrow.x2, arrow.y2, clampedT);
+  const startOffX = from.x - arrow.x1;
+  const startOffY = from.y - arrow.y1;
+  const endOffX = to.x - arrow.x2;
+  const endOffY = to.y - arrow.y2;
+  const offX = startOffX + (endOffX - startOffX) * clampedT;
+  const offY = startOffY + (endOffY - startOffY) * clampedT;
+  return {
+    x: Number(clampNormX(wavePt.x + offX).toFixed(2)),
+    y: Number(clampNormY(wavePt.y + offY).toFixed(2)),
+  };
+}
+
+/**
  * Deterministic Canvas 2D renderer for all 6 tactical stroke styles
  * (`pase`, `movimiento`, `linea_continua`, `linea_discontinua`, `curva_flecha`, `zigzag`).
  */
