@@ -15,7 +15,11 @@ import {
   computeCleanExteriorAmplitudeSlots,
   computeExteriorEdgeMidpointSlots,
   computeInwardGoalRotation,
-  distanceToPolygonBoundary,
+  computeParallelExteriorSlide,
+  enforceExteriorClearanceFromConesAndGoals,
+  evaluatePassLineAgainstDefenders,
+  findNearestPolygonEdge,
+  getPolygonEdges,
   isPointInPolygon,
   projectPointStrictlyInsidePolygon,
   resolveInteriorPolygonPositions,
@@ -61,6 +65,7 @@ export interface GridQuadrantsSpec {
   cols: number;
   oppositeDiagonal: boolean;
   perQuadrantPairs: boolean;
+  perCellVs: boolean;
   centerJoker: boolean;
   exteriorSupportsCount: number;
   hasExplicitNumericVs: boolean;
@@ -503,7 +508,9 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
   const hasHorizontalZonesTrigger = /\b(?:zonas?\s+horizontales?|franjas?\s+horizontales?)\b/.test(
     raw
   );
-  const matrixDimMatch = raw.match(/(?<!\d)([1-6])\s*[x×]\s*([1-6])(?!\d)/);
+  const matrixDimMatch =
+    raw.match(/(?<!\d)([1-6])\s*[x×]\s*([1-6])(?!\d)/) ||
+    raw.match(/\b(?:grilla|cuadricula|matriz|emparrillado)\s+(?:de\s+)?([1-6])\s+por\s+([1-6])\b/);
   const quadrantCountMatch = raw.match(
     /\b(4|6|8|9|12|cuatro|seis|ocho|nueve|doce)\s+(?:cuadrantes?|zonas?|celdas?|cuadros?)\b/
   );
@@ -709,21 +716,37 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     ? clampInt(wordToNumber(playersPerTeamMatch[1]), 1, 11)
     : null;
 
+  // Word-safe shape detection so tactical terms like "circulación" or "triangulación"
+  // NEVER mutate a base square/rectangle into an octagon ('circle') or triangle!
+  const shapeCircleRe =
+    /\b(?:circulos?|redond[oa]s?|anillos?|octogon[oa]s?|octagon[oa]s?|(?:rondo|espacio|figura|forma|zona)\s+circular)\b/;
+  const shapeHexRe = /\b(?:hexagonos?|hexagonal(?:es)?)\b/;
+  const shapePentRe = /\b(?:pentagonos?|pentagonal(?:es)?)\b/;
+  const shapeTriRe =
+    /\b(?:triangulos?|(?:rondo|espacio|figura|forma|zona)\s+triangular)\b/;
+  const shapeDiamondRe = /\b(?:rombos?|romboidal(?:es)?|diamantes?)\b/;
+  const shapeRectRe = /\b(?:rectangulos?|rectangular(?:es)?)\b/;
+  const shapeSquareRe = /\b(?:cuadrados?|cuadrangular(?:es)?)\b/;
+
   const explicitShape =
-    /hexagon|pentagon|triangul|rombo|diamante|rectangul|cuadrad|circul|redond|anillo|octogon/.test(
-      raw
-    );
-  const shape: RondoShape = /circul|redond|anillo|octogon/.test(raw)
+    shapeCircleRe.test(raw) ||
+    shapeHexRe.test(raw) ||
+    shapePentRe.test(raw) ||
+    shapeTriRe.test(raw) ||
+    shapeDiamondRe.test(raw) ||
+    shapeRectRe.test(raw) ||
+    shapeSquareRe.test(raw);
+  const shape: RondoShape = shapeCircleRe.test(raw)
     ? 'circle'
-    : /hexagon/.test(raw)
+    : shapeHexRe.test(raw)
       ? 'hexagon'
-      : /pentagon/.test(raw)
+      : shapePentRe.test(raw)
         ? 'pentagon'
-        : /triangul/.test(raw)
+        : shapeTriRe.test(raw)
           ? 'triangle'
-          : /rombo|diamante/.test(raw)
+          : shapeDiamondRe.test(raw)
             ? 'diamond'
-            : /rectangul/.test(raw)
+            : shapeRectRe.test(raw)
               ? 'rectangle'
               : 'square';
 
@@ -836,8 +859,12 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
 
     const oppositeDiagonal =
       /\b(?:cuadrantes?\s+opuestos?|en\s+diagonal|diagonales?\s+opuest[oa]s?)\b/.test(raw);
-    const perQuadrantPairs =
-      /\b(?:en\s+cada\s+cuadrante|por\s+cuadrante|repartidos?\s+en\s+los\s+cuadrantes?)\b/.test(raw);
+    const perCellPhrase =
+      /\b(?:en\s+cada\s+(?:cuadrante|zona|celda|cuadro|sector)|por\s+(?:cuadrante|zona|celda|cuadro|sector)|repartidos?\s+en\s+(?:los\s+|las\s+)?(?:cuadrantes?|zonas?|celdas?))\b/.test(
+        raw
+      );
+    const perQuadrantPairs = perCellPhrase;
+    const perCellVs = Boolean(countMatch && perCellPhrase);
     const centerJoker =
       /\b(?:comodin(?:es)?\s+(?:en\s+el\s+centro|en\s+el\s+cruce|central)|en\s+el\s+cruce\s+central)\b/.test(
         raw
@@ -891,6 +918,7 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       cols,
       oppositeDiagonal,
       perQuadrantPairs,
+      perCellVs,
       centerJoker,
       exteriorSupportsCount,
       hasExplicitNumericVs: Boolean(countMatch),
@@ -1000,10 +1028,13 @@ export function mergeVariantRondoSpecWithBase(
       ? variant.jokerSides
       : base.jokerSides;
 
+  const mergedLayoutMode: RondoLayoutMode =
+    variant.layoutMode === 'standard' ? base.layoutMode : variant.layoutMode;
+
   return {
     ...base,
     ...variant,
-    layoutMode: variant.layoutMode === 'standard' ? base.layoutMode : variant.layoutMode,
+    layoutMode: mergedLayoutMode,
     modules: Math.max(base.modules, variant.modules),
     shape: variant.explicitShape ? variant.shape : base.shape,
     onVertices: variant.explicitVertexRule ? variant.onVertices : base.onVertices,
@@ -1015,6 +1046,11 @@ export function mergeVariantRondoSpecWithBase(
     allInsideBox: Boolean(base.allInsideBox || variant.allInsideBox),
     jokerAmplitude: Boolean(base.jokerAmplitude || variant.jokerAmplitude),
     jokersOnEdgeMidpoints: Boolean(base.jokersOnEdgeMidpoints || variant.jokersOnEdgeMidpoints),
+    ...(variant.gridSpec
+      ? { gridSpec: variant.gridSpec }
+      : base.gridSpec
+        ? { gridSpec: base.gridSpec }
+        : {}),
     ...(mergedSides && mergedSides.length > 0 ? { jokerSides: mergedSides } : {}),
     ...(variant.jokerColor || base.jokerColor
       ? { jokerColor: variant.jokerColor || base.jokerColor }
@@ -1477,8 +1513,11 @@ function buildModuleGeometry(
   let inradiusM: number;
 
   if (spec.shape === 'rectangle') {
-    const halfW = Math.min(cell.wM * 0.38, sideM * 0.68);
-    const halfH = Math.min(cell.hM * 0.34, sideM * 0.48);
+    // Enforce clear rectangular proportion (~1.6:1, always >= 1.5:1 — never a 1:1 square)
+    const desiredHalfH = Math.min(cell.hM * 0.32, Math.max(4.4, sideM * 0.44));
+    const maxHalfW = cell.wM * 0.43;
+    const halfW = Math.min(maxHalfW, desiredHalfH * 1.6);
+    const halfH = Math.min(desiredHalfH, halfW / 1.55);
     vertices = [
       { x: -halfW, y: -halfH },
       { x: halfW, y: -halfH },
@@ -1574,20 +1613,23 @@ function nearestRingSlot(geom: ModuleGeometry, point: Vec): number {
 function buildPassArrowsFromSnapshots(
   snapshots: ReadonlyArray<Snapshot>,
   frameIdx: number,
-  clampAbs: (p: Vec) => Vec
+  clampAbs: (p: Vec) => Vec,
+  exteriorMoverIds?: ReadonlySet<string>
 ): PitchArrow[] {
   const cur = snapshots[frameIdx];
   const next = snapshots[frameIdx + 1];
   if (!cur || !next) return [];
   const arrows: PitchArrow[] = [];
   const count = Math.min(cur.balls.length, next.balls.length);
+  const receiverIds = new Set<string>();
+
   for (let m = 0; m < count; m++) {
     const from = clampAbs(cur.balls[m]);
     const nextBall = clampAbs(next.balls[m]);
     let to = nextBall;
-    // Anchor the arrow endpoint to the receiver's actual position in the CURRENT frame
+    // Identify the receiver in the NEXT frame (their unmarked receiving destination)
     let bestId: string | null = null;
-    let bestDist = 2.5;
+    let bestDist = 2.8;
     next.players.forEach((pos, id) => {
       const d = Math.hypot(pos.x - nextBall.x, pos.y - nextBall.y);
       if (d < bestDist) {
@@ -1596,9 +1638,11 @@ function buildPassArrowsFromSnapshots(
       }
     });
     if (bestId) {
-      const receiverInCur = cur.players.get(bestId);
-      if (receiverInCur) {
-        to = clampAbs(receiverInCur);
+      receiverIds.add(bestId);
+      const receiverInNext = next.players.get(bestId);
+      if (receiverInNext) {
+        // Point pass arrow directly to the receiver's UNMARKED destination in `next`
+        to = clampAbs(receiverInNext);
       }
     }
     if (Math.hypot(to.x - from.x, to.y - from.y) >= 1.5) {
@@ -1613,6 +1657,31 @@ function buildPassArrowsFromSnapshots(
       });
     }
   }
+
+  // Emit dashed lateral desmarque arrows for exterior receivers who slide parallel to their cone edge
+  if (exteriorMoverIds && exteriorMoverIds.size > 0) {
+    let moveIdx = 0;
+    receiverIds.forEach((rid) => {
+      if (!exteriorMoverIds.has(rid)) return;
+      const pCur = cur.players.get(rid);
+      const pNext = next.players.get(rid);
+      if (!pCur || !pNext) return;
+      const c1 = clampAbs(pCur);
+      const c2 = clampAbs(pNext);
+      if (Math.hypot(c2.x - c1.x, c2.y - c1.y) >= 2.0) {
+        arrows.push({
+          id: `ai-rondo-desmarque-${frameIdx}-${moveIdx++}`,
+          tipo: 'movimiento',
+          x1: Number(c1.x.toFixed(2)),
+          y1: Number(c1.y.toFixed(2)),
+          x2: Number(c2.x.toFixed(2)),
+          y2: Number(c2.y.toFixed(2)),
+          color: '#facc15',
+        });
+      }
+    });
+  }
+
   return arrows;
 }
 
@@ -1703,7 +1772,13 @@ function buildInteriorVsWithExteriorFrames(
   });
 
   const padX = W * 0.14;
-  const padY = H * 0.14;
+  let padY = H * 0.14;
+  if (spec.shape === 'rectangle') {
+    const rectW = W - 2 * padX;
+    // Enforce clear ~1.6:1 rectangular visual proportion (VIEW_W=1000, VIEW_H=650)
+    const targetNormH = Math.min(H * 0.68, (rectW * 10) / (1.58 * 6.5));
+    padY = Math.max(H * 0.14, (H - targetNormH) / 2);
+  }
   const rect = makeRectPolygon(s.minX + padX, s.minY + padY, s.maxX - padX, s.maxY - padY);
   const center: Vec = { x: (s.minX + s.maxX) / 2, y: (s.minY + s.maxY) / 2 };
   const innerBounds = {
@@ -1777,12 +1852,35 @@ function buildInteriorVsWithExteriorFrames(
     }
   }
 
+  const equipment: PitchEquipment[] = rect.map((pt, v) => ({
+    id: `ai-rondo-cone-0-${v}`,
+    tipo: 'cono',
+    x: Number(pt.x.toFixed(2)),
+    y: Number(pt.y.toFixed(2)),
+    color: '#f97316',
+    rotation: 0,
+    scale: 0.85,
+  }));
+
   const allInteriorIds = interiorIdsByTeam.flatMap((g) => g.ids);
-  const snapshots: Snapshot[] = holderIds.map((holderId, k) => {
+  const exteriorIdSet = new Set(exteriorEntries.map((e) => e.id));
+  const exteriorEdgeIndices = exteriorEntries.map((_, idx) => {
+    const slot = exteriorSlots[idx];
+    return slot ? findNearestPolygonEdge(slot, rect)?.edgeIndex ?? idx % rect.length : idx % rect.length;
+  });
+
+  const snapshots: Snapshot[] = [];
+  let prevPlayersMap: Map<string, Vec> | null = null;
+  let prevHolderId: string | null = null;
+
+  for (let k = 0; k < frameCount; k++) {
+    const plannedHolderId = holderIds[k];
     const players = new Map<string, Vec>();
 
+    // Start exterior players from their previous frame position (or initial slot on k=0)
     exteriorEntries.forEach((entry, idx) => {
-      players.set(entry.id, clampAbs(exteriorSlots[idx]));
+      const prevPos = prevPlayersMap?.get(entry.id);
+      players.set(entry.id, clampAbs(prevPos ?? exteriorSlots[idx]));
     });
 
     primaryInTeam.ids.forEach((id, i) => {
@@ -1795,10 +1893,10 @@ function buildInteriorVsWithExteriorFrames(
       });
     });
 
-    const holderPos = players.get(holderId) ?? center;
+    const prelimHolderPos = players.get(plannedHolderId) ?? center;
     secondaryInTeam.ids.forEach((id, i) => {
       const base = secondaryInBases[i] ?? center;
-      const shifted = vLerp(base, holderPos, i === 0 ? 0.35 : 0.18);
+      const shifted = vLerp(base, prelimHolderPos, i === 0 ? 0.35 : 0.18);
       players.set(id, {
         x: clampNum(shifted.x, innerBounds.minX, innerBounds.maxX),
         y: clampNum(shifted.y, innerBounds.minY, innerBounds.maxY),
@@ -1806,19 +1904,108 @@ function buildInteriorVsWithExteriorFrames(
     });
 
     separateInsideBounds(players, allInteriorIds, innerBounds, 5.8);
-    const realBallPos = players.get(holderId) ?? center;
-    return { players, balls: [{ ...realBallPos }] };
-  });
 
-  const equipment: PitchEquipment[] = rect.map((pt, v) => ({
-    id: `ai-rondo-cone-0-${v}`,
-    tipo: 'cono',
-    x: Number(pt.x.toFixed(2)),
-    y: Number(pt.y.toFixed(2)),
-    color: '#f97316',
-    rotation: 0,
-    scale: 0.85,
-  }));
+    const defenders: Vec[] = secondaryInTeam.ids
+      .map((id) => players.get(id))
+      .filter((p): p is Vec => Boolean(p));
+
+    let activeHolderId = plannedHolderId;
+
+    // On k >= 1: ensure passer -> receiver line NEVER crosses directly over a defender's body
+    // and ALL exterior supports (regular & comodines) slide parallel between their side's cones!
+    if (k >= 1 && prevPlayersMap && prevHolderId) {
+      const passerPos = prevPlayersMap.get(prevHolderId) ?? center;
+      const isPlannedExterior = exteriorIdSet.has(plannedHolderId);
+
+      if (isPlannedExterior) {
+        const extIdx = exteriorEntries.findIndex((e) => e.id === plannedHolderId);
+        const curExtPos = players.get(plannedHolderId) ?? exteriorSlots[Math.max(0, extIdx)];
+        const others: Vec[] = [];
+        players.forEach((pt, pid) => {
+          if (pid !== plannedHolderId) others.push(pt);
+        });
+        const slide = computeParallelExteriorSlide(
+          curExtPos,
+          passerPos,
+          defenders,
+          rect,
+          options.surface,
+          {
+            equipment,
+            otherPlayers: others,
+            edgeIndexOverride: exteriorEdgeIndices[Math.max(0, extIdx)],
+            encourageActiveSupport: true,
+            preferSign: k % 2 === 0 ? 1 : -1,
+          }
+        );
+        players.set(plannedHolderId, clampAbs(slide.pt));
+      } else {
+        // Interior receiver: if a defender blocks the straight pass, try connecting with a clean exterior support
+        const targetPos = players.get(plannedHolderId) ?? center;
+        const evalInt = evaluatePassLineAgainstDefenders(passerPos, targetPos, defenders);
+        if (evalInt.blocked && compatibleExtIndices.length > 0) {
+          for (const extIdx of compatibleExtIndices) {
+            const extId = exteriorEntries[extIdx].id;
+            if (extId === prevHolderId) continue;
+            const curExtPos = players.get(extId) ?? exteriorSlots[extIdx];
+            const others: Vec[] = [];
+            players.forEach((pt, pid) => {
+              if (pid !== extId) others.push(pt);
+            });
+            const slide = computeParallelExteriorSlide(
+              curExtPos,
+              passerPos,
+              defenders,
+              rect,
+              options.surface,
+              {
+                equipment,
+                otherPlayers: others,
+                edgeIndexOverride: exteriorEdgeIndices[extIdx],
+                encourageActiveSupport: true,
+              }
+            );
+            if (slide.cleanLine) {
+              players.set(extId, clampAbs(slide.pt));
+              activeHolderId = extId;
+              break;
+            }
+          }
+        }
+      }
+
+      // Non-receiving exterior supports also slide realistically parallel along their cone edge
+      const activeBallRef = players.get(activeHolderId) ?? center;
+      exteriorEntries.forEach((entry, idx) => {
+        if (entry.id === activeHolderId || entry.id === prevHolderId) return;
+        const curPos = players.get(entry.id) ?? exteriorSlots[idx];
+        const others: Vec[] = [];
+        players.forEach((pt, pid) => {
+          if (pid !== entry.id) others.push(pt);
+        });
+        const slide = computeParallelExteriorSlide(
+          curPos,
+          activeBallRef,
+          defenders,
+          rect,
+          options.surface,
+          {
+            equipment,
+            otherPlayers: others,
+            edgeIndexOverride: exteriorEdgeIndices[idx],
+            encourageActiveSupport: true,
+            preferSign: (k + idx) % 2 === 0 ? 1 : -1,
+          }
+        );
+        players.set(entry.id, clampAbs(slide.pt));
+      });
+    }
+
+    const realBallPos = players.get(activeHolderId) ?? center;
+    snapshots.push({ players, balls: [{ ...realBallPos }] });
+    prevPlayersMap = players;
+    prevHolderId = activeHolderId;
+  }
 
   const frames: AnimationFrame[] = snapshots.map((snap, k) => {
     const jugadores: PitchPlayer[] = orderedIds.map((id) => {
@@ -1846,7 +2033,7 @@ function buildInteriorVsWithExteriorFrames(
       paso: k + 1,
       jugadores,
       pelotas,
-      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs),
+      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs, exteriorIdSet),
       zonas: [makeZoneFromPoints(`ai-rondo-zone-${k}-0`, rect, '#facc15', 0.08)],
       textos: [],
     };
@@ -2458,7 +2645,12 @@ function buildMultiTeamReducedFrames(
   });
 
   const padX = spec.hasExplicitExterior ? W * 0.14 : W * 0.08;
-  const padY = spec.hasExplicitExterior ? H * 0.14 : H * 0.08;
+  let padY = spec.hasExplicitExterior ? H * 0.14 : H * 0.08;
+  if (spec.shape === 'rectangle') {
+    const rectW = W - 2 * padX;
+    const targetNormH = Math.min(H * 0.7, (rectW * 10) / (1.58 * 6.5));
+    padY = Math.max(padY, (H - targetNormH) / 2);
+  }
   const rect = makeRectPolygon(s.minX + padX, s.minY + padY, s.maxX - padX, s.maxY - padY);
   const center: Vec = { x: (s.minX + s.maxX) / 2, y: (s.minY + s.maxY) / 2 };
   const innerBounds = {
@@ -2696,6 +2888,7 @@ function buildGridQuadrantsFrames(
     cols: 2,
     oppositeDiagonal: false,
     perQuadrantPairs: false,
+    perCellVs: false,
     centerJoker: false,
     exteriorSupportsCount: 0,
     hasExplicitNumericVs: false,
@@ -2715,8 +2908,8 @@ function buildGridQuadrantsFrames(
     g.exteriorSupportsCount > 0 ||
     (spec.jokers > 0 && !g.centerJoker);
 
-  const padX = hasExteriorPlayers ? W * 0.14 : W * 0.08;
-  const padY = hasExteriorPlayers ? H * 0.14 : H * 0.08;
+  const padX = hasExteriorPlayers ? W * 0.13 : totalCells >= 9 ? W * 0.05 : W * 0.08;
+  const padY = hasExteriorPlayers ? H * 0.13 : totalCells >= 9 ? H * 0.05 : H * 0.08;
   const gx1 = s.minX + padX;
   const gx2 = s.maxX - padX;
   const gy1 = s.minY + padY;
@@ -2737,8 +2930,8 @@ function buildGridQuadrantsFrames(
   const cellBoundsAt = (r: number, c: number) => {
     const cw = gW / cols;
     const ch = gH / rows;
-    const mx = cw * 0.12;
-    const my = ch * 0.12;
+    const mx = cw * (g.perCellVs ? 0.1 : 0.12);
+    const my = ch * (g.perCellVs ? 0.1 : 0.12);
     return {
       minX: gx1 + c * cw + mx,
       maxX: gx1 + (c + 1) * cw - mx,
@@ -2747,13 +2940,18 @@ function buildGridQuadrantsFrames(
     };
   };
 
-  // Resolve exact interior team counts (1..N per color, never extra filler)
+  // Resolve exact interior team counts (1..N per color, never extra filler).
+  // When explicit per-zone NvM is requested (e.g. "3x3 con 2vs2 por zona"), populate EVERY cell
+  // with N vs M players so all rows*cols sub-zones match the exact requested density!
   const teamA: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[0] ?? 'A';
   const teamB: 'A' | 'B' | 'C' | 'D' = spec.teamOrder[1] ?? (teamA === 'A' ? 'B' : 'A');
 
   let countA = spec.outer;
   let countB = spec.inner;
-  if (spec.interiorTeams.length >= 2) {
+  if (g.perCellVs) {
+    countA = clampInt(spec.outer * totalCells, totalCells, 45);
+    countB = clampInt(spec.inner * totalCells, totalCells, 45);
+  } else if (spec.interiorTeams.length >= 2) {
     countA = spec.interiorTeams[0].count;
     countB = spec.interiorTeams[1].count;
   } else if (g.hasExplicitNumericVs) {
@@ -2858,15 +3056,25 @@ function buildGridQuadrantsFrames(
 
   // Compute base positions strictly inside each assigned cell (>= 14% inner margin)
   const basePos = new Map<string, Vec>();
+  const teamASet = new Set(teamAIds);
   cellGroups.forEach((ids, key) => {
     const [rStr, cStr] = key.split(',');
     const r = parseInt(rStr, 10);
     const c = parseInt(cStr, 10);
     const rect = cellRectAt(r, c);
-    const slots = distributeInsideRect(rect, ids.length, 0.16, (r + c) % 2);
-    ids.forEach((id, idx) => {
-      basePos.set(id, slots[idx] ?? center);
-    });
+    if (g.perCellVs) {
+      const aIds = ids.filter((id) => teamASet.has(id));
+      const bIds = ids.filter((id) => !teamASet.has(id));
+      const aSlots = distributeInsideRect(rect, aIds.length, 0.14, 0);
+      const bSlots = distributeInsideRect(rect, bIds.length, 0.16, 1);
+      aIds.forEach((id, idx) => basePos.set(id, aSlots[idx] ?? center));
+      bIds.forEach((id, idx) => basePos.set(id, bSlots[idx] ?? center));
+    } else {
+      const slots = distributeInsideRect(rect, ids.length, 0.16, (r + c) % 2);
+      ids.forEach((id, idx) => {
+        basePos.set(id, slots[idx] ?? center);
+      });
+    }
   });
 
   const exteriorSlots = sampleGridExteriorSlots(
@@ -2877,80 +3085,7 @@ function buildGridQuadrantsFrames(
     clampAbs
   );
 
-  // Build realistic passing sequence across interior teamA + compatible exterior supports / center joker
-  const passPool: string[] = [...teamAIds];
-  if (centerJokerIds.length > 0) passPool.push(...centerJokerIds);
-  exteriorEntries.forEach((e) => {
-    if (e.team === 'neutral' || e.team === teamA) {
-      passPool.push(e.id);
-    }
-  });
-
-  const frameCount = 6;
-  const freeDiagCells: Array<{ r: number; c: number }> = [
-    { r: 0, c: 0 },
-    { r: rows - 1, c: cols - 1 },
-  ];
-
-  const snapshots: Snapshot[] = Array.from({ length: frameCount }, (_, k) => {
-    const players = new Map<string, Vec>();
-
-    exteriorEntries.forEach((entry, idx) => {
-      players.set(entry.id, clampAbs(exteriorSlots[idx] ?? center));
-    });
-
-    centerJokerIds.forEach((id) => {
-      const offsetX = k % 2 === 0 ? 2.6 : -2.6;
-      const offsetY = k % 3 === 1 ? 2.4 : -2.4;
-      players.set(id, clampAbs({ x: center.x + offsetX, y: center.y + offsetY }));
-    });
-
-    const holderId = passPool[k % Math.max(1, passPool.length)] ?? teamAIds[0];
-
-    teamAIds.forEach((id, i) => {
-      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
-      const base = basePos.get(id) ?? center;
-      if (g.oppositeDiagonal && k >= 2 && i === k % teamAIds.length && freeDiagCells.length > 0) {
-        // Off-the-ball desmarque into one of the free diagonal quadrants
-        const target = freeDiagCells[k % freeDiagCells.length];
-        const targetRect = cellRectAt(target.r, target.c);
-        const targetPos = distributeInsideRect(targetRect, 1, 0.2, 0)[0] ?? base;
-        players.set(id, clampAbs(targetPos));
-      } else {
-        const bounds = cellBoundsAt(cell.r, cell.c);
-        const dx = (k % 2 === 0 ? 0.9 : -0.9) * (i % 2 === 0 ? 1 : -1);
-        const dy = (k % 3 === 1 ? 0.9 : -0.7) * (i % 2 === 0 ? -1 : 1);
-        players.set(id, {
-          x: clampNum(base.x + dx, bounds.minX, bounds.maxX),
-          y: clampNum(base.y + dy, bounds.minY, bounds.maxY),
-        });
-      }
-    });
-
-    const prelimBall = players.get(holderId) ?? center;
-    teamBIds.forEach((id, i) => {
-      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
-      const bounds = cellBoundsAt(cell.r, cell.c);
-      const base = basePos.get(id) ?? center;
-      const shifted = vLerp(base, prelimBall, i === 0 ? 0.24 : 0.14);
-      players.set(id, {
-        x: clampNum(shifted.x, bounds.minX, bounds.maxX),
-        y: clampNum(shifted.y, bounds.minY, bounds.maxY),
-      });
-    });
-
-    // Separate players inside each cell so nobody overlaps
-    cellGroups.forEach((ids, key) => {
-      const [rStr, cStr] = key.split(',');
-      const bounds = cellBoundsAt(parseInt(rStr, 10), parseInt(cStr, 10));
-      separateInsideBounds(players, ids, bounds, Math.min(4.6, (bounds.maxX - bounds.minX) * 0.45));
-    });
-
-    const realBallPos = players.get(holderId) ?? center;
-    return { players, balls: [{ ...realBallPos }] };
-  });
-
-  // Equipment: 4 corner cones + small platos at border intersections
+  // Equipment: 4 corner cones + small platos at border intersections (built upfront for clearance checks)
   const equipment: PitchEquipment[] = [];
   outerRect.forEach((pt, v) => {
     equipment.push({
@@ -3026,6 +3161,125 @@ function buildGridQuadrantsFrames(
     }
   }
 
+  // Build realistic passing sequence across interior teamA + compatible exterior supports / center joker
+  const passPool: string[] = [...teamAIds];
+  if (centerJokerIds.length > 0) passPool.push(...centerJokerIds);
+  exteriorEntries.forEach((e) => {
+    if (e.team === 'neutral' || e.team === teamA) {
+      passPool.push(e.id);
+    }
+  });
+
+  const frameCount = 6;
+  const freeDiagCells: Array<{ r: number; c: number }> = [
+    { r: 0, c: 0 },
+    { r: rows - 1, c: cols - 1 },
+  ];
+  const exteriorIdSet = new Set(exteriorEntries.map((e) => e.id));
+  const extEdgeIdx = exteriorEntries.map((_, idx) =>
+    exteriorSlots[idx] ? findNearestPolygonEdge(exteriorSlots[idx], outerRect)?.edgeIndex ?? idx % 4 : idx % 4
+  );
+
+  const snapshots: Snapshot[] = [];
+  let prevPlayers: Map<string, Vec> | null = null;
+  let prevHolderId: string | null = null;
+
+  for (let k = 0; k < frameCount; k++) {
+    const players = new Map<string, Vec>();
+
+    exteriorEntries.forEach((entry, idx) => {
+      players.set(entry.id, clampAbs(prevPlayers?.get(entry.id) ?? exteriorSlots[idx] ?? center));
+    });
+
+    centerJokerIds.forEach((id) => {
+      const offsetX = k % 2 === 0 ? 2.6 : -2.6;
+      const offsetY = k % 3 === 1 ? 2.4 : -2.4;
+      players.set(id, clampAbs({ x: center.x + offsetX, y: center.y + offsetY }));
+    });
+
+    const holderId = passPool[k % Math.max(1, passPool.length)] ?? teamAIds[0];
+
+    teamAIds.forEach((id, i) => {
+      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
+      const base = basePos.get(id) ?? center;
+      if (g.oppositeDiagonal && k >= 2 && i === k % teamAIds.length && freeDiagCells.length > 0) {
+        // Off-the-ball desmarque into one of the free diagonal quadrants
+        const target = freeDiagCells[k % freeDiagCells.length];
+        const targetRect = cellRectAt(target.r, target.c);
+        const targetPos = distributeInsideRect(targetRect, 1, 0.2, 0)[0] ?? base;
+        players.set(id, clampAbs(targetPos));
+      } else {
+        const bounds = cellBoundsAt(cell.r, cell.c);
+        const dx = (k % 2 === 0 ? 0.9 : -0.9) * (i % 2 === 0 ? 1 : -1);
+        const dy = (k % 3 === 1 ? 0.9 : -0.7) * (i % 2 === 0 ? -1 : 1);
+        players.set(id, {
+          x: clampNum(base.x + dx, bounds.minX, bounds.maxX),
+          y: clampNum(base.y + dy, bounds.minY, bounds.maxY),
+        });
+      }
+    });
+
+    const prelimBall = players.get(holderId) ?? center;
+    teamBIds.forEach((id, i) => {
+      const cell = playerCell.get(id) ?? { r: 0, c: 0 };
+      const bounds = cellBoundsAt(cell.r, cell.c);
+      const base = basePos.get(id) ?? center;
+      const shifted = vLerp(base, prelimBall, i === 0 ? 0.24 : 0.14);
+      players.set(id, {
+        x: clampNum(shifted.x, bounds.minX, bounds.maxX),
+        y: clampNum(shifted.y, bounds.minY, bounds.maxY),
+      });
+    });
+
+    // Separate players inside each cell so nobody overlaps
+    cellGroups.forEach((ids, key) => {
+      const [rStr, cStr] = key.split(',');
+      const bounds = cellBoundsAt(parseInt(rStr, 10), parseInt(cStr, 10));
+      separateInsideBounds(
+        players,
+        ids,
+        bounds,
+        Math.min(4.6, (bounds.maxX - bounds.minX) * 0.44)
+      );
+    });
+
+    // Parallel exterior lateral desmarque for any exterior supports around the grid
+    if (k >= 1 && exteriorEntries.length > 0 && prevPlayers && prevHolderId) {
+      const passerPos = prevPlayers.get(prevHolderId) ?? center;
+      const defenders = teamBIds
+        .map((id) => players.get(id))
+        .filter((p): p is Vec => Boolean(p));
+      exteriorEntries.forEach((entry, idx) => {
+        const curPos = players.get(entry.id) ?? exteriorSlots[idx] ?? center;
+        const others: Vec[] = [];
+        players.forEach((pt, pid) => {
+          if (pid !== entry.id) others.push(pt);
+        });
+        const refPos = entry.id === holderId ? passerPos : (players.get(holderId) ?? center);
+        const slide = computeParallelExteriorSlide(
+          curPos,
+          refPos,
+          defenders,
+          outerRect,
+          options.surface,
+          {
+            equipment: equipment.filter((e) => e.tipo === 'cono'),
+            otherPlayers: others,
+            edgeIndexOverride: extEdgeIdx[idx],
+            encourageActiveSupport: true,
+            preferSign: (k + idx) % 2 === 0 ? 1 : -1,
+          }
+        );
+        players.set(entry.id, clampAbs(slide.pt));
+      });
+    }
+
+    const realBallPos = players.get(holderId) ?? center;
+    snapshots.push({ players, balls: [{ ...realBallPos }] });
+    prevPlayers = players;
+    prevHolderId = holderId;
+  }
+
   // Internal dashed grid dividing lines
   const buildGridLines = (k: number): PitchArrow[] => {
     const lines: PitchArrow[] = [];
@@ -3082,14 +3336,18 @@ function buildGridQuadrantsFrames(
       paso: k + 1,
       jugadores,
       pelotas,
-      flechas: [...buildGridLines(k), ...buildPassArrowsFromSnapshots(snapshots, k, clampAbs)],
+      flechas: [
+        ...buildGridLines(k),
+        ...buildPassArrowsFromSnapshots(snapshots, k, clampAbs, exteriorIdSet),
+      ],
       zonas: [makeZoneFromPoints(`ai-grid-zone-${k}`, outerRect, '#facc15', 0.06)],
       textos: [],
     };
   });
 
   const totalNeutral = centerJokerIds.length + exteriorEntries.filter((e) => e.team === 'neutral').length;
-  const summary = `Grilla ${rows}x${cols} (${totalCells} cuadrantes) — ${countA}v${countB}${
+  const vsLabel = g.perCellVs ? `${spec.outer}v${spec.inner} por zona` : `${countA}v${countB}`;
+  const summary = `Grilla ${rows}x${cols} (${totalCells} cuadrantes) — ${vsLabel}${
     totalNeutral > 0 ? ` + ${totalNeutral} ${totalNeutral === 1 ? 'comodín' : 'comodines'}` : ''
   }`;
   return applyRondoSpecRefinements({ frames, equipment, summary }, spec, options);
@@ -3390,7 +3648,12 @@ function applyRondoSpecRefinements(
   );
   const needsGks = Boolean(spec.withGoalkeepers);
   if (!needsJokerColor && !needsAllInside && !needsSidePlacement && !needsGks) {
-    return result;
+    const clearedFrames = enforceExteriorClearanceFromConesAndGoals(
+      result.frames,
+      result.equipment,
+      options.surface
+    );
+    return { ...result, frames: clearedFrames };
   }
 
   let equipment = result.equipment.map((eq) => ({ ...eq }));
@@ -3429,8 +3692,14 @@ function applyRondoSpecRefinements(
     const curH = boxMaxY - boxMinY;
     const cx = (boxMinX + boxMaxX) / 2;
     const cy = (boxMinY + boxMaxY) / 2;
-    const targetW = Math.max(curW, minSide);
-    const targetH = Math.max(curH, minSide);
+    const targetW =
+      spec.shape === 'rectangle'
+        ? Math.max(curW, minSide * 1.25)
+        : Math.max(curW, minSide);
+    const targetH =
+      spec.shape === 'rectangle'
+        ? Math.min(Math.max(curH, minSide * 0.78), targetW / 1.52)
+        : Math.max(curH, minSide);
     boxMinX = clampNum(cx - targetW / 2, options.surface.minX + 4, 42);
     boxMaxX = clampNum(cx + targetW / 2, 58, options.surface.maxX - 4);
     boxMinY = clampNum(cy - targetH / 2, options.surface.minY + 4, 42);
@@ -3536,7 +3805,11 @@ function applyRondoSpecRefinements(
           exteriorNeutrals.length,
           others,
           options.surface,
-          { preferredSides: sides, amplitudeMode: Boolean(spec.jokerAmplitude || sides.length === 2) }
+          {
+            preferredSides: sides,
+            amplitudeMode: Boolean(spec.jokerAmplitude || sides.length === 2),
+            equipment,
+          }
         );
         exteriorNeutrals.forEach((n, idx) => {
           const sl = slots[idx];
@@ -3634,6 +3907,7 @@ function applyRondoSpecRefinements(
     });
   }
 
+  frames = enforceExteriorClearanceFromConesAndGoals(frames, equipment, options.surface);
   return { ...result, equipment, frames };
 }
 
@@ -3729,6 +4003,58 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
   const rotationFrame = circuitFrames - 2;
   const snapshots: Snapshot[] = [];
   const lastPasserSlot: number[] = states.map((s) => s.holder.i);
+  const modulePolysAbs = geoms.map((g) => g.vertices.map((v) => toAbs(g, v)));
+  const moduleConesByMod: PitchEquipment[][] = modulePolysAbs.map((pts, m) =>
+    pts.map((p, v) => ({
+      id: `ai-rondo-cone-${m}-${v}`,
+      tipo: 'cono' as const,
+      x: Number(p.x.toFixed(2)),
+      y: Number(p.y.toFixed(2)),
+      color: '#f97316',
+      rotation: 0,
+      scale: 0.8,
+    }))
+  );
+
+  // Precompute clean exterior base positions & cone-edge indices for exterior perimeter players
+  const ringBaseOutsideByMod: Vec[][] = states.map((st, m) => {
+    const polyAbs = modulePolysAbs[m];
+    const edges = getPolygonEdges(polyAbs);
+    return st.geom.ringSlots.map((slotRel) => {
+      const rawAbs = toAbs(st.geom, slotRel);
+      if (spec.allInsideBox || spec.onVertices || edges.length === 0) {
+        return clampAbs(rawAbs);
+      }
+      const nearest = findNearestPolygonEdge(rawAbs, polyAbs);
+      if (!nearest) return clampAbs(rawAbs);
+      const outMargin = 2.6;
+      const shifted = clampAbs({
+        x: nearest.projectedOnEdge.x + nearest.edge.outwardNormal.x * outMargin,
+        y: nearest.projectedOnEdge.y + nearest.edge.outwardNormal.y * outMargin,
+      });
+      return isPointInPolygon(shifted, polyAbs)
+        ? clampAbs({
+            x: nearest.projectedOnEdge.x + nearest.edge.outwardNormal.x * (outMargin + 1.8),
+            y: nearest.projectedOnEdge.y + nearest.edge.outwardNormal.y * (outMargin + 1.8),
+          })
+        : shifted;
+    });
+  });
+  const ringEdgeIndexByMod: number[][] = ringBaseOutsideByMod.map((slots, m) => {
+    const polyAbs = modulePolysAbs[m];
+    return slots.map((pt, i) => findNearestPolygonEdge(pt, polyAbs)?.edgeIndex ?? i % Math.max(1, polyAbs.length));
+  });
+  const jokerEdgeIndexByMod: number[][] = states.map(() => []);
+  const allExteriorIds = new Set<string>();
+  states.forEach((st) => {
+    if (!spec.allInsideBox && !spec.onVertices) {
+      st.ring.forEach((id) => allExteriorIds.add(id));
+    }
+    st.jokers.forEach((id) => allExteriorIds.add(id));
+  });
+
+  let prevPositions: Map<string, Vec> | null = null;
+  const prevModuleHolderIds: string[] = [];
 
   for (let k = 0; k < circuitFrames; k++) {
     // 1. Advance holder (pass) and apply role swaps for k >= 1
@@ -3784,20 +4110,14 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     const positions = new Map<string, Vec>();
     const ballsRel: Vec[] = [];
     const ballsAbs: Vec[] = [];
-    const modulePolysAbs = geoms.map((g) => g.vertices.map((v) => toAbs(g, v)));
     const moduleHolderIds: string[] = [];
 
     states.forEach((st, m) => {
       const g = st.geom;
-      const nextReceiverSlot = (st.holder.kind === 'ring' ? st.holder.i : 0) + 1;
-      const pressCentroid = g.presserBases.reduce(
-        (acc, p) => vAdd(acc, vScale(p, 1 / Math.max(1, g.presserBases.length))),
-        { x: 0, y: 0 }
-      );
+      const ringBases = ringBaseOutsideByMod[m];
 
-      // Keep Paso 1 (k === 0) on exact vertices / exact edge midpoints; gentle anticipation on k >= 1.
       // Priority override: when "todos los jugadores dentro del cuadro" is requested, place Team A
-      // strictly INSIDE the polygon alongside Team B instead of on the perimeter edges.
+      // strictly INSIDE the polygon alongside Team B instead of outside the perimeter edges.
       st.ring.forEach((id, i) => {
         if (spec.allInsideBox) {
           const ang = (2 * Math.PI * i) / Math.max(1, st.ring.length) + Math.PI / 4;
@@ -3815,15 +4135,14 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
           positions.set(id, toAbs(g, driftRel));
           return;
         }
-        let pos = g.ringSlots[i];
-        const anticipates =
-          k >= 1 &&
-          i === nextReceiverSlot % spec.outer &&
-          !(st.holder.kind === 'ring' && st.holder.i === i);
-        if (anticipates) {
-          pos = vAdd(pos, vScale(vUnit(vSub(pos, pressCentroid)), 0.1 * g.sideM));
+        if (spec.onVertices) {
+          positions.set(id, clampAbs(toAbs(g, g.ringSlots[i])));
+          return;
         }
-        positions.set(id, toAbs(g, pos));
+        // Start from previous exterior position (or clean exterior edge base on k=0)
+        const basePos = ringBases[i] ?? clampAbs(toAbs(g, g.ringSlots[i]));
+        const prevPos = !spec.swapRule ? prevPositions?.get(id) : undefined;
+        positions.set(id, clampAbs(prevPos ?? basePos));
       });
 
       // Interior neutral jokers ("adentro" / "interno" / "dentro del rondo") start strictly inside polygon
@@ -3899,6 +4218,7 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
     // 3b. Enforce strict interior polygon bounds & >= MIN_PLAYER_SEPARATION for all interior players
     states.forEach((st, m) => {
       const polyAbs = modulePolysAbs[m];
+      const moduleCones = moduleConesByMod[m];
       const interiorIds = spec.allInsideBox
         ? [...st.ring, ...st.insideJokers, ...activePressersByModule[m]]
         : [...st.insideJokers, ...activePressersByModule[m]];
@@ -3918,28 +4238,29 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
         );
       }
 
-      // 3c. Exterior jokers:
-      // - When compound "fuera + entre vértices / en medio de cada lado" is active: lock each joker
-      //   strictly outside on the exact edge-midpoint outward normal with short margin (never corners).
-      // - Otherwise: strictly outside perimeter on symmetric opposite lateral bands / clean passing lanes,
-      //   nudging any blocking perimeter attacker along its edge instead of breaking symmetry.
+      // 3c. Exterior jokers base placement (clear of cones & perimeter players):
       if (st.jokers.length > 0) {
         if (spec.jokersOnEdgeMidpoints) {
           const midpointSlots = computeExteriorEdgeMidpointSlots(
             polyAbs,
             st.jokers.length,
-            options.surface
+            options.surface,
+            undefined,
+            moduleCones
           );
           st.jokers.forEach((id, j) => {
-            const slot = clampAbs(
+            const baseSlot = clampAbs(
               midpointSlots[j] ?? toAbs(st.geom, st.geom.jokerBases[j]?.base ?? { x: 0, y: 0 })
             );
-            positions.set(id, slot);
+            const prevJ = k > 0 && !spec.swapRule ? prevPositions?.get(id) : undefined;
+            positions.set(id, clampAbs(prevJ ?? baseSlot));
+            if (k === 0) {
+              jokerEdgeIndexByMod[m][j] =
+                findNearestPolygonEdge(baseSlot, polyAbs)?.edgeIndex ?? j % Math.max(1, polyAbs.length);
+            }
           });
 
-          // If a perimeter attacker occupies the same edge midpoint, push that attacker strictly inward
-          // instead of displacing the exterior midpoint joker toward a corner.
-          if (!spec.allInsideBox) {
+          if (!spec.allInsideBox && k === 0) {
             st.ring.forEach((ringId) => {
               const rp = positions.get(ringId);
               if (!rp) return;
@@ -3973,12 +4294,11 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
             {
               preferredSides: spec.jokerSides,
               amplitudeMode: Boolean(spec.jokerAmplitude || st.jokers.length === 2),
+              equipment: moduleCones,
             }
           );
 
-          // For 2 symmetric lateral amplitude jokers, gently offset any perimeter attacker
-          // directly blocking the left/right midline so the joker pair stays mirror-symmetric.
-          if (!spec.allInsideBox && st.jokers.length === 2 && polyAbs.length >= 3) {
+          if (!spec.allInsideBox && st.jokers.length === 2 && polyAbs.length >= 3 && k === 0) {
             const pMinY = Math.min(...polyAbs.map((v) => v.y));
             const pMaxY = Math.max(...polyAbs.map((v) => v.y));
             st.ring.forEach((ringId) => {
@@ -4002,30 +4322,170 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
           }
 
           st.jokers.forEach((id, j) => {
-            const slot =
-              cleanSlots[j] ?? toAbs(st.geom, st.geom.jokerBases[j]?.base ?? { x: 0, y: 0 });
+            const baseSlot = clampAbs(
+              cleanSlots[j] ?? toAbs(st.geom, st.geom.jokerBases[j]?.base ?? { x: 0, y: 0 })
+            );
+            const prevJ = k > 0 && !spec.swapRule ? prevPositions?.get(id) : undefined;
+            positions.set(id, clampAbs(prevJ ?? baseSlot));
             if (k === 0) {
-              positions.set(id, clampAbs(slot));
-            } else {
-              const microShiftY = (j % 2 === 0 ? 1 : -1) * (k % 2 === 0 ? -1.0 : 1.0);
-              const shifted = clampAbs({ x: slot.x, y: slot.y + microShiftY });
-              const isCleanShift =
-                !isPointInPolygon(shifted, polyAbs) &&
-                distanceToPolygonBoundary(shifted, polyAbs) >= 3.4 &&
-                existingForExt.every((p) => Math.hypot(p.x - shifted.x, p.y - shifted.y) >= 6.8);
-              positions.set(id, isCleanShift ? shifted : clampAbs(slot));
+              jokerEdgeIndexByMod[m][j] =
+                findNearestPolygonEdge(baseSlot, polyAbs)?.edgeIndex ?? j % Math.max(1, polyAbs.length);
             }
           });
         }
       }
 
-      // Re-anchor ball to FINAL post-separation holder coordinates
+      // 3d. Realistic lateral exterior desmarque + defender-free passing lanes (k >= 1):
+      // Applies to EVERY exterior support (regular perimeter players AND exterior jokers!).
+      // Filtered passes BETWEEN two defenders are allowed; passes directly OVER a defender's body
+      // are forbidden -> connect to free amplitude support (C1/C2) OR slide receiver parallel
+      // between cones A and B to receive in their unmarked destination!
+      if (k >= 1 && prevPositions && prevModuleHolderIds[m] && polyAbs.length >= 3) {
+        const prevHolderId = prevModuleHolderIds[m];
+        const passerPos = prevPositions.get(prevHolderId) ?? toAbs(st.geom, { x: 0, y: 0 });
+        const defenders: Vec[] = activePressersByModule[m]
+          .map((id) => positions.get(id))
+          .filter((p): p is Vec => Boolean(p));
+
+        const getOtherPositions = (excludeId: string): Vec[] => {
+          const out: Vec[] = [];
+          positions.forEach((pt, pid) => {
+            if (pid !== excludeId) out.push(pt);
+          });
+          return out;
+        };
+
+        const edgeIdxForId = (pid: string): number | undefined => {
+          const rIdx = st.ring.indexOf(pid);
+          if (rIdx >= 0) return ringEdgeIndexByMod[m][rIdx];
+          const jIdx = st.jokers.indexOf(pid);
+          if (jIdx >= 0) return jokerEdgeIndexByMod[m][jIdx];
+          return undefined;
+        };
+
+        const isExteriorSupport = (pid: string): boolean => {
+          if (st.jokers.includes(pid)) return true;
+          if (!spec.allInsideBox && !spec.onVertices && st.ring.includes(pid)) {
+            const p = positions.get(pid);
+            return p ? !isPointInPolygon(p, polyAbs) : true;
+          }
+          return false;
+        };
+
+        const resolveExteriorSlideFor = (
+          pid: string,
+          refPos: Vec,
+          encourage: boolean,
+          preferSign: number
+        ) => {
+          const curPt = positions.get(pid) ?? toAbs(st.geom, { x: 0, y: 0 });
+          const isJoker = st.jokers.includes(pid);
+          return computeParallelExteriorSlide(curPt, refPos, defenders, polyAbs, options.surface, {
+            equipment: moduleCones,
+            otherPlayers: getOtherPositions(pid),
+            minOutwardMargin: isJoker ? 3.8 : 2.5,
+            edgeIndexOverride: edgeIdxForId(pid),
+            encourageActiveSupport: encourage,
+            preferSign,
+          });
+        };
+
+        let activeHolderId = moduleHolderIds[m];
+        let passClean = false;
+
+        if (isExteriorSupport(activeHolderId)) {
+          const slide = resolveExteriorSlideFor(
+            activeHolderId,
+            passerPos,
+            true,
+            k % 2 === 0 ? 1 : -1
+          );
+          positions.set(activeHolderId, clampAbs(slide.pt));
+          passClean = slide.cleanLine;
+        } else {
+          const targetPt = positions.get(activeHolderId) ?? toAbs(st.geom, { x: 0, y: 0 });
+          passClean = !evaluatePassLineAgainstDefenders(passerPos, targetPt, defenders).blocked;
+        }
+
+        // If planned pass is blocked by a defender's body:
+        // (1) Try connecting to a free exterior amplitude joker (C1/C2) first,
+        // (2) Otherwise slide an exterior teammate parallel between their cones to open a clean line!
+        if (!passClean) {
+          let redirected = false;
+          for (let jIdx = 0; jIdx < st.jokers.length; jIdx++) {
+            const jId = st.jokers[jIdx];
+            if (jId === prevHolderId) continue;
+            const slide = resolveExteriorSlideFor(jId, passerPos, true, jIdx % 2 === 0 ? 1 : -1);
+            if (slide.cleanLine) {
+              positions.set(jId, clampAbs(slide.pt));
+              activeHolderId = jId;
+              moduleHolderIds[m] = jId;
+              st.holder = { kind: 'joker', i: jIdx };
+              redirected = true;
+              break;
+            }
+          }
+          if (!redirected && !spec.allInsideBox && !spec.onVertices) {
+            let bestRingIdx = -1;
+            let bestSlide: ReturnType<typeof computeParallelExteriorSlide> | null = null;
+            for (let rIdx = 0; rIdx < st.ring.length; rIdx++) {
+              const rId = st.ring[rIdx];
+              if (rId === prevHolderId || !isExteriorSupport(rId)) continue;
+              const slide = resolveExteriorSlideFor(
+                rId,
+                passerPos,
+                true,
+                (k + rIdx) % 2 === 0 ? 1 : -1
+              );
+              if (
+                slide.cleanLine &&
+                (!bestSlide || slide.minDefenderDistPx > bestSlide.minDefenderDistPx)
+              ) {
+                bestRingIdx = rIdx;
+                bestSlide = slide;
+              }
+            }
+            if (bestRingIdx >= 0 && bestSlide) {
+              const chosenId = st.ring[bestRingIdx];
+              positions.set(chosenId, clampAbs(bestSlide.pt));
+              activeHolderId = chosenId;
+              moduleHolderIds[m] = chosenId;
+              st.holder = { kind: 'ring', i: bestRingIdx };
+            }
+          }
+        }
+
+        // All other non-holder exterior supports (regular players AND exterior jokers) slide
+        // parallel along their cone edge A->B to offer clean passing lines (never nailed static!)
+        const activeBallRef = positions.get(activeHolderId) ?? passerPos;
+        const otherExteriorIds = [
+          ...(!spec.allInsideBox && !spec.onVertices ? st.ring : []),
+          ...st.jokers,
+        ];
+        otherExteriorIds.forEach((eid, idx) => {
+          if (eid === activeHolderId || eid === prevHolderId) return;
+          if (!isExteriorSupport(eid)) return;
+          const slide = resolveExteriorSlideFor(
+            eid,
+            activeBallRef,
+            true,
+            (k + idx) % 2 === 0 ? 1 : -1
+          );
+          positions.set(eid, clampAbs(slide.pt));
+        });
+      }
+
+      // Re-anchor ball to FINAL post-separation, post-desmarque holder coordinates
       const finalHolderPos =
         positions.get(moduleHolderIds[m]) ?? toAbs(st.geom, { x: 0, y: 0 });
       ballsAbs.push({ ...finalHolderPos });
     });
 
     snapshots.push({ players: positions, balls: ballsAbs });
+    prevPositions = positions;
+    moduleHolderIds.forEach((hid, idx) => {
+      prevModuleHolderIds[idx] = hid;
+    });
   }
 
   // 4. Transition to finalization: break-run toward goal after completing the circuit
@@ -4156,7 +4616,7 @@ export function buildRondoFrames(spec: RondoSpec, options: RondoBuildOptions): R
       paso: k + 1,
       jugadores,
       pelotas,
-      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs),
+      flechas: buildPassArrowsFromSnapshots(snapshots, k, clampAbs, allExteriorIds),
       zonas: buildZones(k),
       textos: buildLabels(k),
     };

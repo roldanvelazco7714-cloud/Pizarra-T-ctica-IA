@@ -3148,17 +3148,446 @@ export interface ExteriorEdgeMidpointSlot {
   outwardNormal: PolygonPoint;
 }
 
+export const DEFENDER_BODY_BLOCK_PX = 23;
+const EXTERIOR_CONE_CLEARANCE_PX = 38;
+const EXTERIOR_GOAL_CENTER_CLEARANCE_PX = 62;
+const EXTERIOR_GOAL_MOUTH_CLEARANCE_PX = 46;
+const EXTERIOR_PLAYER_CLEARANCE_PX = 46;
+
+function toViewPx(pt: PolygonPoint): { x: number; y: number } {
+  return { x: pt.x * 10, y: pt.y * 6.5 };
+}
+
+export function distanceViewPx(a: PolygonPoint, b: PolygonPoint): number {
+  return Math.hypot((a.x - b.x) * 10, (a.y - b.y) * 6.5);
+}
+
+/**
+ * Checks whether a straight pass segment `from -> to` crosses directly over the body radius
+ * of any defender (prohibited), while allowing clean filtered passes that travel through the
+ * open gap BETWEEN two defenders (`distPx >= blockRadiusPx` from every defender).
+ */
+export function evaluatePassLineAgainstDefenders(
+  from: PolygonPoint,
+  to: PolygonPoint,
+  defenders: ReadonlyArray<PolygonPoint>,
+  blockRadiusPx = DEFENDER_BODY_BLOCK_PX
+): { blocked: boolean; minDistPx: number; blockingCount: number } {
+  if (defenders.length === 0) {
+    return { blocked: false, minDistPx: Infinity, blockingCount: 0 };
+  }
+  const pA = toViewPx(from);
+  const pB = toViewPx(to);
+  const vx = pB.x - pA.x;
+  const vy = pB.y - pA.y;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1) {
+    return { blocked: false, minDistPx: Infinity, blockingCount: 0 };
+  }
+
+  let minDistPx = Infinity;
+  let blockingCount = 0;
+  for (const def of defenders) {
+    const pD = toViewPx(def);
+    const projT = ((pD.x - pA.x) * vx + (pD.y - pA.y) * vy) / lenSq;
+    // Ignore defenders behind the passer or behind the receiver
+    if (projT < 0.06 || projT > 0.94) continue;
+    const cx = pA.x + vx * projT;
+    const cy = pA.y + vy * projT;
+    const dPx = Math.hypot(pD.x - cx, pD.y - cy);
+    if (dPx < minDistPx) minDistPx = dPx;
+    if (dPx < blockRadiusPx) blockingCount++;
+  }
+
+  return {
+    blocked: blockingCount > 0,
+    minDistPx,
+    blockingCount,
+  };
+}
+
+/**
+ * Checks whether a candidate exterior point is clear of cones/platos and does not overlap
+ * or block the open mouth of any movable goal (`arco`).
+ */
+export function isPointClearOfConesAndGoals(
+  pt: PolygonPoint,
+  equipment?: ReadonlyArray<Pick<PitchEquipment, 'tipo' | 'x' | 'y' | 'rotation'>>,
+  polyVertices?: ReadonlyArray<PolygonPoint>
+): boolean {
+  const ptPx = toViewPx(pt);
+
+  if (polyVertices && polyVertices.length >= 3) {
+    for (const v of polyVertices) {
+      if (distanceViewPx(pt, v) < EXTERIOR_CONE_CLEARANCE_PX) {
+        return false;
+      }
+    }
+  }
+
+  if (!equipment || equipment.length === 0) return true;
+
+  for (const eq of equipment) {
+    if (eq.tipo === 'cono' || eq.tipo === 'plato') {
+      if (distanceViewPx(pt, eq) < EXTERIOR_CONE_CLEARANCE_PX) {
+        return false;
+      }
+    } else if (eq.tipo === 'arco') {
+      const gPx = toViewPx(eq);
+      if (Math.hypot(ptPx.x - gPx.x, ptPx.y - gPx.y) < EXTERIOR_GOAL_CENTER_CLEARANCE_PX) {
+        return false;
+      }
+      // Open mouth faces (-sin(rot), cos(rot)) in PitchSVG viewBox space
+      const rad = ((eq.rotation ?? 0) * Math.PI) / 180;
+      const mouthX = gPx.x - Math.sin(rad) * 34;
+      const mouthY = gPx.y + Math.cos(rad) * 34;
+      if (Math.hypot(ptPx.x - mouthX, ptPx.y - mouthY) < EXTERIOR_GOAL_MOUTH_CLEARANCE_PX) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export interface NearestEdgeInfo {
+  edgeIndex: number;
+  edge: PolygonEdge;
+  projT: number;
+  outwardDist: number;
+  projectedOnEdge: PolygonPoint;
+}
+
+/**
+ * Finds the polygon edge closest to `pt` along with its parametric position `projT` (0..1)
+ * between vertices `A` and `B` and signed distance along the edge's outward normal.
+ */
+export function findNearestPolygonEdge(
+  pt: PolygonPoint,
+  poly: ReadonlyArray<PolygonPoint>
+): NearestEdgeInfo | null {
+  const edges = getPolygonEdges(poly);
+  if (edges.length === 0) return null;
+
+  let best: NearestEdgeInfo | null = null;
+  let bestDist = Infinity;
+
+  edges.forEach((edge, edgeIndex) => {
+    const dx = edge.b.x - edge.a.x;
+    const dy = edge.b.y - edge.a.y;
+    const lenSq = dx * dx + dy * dy;
+    const rawT = lenSq > 1e-8 ? ((pt.x - edge.a.x) * dx + (pt.y - edge.a.y) * dy) / lenSq : 0.5;
+    const projT = Math.max(0, Math.min(1, rawT));
+    const projectedOnEdge = {
+      x: edge.a.x + dx * projT,
+      y: edge.a.y + dy * projT,
+    };
+    const d = Math.hypot(pt.x - projectedOnEdge.x, pt.y - projectedOnEdge.y);
+    if (d < bestDist) {
+      bestDist = d;
+      const outwardDist =
+        (pt.x - projectedOnEdge.x) * edge.outwardNormal.x +
+        (pt.y - projectedOnEdge.y) * edge.outwardNormal.y;
+      best = { edgeIndex, edge, projT, outwardDist, projectedOnEdge };
+    }
+  });
+
+  return best;
+}
+
+export interface ParallelExteriorSlideResult {
+  pt: PolygonPoint;
+  edgeIndex: number;
+  t: number;
+  cleanLine: boolean;
+  minDefenderDistPx: number;
+  movedDist: number;
+}
+
+/**
+ * Computes a realistic lateral desmarque for ANY exterior support (regular perimeter player OR
+ * exterior neutral joker) strictly parallel to the cone edge `A -> B` of their side, staying
+ * strictly outside the polygon perimeter (`!isPointInPolygon`) and clear of cones, movable goals,
+ * and other players, toward the segment that opens a clean passing line (allowing filtered passes
+ * between defenders while forbidding passes directly over a defender's body).
+ */
+export function computeParallelExteriorSlide(
+  currentPos: PolygonPoint,
+  passerPos: PolygonPoint,
+  defenders: ReadonlyArray<PolygonPoint>,
+  poly: ReadonlyArray<PolygonPoint>,
+  surface: SpatialBounds,
+  options?: {
+    equipment?: ReadonlyArray<Pick<PitchEquipment, 'tipo' | 'x' | 'y' | 'rotation'>>;
+    otherPlayers?: ReadonlyArray<PolygonPoint>;
+    minOutwardMargin?: number;
+    preferredOutwardMargin?: number;
+    edgeIndexOverride?: number;
+    encourageActiveSupport?: boolean;
+    preferSign?: number;
+  }
+): ParallelExteriorSlideResult {
+  const edges = getPolygonEdges(poly);
+  if (edges.length === 0) {
+    return {
+      pt: currentPos,
+      edgeIndex: 0,
+      t: 0.5,
+      cleanLine: true,
+      minDefenderDistPx: Infinity,
+      movedDist: 0,
+    };
+  }
+
+  const nearest = findNearestPolygonEdge(currentPos, poly);
+  const edgeIndex =
+    typeof options?.edgeIndexOverride === 'number' &&
+    options.edgeIndexOverride >= 0 &&
+    options.edgeIndexOverride < edges.length
+      ? options.edgeIndexOverride
+      : nearest?.edgeIndex ?? 0;
+  const edge = edges[edgeIndex];
+  const curT =
+    edgeIndex === nearest?.edgeIndex
+      ? Math.max(0.16, Math.min(0.84, nearest.projT))
+      : 0.5;
+  const minOutward = options?.minOutwardMargin ?? 2.6;
+  const rawOutward =
+    edgeIndex === nearest?.edgeIndex && nearest
+      ? nearest.outwardDist
+      : options?.preferredOutwardMargin ?? 3.6;
+  const outwardOffset = Math.max(
+    minOutward,
+    Math.min(6.4, options?.preferredOutwardMargin ?? Math.max(minOutward, rawOutward))
+  );
+
+  const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
+    x: clampCoordinate(pt.x, surface.minX + 2.0, surface.maxX - 2.0),
+    y: clampCoordinate(pt.y, surface.minY + 2.0, surface.maxY - 2.0),
+  });
+
+  const others = options?.otherPlayers ?? [];
+  const equipment = options?.equipment;
+
+  const evalCurrent = evaluatePassLineAgainstDefenders(passerPos, currentPos, defenders);
+  const currentClearOfEq = isPointClearOfConesAndGoals(currentPos, equipment, poly);
+  const currentOutside = !isPointInPolygon(currentPos, poly);
+  const mustMove = !evalCurrent.blocked ? !currentClearOfEq || !currentOutside : true;
+
+  let best: ParallelExteriorSlideResult | null = null;
+  let bestScore = -Infinity;
+
+  const steps = 34;
+  for (let sIdx = 0; sIdx <= steps; sIdx++) {
+    const t = 0.16 + (sIdx / steps) * 0.68; // strictly between cones A and B
+    const onEdge: PolygonPoint = {
+      x: edge.a.x + (edge.b.x - edge.a.x) * t,
+      y: edge.a.y + (edge.b.y - edge.a.y) * t,
+    };
+    const cand = clampSurf({
+      x: onEdge.x + edge.outwardNormal.x * outwardOffset,
+      y: onEdge.y + edge.outwardNormal.y * outwardOffset,
+    });
+
+    if (isPointInPolygon(cand, poly)) continue;
+    if (!isPointClearOfConesAndGoals(cand, equipment, poly)) continue;
+    if (others.some((o) => distanceViewPx(cand, o) < EXTERIOR_PLAYER_CLEARANCE_PX)) continue;
+
+    const passEval = evaluatePassLineAgainstDefenders(passerPos, cand, defenders);
+    const movedDist = Math.hypot(cand.x - currentPos.x, cand.y - currentPos.y);
+    const edgeCenterPenalty = Math.abs(t - 0.5) * 3.5;
+
+    let score = (passEval.blocked ? 0 : 1000) + Math.min(passEval.minDistPx, 75) * 1.6;
+    if (mustMove) {
+      // Strongly prefer opening a wide clean passing lane with natural lateral travel
+      score -= movedDist * 0.45 + edgeCenterPenalty;
+    } else if (options?.encourageActiveSupport) {
+      // Subtle realistic lateral support slide along the edge toward an open receiving angle
+      const targetSlide = 5.5;
+      const slideBonus = Math.max(0, 8 - Math.abs(movedDist - targetSlide) * 1.1);
+      const dirBonus =
+        typeof options.preferSign === 'number' && options.preferSign !== 0
+          ? Math.sign(t - curT) === Math.sign(options.preferSign)
+            ? 2.2
+            : 0
+          : 0;
+      score += slideBonus + dirBonus - edgeCenterPenalty * 0.8;
+    } else {
+      score -= movedDist * 0.9 + edgeCenterPenalty;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        pt: { x: Number(cand.x.toFixed(2)), y: Number(cand.y.toFixed(2)) },
+        edgeIndex,
+        t,
+        cleanLine: !passEval.blocked,
+        minDefenderDistPx: passEval.minDistPx,
+        movedDist,
+      };
+    }
+  }
+
+  if (best) return best;
+
+  // Fallback: keep strictly outside edge midpoint with safe outward clearance
+  const fallbackPt = clampSurf({
+    x: edge.mid.x + edge.outwardNormal.x * Math.max(minOutward, 3.8),
+    y: edge.mid.y + edge.outwardNormal.y * Math.max(minOutward, 3.8),
+  });
+  const fbEval = evaluatePassLineAgainstDefenders(passerPos, fallbackPt, defenders);
+  return {
+    pt: { x: Number(fallbackPt.x.toFixed(2)), y: Number(fallbackPt.y.toFixed(2)) },
+    edgeIndex,
+    t: 0.5,
+    cleanLine: !fbEval.blocked,
+    minDefenderDistPx: fbEval.minDistPx,
+    movedDist: Math.hypot(fallbackPt.x - currentPos.x, fallbackPt.y - currentPos.y),
+  };
+}
+
+/**
+ * Ensures NO exterior support or exterior joker overlaps a cone/plato or blocks the mouth of a
+ * movable goal (`arco`). Shifts offending exterior players parallel along their polygon edge (or
+ * along a safe exterior margin) while keeping them strictly outside the polygon.
+ */
+export function enforceExteriorClearanceFromConesAndGoals(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  surface: SpatialBounds
+): AnimationFrame[] {
+  if (frames.length === 0 || equipment.length === 0) return frames as AnimationFrame[];
+  const hasConesOrGoals = equipment.some(
+    (e) => e.tipo === 'cono' || e.tipo === 'plato' || e.tipo === 'arco'
+  );
+  if (!hasConesOrGoals) return frames as AnimationFrame[];
+
+  const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
+  const edges = poly.length >= 3 ? getPolygonEdges(poly) : [];
+
+  const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
+    x: clampCoordinate(pt.x, surface.minX + 2.0, surface.maxX - 2.0),
+    y: clampCoordinate(pt.y, surface.minY + 2.0, surface.maxY - 2.0),
+  });
+
+  return frames.map((fg) => {
+    let anyChanged = false;
+    const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
+
+    for (let i = 0; i < nextPlayers.length; i++) {
+      const p = nextPlayers[i];
+      if (p.rolEntidad === 'staff' || p.posicion === 'POR') continue;
+      // Only enforce exterior cone/goal clearance on exterior supports (outside polygon or neutral jokers outside)
+      const isExterior = poly.length < 3 || !isPointInPolygon(p, poly);
+      if (!isExterior) continue;
+
+      if (isPointClearOfConesAndGoals(p, equipment, poly.length >= 3 ? poly : undefined)) {
+        continue;
+      }
+
+      const others = nextPlayers
+        .filter((_, idx) => idx !== i)
+        .map((o) => ({ x: o.x, y: o.y }));
+
+      let resolved: PolygonPoint | null = null;
+
+      if (edges.length > 0) {
+        const nearest = findNearestPolygonEdge(p, poly);
+        const edgeOrder: number[] = [];
+        if (nearest) edgeOrder.push(nearest.edgeIndex);
+        for (let ei = 0; ei < edges.length; ei++) {
+          if (!edgeOrder.includes(ei)) edgeOrder.push(ei);
+        }
+
+        const baseOutward = Math.max(
+          3.4,
+          Math.min(6.0, nearest ? Math.max(3.4, nearest.outwardDist) : 4.2)
+        );
+
+        let bestCand: PolygonPoint | null = null;
+        let bestDist = Infinity;
+
+        for (const ei of edgeOrder) {
+          const edge = edges[ei];
+          for (let step = 0; step <= 24; step++) {
+            const t = 0.18 + (step / 24) * 0.64;
+            for (const outDist of [baseOutward, baseOutward + 1.6]) {
+              const cand = clampSurf({
+                x: edge.a.x + (edge.b.x - edge.a.x) * t + edge.outwardNormal.x * outDist,
+                y: edge.a.y + (edge.b.y - edge.a.y) * t + edge.outwardNormal.y * outDist,
+              });
+              if (isPointInPolygon(cand, poly)) continue;
+              if (!isPointClearOfConesAndGoals(cand, equipment, poly)) continue;
+              if (others.some((o) => distanceViewPx(cand, o) < EXTERIOR_PLAYER_CLEARANCE_PX)) {
+                continue;
+              }
+              const d = Math.hypot(cand.x - p.x, cand.y - p.y) + (ei === nearest?.edgeIndex ? 0 : 12);
+              if (d < bestDist) {
+                bestDist = d;
+                bestCand = cand;
+              }
+            }
+          }
+          if (bestCand && ei === nearest?.edgeIndex) break;
+        }
+        resolved = bestCand;
+      } else {
+        // No polygon: radial search away from blocking cone/goal
+        const offsets = [
+          { dx: 0, dy: -9 },
+          { dx: 0, dy: 9 },
+          { dx: -9, dy: 0 },
+          { dx: 9, dy: 0 },
+          { dx: -8, dy: -8 },
+          { dx: 8, dy: 8 },
+          { dx: -8, dy: 8 },
+          { dx: 8, dy: -8 },
+        ];
+        for (const off of offsets) {
+          const cand = clampSurf({ x: p.x + off.dx, y: p.y + off.dy });
+          if (
+            isPointClearOfConesAndGoals(cand, equipment) &&
+            others.every((o) => distanceViewPx(cand, o) >= EXTERIOR_PLAYER_CLEARANCE_PX)
+          ) {
+            resolved = cand;
+            break;
+          }
+        }
+      }
+
+      if (resolved) {
+        const oldX = p.x;
+        const oldY = p.y;
+        p.x = Number(resolved.x.toFixed(2));
+        p.y = Number(resolved.y.toFixed(2));
+        anyChanged = true;
+
+        // Keep ball synced if it was held by this relocated exterior player
+        for (const b of fg.pelotas) {
+          if (Math.hypot(b.x - oldX, b.y - oldY) <= 1.8) {
+            b.x = p.x;
+            b.y = p.y;
+          }
+        }
+      }
+    }
+
+    return anyChanged ? { ...fg, jugadores: nextPlayers } : fg;
+  });
+}
+
 /**
  * Computes deterministic exterior slots aligned to the EXACT midpoints of the polygon edges,
  * displaced outward along each edge's outward normal by a short, proportional margin so each
  * support sits strictly outside (`!isPointInPolygon`) right beside the cone perimeter — NEVER
- * shifted toward a corner or pushed to pitch touchlines.
+ * shifted toward a corner or pushed to pitch touchlines, and clear of cones and movable goals.
  */
 export function computeExteriorEdgeMidpointSlots(
   poly: ReadonlyArray<PolygonPoint>,
   count: number,
   surface: SpatialBounds,
-  shortMarginOverride?: number
+  shortMarginOverride?: number,
+  equipment?: ReadonlyArray<Pick<PitchEquipment, 'tipo' | 'x' | 'y' | 'rotation'>>
 ): ExteriorEdgeMidpointSlot[] {
   if (count <= 0 || poly.length < 3) return [];
   const edges = getPolygonEdges(poly);
@@ -3182,22 +3611,50 @@ export function computeExteriorEdgeMidpointSlots(
     // If multiple jokers share the same edge (count > edges.length), space them symmetrically along that edge
     const onSameEdgeTotal = Math.ceil(count / edges.length);
     const sameEdgeRank = Math.floor(i / edges.length);
-    const frac =
+    const baseFrac =
       onSameEdgeTotal <= 1 ? 0.5 : (sameEdgeRank + 1) / (onSameEdgeTotal + 1);
-    const anchor: PolygonPoint = {
-      x: edge.a.x + (edge.b.x - edge.a.x) * frac,
-      y: edge.a.y + (edge.b.y - edge.a.y) * frac,
-    };
 
+    const tryFracs = [baseFrac, 0.34, 0.66, 0.26, 0.74];
+    let chosenAnchor: PolygonPoint = {
+      x: edge.a.x + (edge.b.x - edge.a.x) * baseFrac,
+      y: edge.a.y + (edge.b.y - edge.a.y) * baseFrac,
+    };
     let pt = clampSurf({
-      x: anchor.x + edge.outwardNormal.x * shortMargin,
-      y: anchor.y + edge.outwardNormal.y * shortMargin,
+      x: chosenAnchor.x + edge.outwardNormal.x * shortMargin,
+      y: chosenAnchor.y + edge.outwardNormal.y * shortMargin,
     });
+
+    for (const frac of tryFracs) {
+      const anchor: PolygonPoint = {
+        x: edge.a.x + (edge.b.x - edge.a.x) * frac,
+        y: edge.a.y + (edge.b.y - edge.a.y) * frac,
+      };
+      let cand = clampSurf({
+        x: anchor.x + edge.outwardNormal.x * shortMargin,
+        y: anchor.y + edge.outwardNormal.y * shortMargin,
+      });
+      if (isPointInPolygon(cand, poly)) {
+        cand = clampSurf({
+          x: anchor.x + edge.outwardNormal.x * (shortMargin + 2.2),
+          y: anchor.y + edge.outwardNormal.y * (shortMargin + 2.2),
+        });
+      }
+      if (
+        !isPointInPolygon(cand, poly) &&
+        isPointClearOfConesAndGoals(cand, equipment, poly) &&
+        slots.every((s) => distanceViewPx(s.pt, cand) >= EXTERIOR_PLAYER_CLEARANCE_PX)
+      ) {
+        chosenAnchor = anchor;
+        pt = cand;
+        break;
+      }
+    }
+
     // Guarantee strictly outside polygon
     if (isPointInPolygon(pt, poly)) {
       pt = clampSurf({
-        x: anchor.x + edge.outwardNormal.x * (shortMargin + 2.2),
-        y: anchor.y + edge.outwardNormal.y * (shortMargin + 2.2),
+        x: chosenAnchor.x + edge.outwardNormal.x * (shortMargin + 2.2),
+        y: chosenAnchor.y + edge.outwardNormal.y * (shortMargin + 2.2),
       });
     }
     const roundedPt = { x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) };
@@ -3205,7 +3662,7 @@ export function computeExteriorEdgeMidpointSlots(
       x: roundedPt.x,
       y: roundedPt.y,
       pt: roundedPt,
-      edgeMid: { x: Number(anchor.x.toFixed(2)), y: Number(anchor.y.toFixed(2)) },
+      edgeMid: { x: Number(chosenAnchor.x.toFixed(2)), y: Number(chosenAnchor.y.toFixed(2)) },
       outwardNormal: edge.outwardNormal,
     });
   }
@@ -3216,7 +3673,8 @@ export function computeExteriorEdgeMidpointSlots(
  * Computes strictly exterior positions around ANY polygon (square, rectangle, triangle,
  * diamond, pentagon, hexagon, circle), prioritizing symmetric opposite lateral bands
  * (left & right centered on the horizontal midline) for 2 exterior jokers in amplitude,
- * with a clean short exterior margin and zero stacking behind perimeter attackers.
+ * with a clean short exterior margin, zero stacking behind perimeter attackers, and strict
+ * clearance from cones and movable goals.
  */
 export function computeCleanExteriorAmplitudeSlots(
   poly: ReadonlyArray<PolygonPoint>,
@@ -3227,6 +3685,7 @@ export function computeCleanExteriorAmplitudeSlots(
     preferredSides?: ReadonlyArray<'top' | 'bottom' | 'left' | 'right'>;
     amplitudeMode?: boolean;
     outwardMargin?: number;
+    equipment?: ReadonlyArray<Pick<PitchEquipment, 'tipo' | 'x' | 'y' | 'rotation'>>;
   }
 ): PolygonPoint[] {
   if (count <= 0) return [];
@@ -3248,6 +3707,7 @@ export function computeCleanExteriorAmplitudeSlots(
   const pMaxY = Math.max(...ys);
   const pW = Math.max(8, pMaxX - pMinX);
   const pH = Math.max(8, pMaxY - pMinY);
+  const equipment = options?.equipment;
 
   const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
     x: clampCoordinate(pt.x, surface.minX + 2.5, surface.maxX - 2.5),
@@ -3259,22 +3719,34 @@ export function computeCleanExteriorAmplitudeSlots(
     preferred.length > 0 &&
     preferred.every((s) => s === 'top' || s === 'bottom');
 
+  // If movable goals sit on the left/right lateral flanks, automatically prefer top/bottom amplitude bands
+  // so exterior jokers NEVER block the mouth of a movable goal!
+  const hasLateralGoals = Boolean(
+    equipment?.some(
+      (eq) =>
+        eq.tipo === 'arco' &&
+        Math.abs(eq.y - centroid.y) < Math.max(14, pH * 0.45) &&
+        (eq.x <= pMinX + 4 || eq.x >= pMaxX - 4)
+    )
+  );
+  const useTopBottomPair = explicitlyTopBottom || (hasLateralGoals && preferred.length === 0);
+
   // Symmetric 2-joker amplitude fast path:
-  // Default = opposite LATERAL bands (LEFT & RIGHT, centered on polygon horizontal midline)
-  // with equal short exterior margin from perimeter!
+  // Default = opposite LATERAL bands (LEFT & RIGHT, centered on polygon horizontal midline),
+  // switching automatically to TOP & BOTTOM if movable goals occupy the left/right ends.
   if (count === 2 && (options?.amplitudeMode || !explicitlyTopBottom)) {
     const existingOutsideNeutrals = existingPlayers.filter(
       (p) => p.equipo === 'neutral' && !isPointInPolygon(p, poly)
     );
 
-    if (explicitlyTopBottom) {
+    if (useTopBottomPair) {
       const shortY = options?.outwardMargin ?? Math.max(4.4, Math.min(6.4, pH * 0.22));
       const topY = clampCoordinate(pMinY - shortY, surface.minY + 2.5, pMinY - 3.2);
       const botY = clampCoordinate(pMaxY + shortY, pMaxY + 3.2, surface.maxY - 2.5);
       const symDy = Math.min(centroid.y - topY, botY - centroid.y);
       const yTop = Number((centroid.y - symDy).toFixed(2));
       const yBot = Number((centroid.y + symDy).toFixed(2));
-      const xCandidates = [centroid.x, centroid.x - 8, centroid.x + 8];
+      const xCandidates = [centroid.x, centroid.x - 8, centroid.x + 8, centroid.x - 13, centroid.x + 13];
       for (const cx of xCandidates) {
         const sx = clampCoordinate(cx, surface.minX + 3, surface.maxX - 3);
         const p1 = { x: sx, y: yTop };
@@ -3282,6 +3754,8 @@ export function computeCleanExteriorAmplitudeSlots(
         if (
           !isPointInPolygon(p1, poly) &&
           !isPointInPolygon(p2, poly) &&
+          isPointClearOfConesAndGoals(p1, equipment, poly) &&
+          isPointClearOfConesAndGoals(p2, equipment, poly) &&
           existingOutsideNeutrals.every(
             (n) => Math.hypot(n.x - p1.x, n.y - p1.y) >= 6.8 && Math.hypot(n.x - p2.x, n.y - p2.y) >= 6.8
           )
@@ -3303,9 +3777,8 @@ export function computeCleanExteriorAmplitudeSlots(
     const leftX = Number((centroid.x - symDx).toFixed(2));
     const rightX = Number((centroid.x + symDx).toFixed(2));
 
-    // Try exact horizontal midline `centroid.y` first; if an existing exterior joker already
-    // occupies that exact left/right midpoint (e.g. C1..C4 on 4 sides + "Otra" adding C5/C6),
-    // pick a left-right mirror-symmetric y with identical y on both flanks!
+    // Try exact horizontal midline `centroid.y` first; if an existing exterior joker, cone, or
+    // movable goal occupies that exact left/right midpoint, pick a left-right mirror-symmetric y!
     const yCandidates = [
       centroid.y,
       centroid.y - 7.5,
@@ -3318,6 +3791,12 @@ export function computeCleanExteriorAmplitudeSlots(
       const pL = { x: leftX, y: sy };
       const pR = { x: rightX, y: sy };
       if (isPointInPolygon(pL, poly) || isPointInPolygon(pR, poly)) continue;
+      if (
+        !isPointClearOfConesAndGoals(pL, equipment, poly) ||
+        !isPointClearOfConesAndGoals(pR, equipment, poly)
+      ) {
+        continue;
+      }
       const clearOfOutsideNeutrals = existingOutsideNeutrals.every(
         (n) =>
           Math.hypot(n.x - pL.x, n.y - pL.y) >= 6.8 &&
@@ -3340,7 +3819,11 @@ export function computeCleanExteriorAmplitudeSlots(
 
   type SideId = 'top' | 'bottom' | 'left' | 'right';
   const defaultSideOrder: SideId[] =
-    preferred.length > 0 ? [...preferred] : ['left', 'right', 'top', 'bottom'];
+    preferred.length > 0
+      ? [...preferred]
+      : hasLateralGoals
+        ? ['top', 'bottom', 'left', 'right']
+        : ['left', 'right', 'top', 'bottom'];
 
   const chosen: PolygonPoint[] = [];
   for (let i = 0; i < count; i++) {
@@ -3351,13 +3834,23 @@ export function computeCleanExteriorAmplitudeSlots(
     else if (side === 'top') raw = { x: centroid.x, y: pMinY - outMarginY };
     else raw = { x: centroid.x, y: pMaxY + outMarginY };
     let pt = clampSurf(raw);
-    if (isPointInPolygon(pt, poly)) {
+    if (isPointInPolygon(pt, poly) || !isPointClearOfConesAndGoals(pt, equipment, poly)) {
       const edges = getPolygonEdges(poly);
       const edge = edges[i % edges.length];
-      pt = clampSurf({
-        x: edge.mid.x + edge.outwardNormal.x * 5.0,
-        y: edge.mid.y + edge.outwardNormal.y * 5.0,
-      });
+      for (const frac of [0.5, 0.35, 0.65, 0.25, 0.75]) {
+        const cand = clampSurf({
+          x: edge.a.x + (edge.b.x - edge.a.x) * frac + edge.outwardNormal.x * 5.0,
+          y: edge.a.y + (edge.b.y - edge.a.y) * frac + edge.outwardNormal.y * 5.0,
+        });
+        if (
+          !isPointInPolygon(cand, poly) &&
+          isPointClearOfConesAndGoals(cand, equipment, poly) &&
+          chosen.every((c) => distanceViewPx(c, cand) >= EXTERIOR_PLAYER_CLEARANCE_PX)
+        ) {
+          pt = cand;
+          break;
+        }
+      }
     }
     chosen.push({ x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) });
   }
@@ -3443,9 +3936,19 @@ export function reanchorAndPruneOrphanArrowsOnFrames(
 
   return finalFrames.map((fg, fIdx) => {
     const origFg = originalFrames[Math.min(fIdx, originalFrames.length - 1)] ?? fg;
+    const nextFg = fIdx + 1 < finalFrames.length ? finalFrames[fIdx + 1] : null;
+    const origNextFg =
+      fIdx + 1 < originalFrames.length ? originalFrames[fIdx + 1] : nextFg;
     const finalPlayers = fg.jugadores.filter((p) => p.rolEntidad !== 'staff');
     const origPlayers = origFg.jugadores.filter((p) => p.rolEntidad !== 'staff');
     const finalById = new Map<string, PitchPlayer>(finalPlayers.map((p) => [p.id, p]));
+    const nextFinalPlayers = nextFg
+      ? nextFg.jugadores.filter((p) => p.rolEntidad !== 'staff')
+      : [];
+    const origNextPlayers = origNextFg
+      ? origNextFg.jugadores.filter((p) => p.rolEntidad !== 'staff')
+      : [];
+    const nextFinalById = new Map<string, PitchPlayer>(nextFinalPlayers.map((p) => [p.id, p]));
 
     const findNearest = (
       list: ReadonlyArray<PitchPlayer>,
@@ -3484,10 +3987,21 @@ export function reanchorAndPruneOrphanArrowsOnFrames(
         const nextX1 = startP ? Number(startP.x.toFixed(2)) : arr.x1;
         const nextY1 = startP ? Number(startP.y.toFixed(2)) : arr.y1;
 
-        // Re-anchor destination to relocated receiver (or valid goal target)
-        const origEndP = findNearest(origPlayers, arr.x2, arr.y2, 7.0, origStartP?.id);
-        const mappedEndP = origEndP ? finalById.get(origEndP.id) ?? null : null;
-        const endP = mappedEndP ?? findNearest(finalPlayers, arr.x2, arr.y2, 6.8, startP?.id);
+        // Re-anchor destination to relocated receiver in NEXT frame (unmarked receiving spot)
+        // or CURRENT frame (or valid goal target) — preferring the closer match so passes into
+        // a receiver's unmarked lateral desmarque destination are strictly preserved!
+        const origNextEndP = findNearest(origNextPlayers, arr.x2, arr.y2, 6.8, origStartP?.id);
+        const mappedNextEndP = origNextEndP ? nextFinalById.get(origNextEndP.id) ?? null : null;
+        const nextEndP =
+          mappedNextEndP ?? findNearest(nextFinalPlayers, arr.x2, arr.y2, 6.8, startP?.id);
+
+        const origCurEndP = findNearest(origPlayers, arr.x2, arr.y2, 7.0, origStartP?.id);
+        const mappedCurEndP = origCurEndP ? finalById.get(origCurEndP.id) ?? null : null;
+        const curEndP = mappedCurEndP ?? findNearest(finalPlayers, arr.x2, arr.y2, 6.8, startP?.id);
+
+        const dNext = nextEndP ? Math.hypot(nextEndP.x - arr.x2, nextEndP.y - arr.y2) : Infinity;
+        const dCur = curEndP ? Math.hypot(curEndP.x - arr.x2, curEndP.y - arr.y2) : Infinity;
+        const endP = dNext <= dCur + 0.5 && nextEndP ? nextEndP : curEndP;
 
         const nearGoal = goalTargets.find((g) => Math.hypot(g.x - arr.x2, g.y - arr.y2) <= 5.5);
 
@@ -3531,12 +4045,24 @@ export function reanchorAndPruneOrphanArrowsOnFrames(
       const origMover = findNearest(origPlayers, arr.x1, arr.y1, 7.0);
       const finalMover = origMover ? finalById.get(origMover.id) ?? null : null;
       if (origMover && finalMover) {
+        const nextMover = nextFinalById.get(origMover.id) ?? null;
+        const origNextMover =
+          origNextPlayers.find((p) => p.id === origMover.id) ?? null;
+        const endedAtNextMover =
+          origNextMover !== null &&
+          Math.hypot(origNextMover.x - arr.x2, origNextMover.y - arr.y2) <= 3.0;
         const dx = finalMover.x - origMover.x;
         const dy = finalMover.y - origMover.y;
         const nx1 = clampCoordinate(arr.x1 + dx, 3, 97);
         const ny1 = clampCoordinate(arr.y1 + dy, 3, 97);
-        const nx2 = clampCoordinate(arr.x2 + dx, 3, 97);
-        const ny2 = clampCoordinate(arr.y2 + dy, 3, 97);
+        const nx2 =
+          endedAtNextMover && nextMover
+            ? Number(nextMover.x.toFixed(2))
+            : clampCoordinate(arr.x2 + dx, 3, 97);
+        const ny2 =
+          endedAtNextMover && nextMover
+            ? Number(nextMover.y.toFixed(2))
+            : clampCoordinate(arr.y2 + dy, 3, 97);
         if (Math.hypot(nx2 - nx1, ny2 - ny1) >= 1.5) {
           nextArrows.push({ ...arr, x1: nx1, y1: ny1, x2: nx2, y2: ny2 });
         }
@@ -3639,9 +4165,11 @@ export function enforcePolygonSpatialDirectivesOnFrames(
     directives.wantsExteriorEdgeMidpoints ||
     directives.wantsExteriorAmplitude;
 
-  if (!needsCheck) return frames as AnimationFrame[];
+  if (!needsCheck) {
+    return enforceExteriorClearanceFromConesAndGoals(frames, equipment, surface);
+  }
 
-  return frames.map((fg, fIdx) => {
+  const adjustedFrames = frames.map((fg, fIdx) => {
     const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
 
     // 1. Priority: "todos los jugadores dentro del cuadro" -> both Team A & Team B strictly inside polygon
@@ -3770,7 +4298,13 @@ export function enforcePolygonSpatialDirectivesOnFrames(
       if (exteriorNeutrals.length > 0) {
         if (directives.wantsExteriorEdgeMidpoints) {
           // Compound directive: exterior + edge midpoints with short outward margin, NEVER corners!
-          const midSlots = computeExteriorEdgeMidpointSlots(poly, exteriorNeutrals.length, surface);
+          const midSlots = computeExteriorEdgeMidpointSlots(
+            poly,
+            exteriorNeutrals.length,
+            surface,
+            undefined,
+            equipment
+          );
           exteriorNeutrals.forEach((j, idx) => {
             const slot = midSlots[idx];
             if (!slot) return;
@@ -3823,6 +4357,7 @@ export function enforcePolygonSpatialDirectivesOnFrames(
               {
                 preferredSides: directives.preferredSides,
                 amplitudeMode: directives.wantsExteriorAmplitude || targetExterior.length === 2,
+                equipment,
               }
             );
             targetExterior.forEach((j, idx) => {
@@ -3862,6 +4397,8 @@ export function enforcePolygonSpatialDirectivesOnFrames(
       jugadores: nextPlayers,
     };
   });
+
+  return enforceExteriorClearanceFromConesAndGoals(adjustedFrames, equipment, surface);
 }
 
 export function promptExplicitlyRequestsRemoval(promptText?: string): boolean {

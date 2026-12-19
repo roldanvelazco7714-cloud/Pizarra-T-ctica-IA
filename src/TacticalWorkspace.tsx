@@ -47,6 +47,7 @@ import {
 import { INITIAL_BOARD_STATE } from './data/defaultData';
 import { applySystemToTeam } from './utils/formations';
 import { clampNormX, clampNormY } from './utils/coordinates';
+import { computeBallVisualOffsetPx } from './utils/drawingGeometry';
 import {
   addTextAnnotationToState,
   addValidatedZoneToState,
@@ -267,28 +268,38 @@ export function applySmartArrowToBoardState(
     return { nextFrames, nextIdx };
   };
 
-  // Case 1: Desmarque / Curva / Zig-Zag born on an active player (and linked ball on zig-zag dribble)
+  // Case 1: Desmarque / Curva / Zig-Zag with strict player/ball decoupling
   if (
     baseArrow.tipo === 'movimiento' ||
     baseArrow.tipo === 'curva_flecha' ||
     baseArrow.tipo === 'zigzag'
   ) {
+    const isDecoupledTrajectory =
+      baseArrow.tipo === 'zigzag' || baseArrow.tipo === 'curva_flecha';
+
     let matchedPlayer: PitchPlayer | null = null;
-    let bestDist = Infinity;
+    let bestPlayerDist = Infinity;
     for (const p of activeFrame.jugadores) {
       const d = Math.hypot(p.x - baseArrow.x1, p.y - baseArrow.y1);
-      if (d <= SMART_ARROW_PLAYER_CAPTURE_RADIUS && d < bestDist) {
-        bestDist = d;
+      if (d <= SMART_ARROW_PLAYER_CAPTURE_RADIUS && d < bestPlayerDist) {
+        bestPlayerDist = d;
         matchedPlayer = p;
       }
     }
 
-    let matchedZigzagBall: AnimationFrame['pelotas'][number] | null = null;
-    if (baseArrow.tipo === 'zigzag') {
+    let matchedTrajectoryBall: AnimationFrame['pelotas'][number] | null = null;
+    let bestVisualBallDist = Infinity;
+    if (isDecoupledTrajectory) {
       let bestBallDist = Infinity;
       for (const b of activeFrame.pelotas) {
         if (b.anchored) continue;
-        const dArrow = Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1);
+        const visOff = computeBallVisualOffsetPx(b, activeFrame.jugadores, activeFrame.flechas);
+        const dRawArrow = Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1);
+        const dVisArrow = Math.hypot(
+          visOff.visualXNorm - baseArrow.x1,
+          visOff.visualYNorm - baseArrow.y1
+        );
+        const dArrow = Math.min(dRawArrow, dVisArrow);
         const dPlayer = matchedPlayer
           ? Math.hypot(b.x - matchedPlayer.x, b.y - matchedPlayer.y)
           : Infinity;
@@ -298,17 +309,35 @@ export function applySmartArrowToBoardState(
           Math.min(dArrow, dPlayer) < bestBallDist
         ) {
           bestBallDist = Math.min(dArrow, dPlayer);
-          matchedZigzagBall = b;
+          bestVisualBallDist = dVisArrow;
+          matchedTrajectoryBall = b;
+        }
+      }
+
+      // Total decoupling: if the coach drew a curved/zig-zag arrow directly from the visually
+      // offset ball OR the player already has a straight movement vector in this frame, keep
+      // the player's straight vector untouched and attach the curve/zig-zag STRICTLY to the ball!
+      if (matchedPlayer && matchedTrajectoryBall) {
+        const playerAlreadyHasStraightMove = activeFrame.flechas.some(
+          (existing) =>
+            existing.tipo === 'movimiento' &&
+            Math.hypot(existing.x1 - matchedPlayer!.x, existing.y1 - matchedPlayer!.y) <=
+              SMART_ARROW_PLAYER_CAPTURE_RADIUS
+        );
+        const startedDirectlyOnVisualBall =
+          bestVisualBallDist <= 3.2 && bestVisualBallDist + 0.7 < bestPlayerDist;
+        if (playerAlreadyHasStraightMove || startedDirectlyOnVisualBall) {
+          matchedPlayer = null;
         }
       }
     }
 
-    if (!matchedPlayer && !matchedZigzagBall) {
+    if (!matchedPlayer && !matchedTrajectoryBall) {
       return commitPureDrawing();
     }
 
-    const storedArrow: PitchArrow = matchedZigzagBall
-      ? { ...baseArrow, linkedBallId: matchedZigzagBall.id }
+    const storedArrow: PitchArrow = matchedTrajectoryBall
+      ? { ...baseArrow, linkedBallId: matchedTrajectoryBall.id }
       : baseArrow;
 
     const updatedActiveFrame: AnimationFrame = {
@@ -325,12 +354,12 @@ export function applySmartArrowToBoardState(
     const activePlayerIds = new Set(activeFrame.jugadores.map((p) => p.id));
     const activeBallIds = new Set(activeFrame.pelotas.map((b) => b.id));
 
-    // Strict entity isolation on zig-zag:
-    // - Solo pelota (!matchedPlayer && matchedZigzagBall): NEVER spawn/inherit ghost players from stale Paso 2.
-    // - Solo jugador (matchedPlayer && !matchedZigzagBall): NEVER spawn/move balls.
+    // Strict entity isolation on zig-zag & curved arrows:
+    // - Solo pelota (!matchedPlayer && matchedTrajectoryBall): NEVER overwrite/spawn ghost players.
+    // - Solo jugador (matchedPlayer && !matchedTrajectoryBall): NEVER spawn/move balls.
     // - Jugador + pelota: move both together with preserved foot offset.
     const baseTargetPlayers =
-      baseArrow.tipo === 'zigzag' && !matchedPlayer
+      isDecoupledTrajectory && !matchedPlayer
         ? targetFrame.jugadores.filter((p) => activePlayerIds.has(p.id))
         : targetFrame.jugadores;
 
@@ -343,26 +372,26 @@ export function applySmartArrowToBoardState(
       : baseTargetPlayers;
 
     let updatedBalls =
-      baseArrow.tipo === 'zigzag' && !matchedZigzagBall
+      isDecoupledTrajectory && !matchedTrajectoryBall
         ? targetFrame.pelotas.filter((b) => activeBallIds.has(b.id))
         : targetFrame.pelotas;
 
-    if (matchedZigzagBall) {
+    if (matchedTrajectoryBall) {
       const ballDestX = matchedPlayer
-        ? clampNormX(endX + (matchedZigzagBall.x - matchedPlayer.x))
+        ? clampNormX(endX + (matchedTrajectoryBall.x - matchedPlayer.x))
         : endX;
       const ballDestY = matchedPlayer
-        ? clampNormY(endY + (matchedZigzagBall.y - matchedPlayer.y))
+        ? clampNormY(endY + (matchedTrajectoryBall.y - matchedPlayer.y))
         : endY;
-      updatedBalls = updatedBalls.some((b) => b.id === matchedZigzagBall!.id)
+      updatedBalls = updatedBalls.some((b) => b.id === matchedTrajectoryBall!.id)
         ? updatedBalls.map((b) =>
-            b.id === matchedZigzagBall!.id
+            b.id === matchedTrajectoryBall!.id
               ? { ...b, x: ballDestX, y: ballDestY, anchored: false }
               : b
           )
         : [
             ...updatedBalls,
-            { ...matchedZigzagBall, x: ballDestX, y: ballDestY, anchored: false },
+            { ...matchedTrajectoryBall, x: ballDestX, y: ballDestY, anchored: false },
           ];
     }
 
@@ -382,12 +411,16 @@ export function applySmartArrowToBoardState(
     };
   }
 
-  // Case 2: Pase born on a ball or on the current possessor of a ball
+  // Case 2: Pase born on a ball (raw or visually offset) or on the current possessor of a ball
   if (baseArrow.tipo === 'pase') {
     let matchedBall = activeFrame.pelotas.reduce<
       { ball: AnimationFrame['pelotas'][number]; dist: number } | null
     >((best, b) => {
-      const d = Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1);
+      const visOff = computeBallVisualOffsetPx(b, activeFrame.jugadores, activeFrame.flechas);
+      const d = Math.min(
+        Math.hypot(b.x - baseArrow.x1, b.y - baseArrow.y1),
+        Math.hypot(visOff.visualXNorm - baseArrow.x1, visOff.visualYNorm - baseArrow.y1)
+      );
       if (d <= SMART_ARROW_BALL_CAPTURE_RADIUS && (!best || d < best.dist)) {
         return { ball: b, dist: d };
       }
@@ -626,7 +659,10 @@ export function TacticalWorkspace() {
   );
 
   const zigzagStepFlags = useMemo(
-    () => boardState.frames.map((f) => f.flechas.some((a) => a.tipo === 'zigzag')),
+    () =>
+      boardState.frames.map((f) =>
+        f.flechas.some((a) => a.tipo === 'zigzag' || a.tipo === 'curva_flecha')
+      ),
     [boardState.frames]
   );
 

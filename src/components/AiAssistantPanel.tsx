@@ -71,6 +71,13 @@ import {
 } from '../engine/anchoredScenarioMemory';
 import { parseRondoRequest } from '../engine/rondoEngine';
 import {
+  computeCleanExteriorAmplitudeSlots,
+  computeInwardGoalRotation,
+  computeParallelExteriorSlide,
+  enforceExteriorClearanceFromConesAndGoals,
+  extractReferencePolygon,
+} from '../engine/tacticalValidationLayer';
+import {
   CoachProfileMemory,
   addCorrectedAntipatternToProfile,
   addModelPatternToProfile,
@@ -173,9 +180,10 @@ export function detectExerciseVariantDomain(
   const teamBCount = firstPlayers.filter((p) => p.equipo === 'B').length;
 
   if (
-    /\b(rondo|posesi[oó]n|conservaci[oó]n|4\s*v\s*1|4\s*v\s*2|5\s*v\s*2|6\s*v\s*2|3\s+rect[aá]ngulos|cuadrantes)\b/i.test(
+    /\b(rondo|posesi[oó]n|conservaci[oó]n|4\s*v\s*1|4\s*v\s*2|5\s*v\s*2|6\s*v\s*2|3\s+rect[aá]ngulos|cuadrantes|grilla|cuadr[ií]cula|emparrillado)\b/i.test(
       norm
-    )
+    ) ||
+    /(?<!\d)[2-6]\s*[x×]\s*[2-6](?!\d)/.test(norm)
   ) {
     return 'rondo';
   }
@@ -431,7 +439,7 @@ export function buildProgressedUnlockedVariantBoard(
         x: leftGoalX,
         y: centerY,
         color: '#ffffff',
-        rotation: 90,
+        rotation: computeInwardGoalRotation(leftGoalX, centerY, centerX, centerY),
         scale: 0.85,
       },
       {
@@ -440,7 +448,7 @@ export function buildProgressedUnlockedVariantBoard(
         x: rightGoalX,
         y: centerY,
         color: '#ffffff',
-        rotation: -90,
+        rotation: computeInwardGoalRotation(rightGoalX, centerY, centerX, centerY),
         scale: 0.85,
       },
     ];
@@ -493,18 +501,78 @@ export function buildProgressedUnlockedVariantBoard(
     return true;
   };
 
-  // Helper: Inject 2 exterior support Jokers on opposite flanks/channels
+  // Helper: Inject 2 exterior support Jokers on opposite flanks/channels with cone/goal clearance
+  // and realistic parallel lateral sliding along their polygon cone edges
   const applyExteriorJokersProgression = (): boolean => {
     if (constraints.forbidJokers) return false;
     const freeNums = getNextFreeJokerNumbers(firstFrame.jugadores, 2);
     if (freeNums.length < 2) return false;
     const jokerColor = resolveHighContrastJokerColor(firstFrame.jugadores);
-    const topSupportY = clampVariantCoord(Math.min(minY - 7, 14), 8, 24);
-    const botSupportY = clampVariantCoord(Math.max(maxY + 7, 86), 76, 92);
     const [jNum1, jNum2] = freeNums;
+    const refPoly = extractReferencePolygon(cloned.equipment, firstFrame.zonas);
+    const varSurface = { minX: 6, maxX: 94, minY: 7, maxY: 93 };
+    const baseSlots =
+      refPoly.length >= 3
+        ? computeCleanExteriorAmplitudeSlots(
+            refPoly,
+            2,
+            firstFrame.jugadores.map((p) => ({ x: p.x, y: p.y, equipo: p.equipo })),
+            varSurface,
+            { amplitudeMode: true, equipment: cloned.equipment }
+          )
+        : [
+            { x: centerX, y: clampVariantCoord(Math.min(minY - 7, 14), 8, 24) },
+            { x: centerX, y: clampVariantCoord(Math.max(maxY + 7, 86), 76, 92) },
+          ];
+    let prevJ1 = baseSlots[0] ?? { x: centerX, y: 14 };
+    let prevJ2 = baseSlots[1] ?? { x: centerX, y: 86 };
 
     cloned.frames = cloned.frames.map((frame, fi) => {
-      const lateralShift = fi % 2 === 0 ? -5.5 : 5.5;
+      const passer = frame.jugadores.find((p) => p.equipo === 'A') ?? frame.jugadores[0];
+      const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
+      const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
+      const defenders = frame.jugadores
+        .filter((p) => p.equipo === 'B')
+        .map((p) => ({ x: p.x, y: p.y }));
+      const otherPts = frame.jugadores.map((p) => ({ x: p.x, y: p.y }));
+
+      const pos1 =
+        fi > 0 && refPoly.length >= 3
+          ? computeParallelExteriorSlide(
+              prevJ1,
+              { x: originX, y: originY },
+              defenders,
+              refPoly,
+              varSurface,
+              {
+                equipment: cloned.equipment,
+                otherPlayers: [...otherPts, prevJ2],
+                minOutwardMargin: 3.8,
+                encourageActiveSupport: true,
+                preferSign: fi % 2 === 0 ? 1 : -1,
+              }
+            ).pt
+          : prevJ1;
+      const pos2 =
+        fi > 0 && refPoly.length >= 3
+          ? computeParallelExteriorSlide(
+              prevJ2,
+              { x: originX, y: originY },
+              defenders,
+              refPoly,
+              varSurface,
+              {
+                equipment: cloned.equipment,
+                otherPlayers: [...otherPts, pos1],
+                minOutwardMargin: 3.8,
+                encourageActiveSupport: true,
+                preferSign: fi % 2 === 0 ? -1 : 1,
+              }
+            ).pt
+          : prevJ2;
+      prevJ1 = pos1;
+      prevJ2 = pos2;
+
       const joker1: PitchPlayer = {
         id: `joker-C${jNum1}`,
         dorsal: jNum1,
@@ -513,8 +581,8 @@ export function buildProgressedUnlockedVariantBoard(
         equipo: 'neutral',
         customColor: jokerColor,
         customTextColor: '#0f172a',
-        x: clampVariantCoord(centerX + lateralShift, 14, 86),
-        y: topSupportY,
+        x: clampVariantCoord(pos1.x, 5, 95),
+        y: clampVariantCoord(pos1.y, 6, 94),
       };
       const joker2: PitchPlayer = {
         id: `joker-C${jNum2}`,
@@ -524,14 +592,11 @@ export function buildProgressedUnlockedVariantBoard(
         equipo: 'neutral',
         customColor: jokerColor,
         customTextColor: '#0f172a',
-        x: clampVariantCoord(centerX - lateralShift, 14, 86),
-        y: botSupportY,
+        x: clampVariantCoord(pos2.x, 5, 95),
+        y: clampVariantCoord(pos2.y, 6, 94),
       };
 
       const targetJoker = fi % 2 === 0 ? joker1 : joker2;
-      const passer = frame.jugadores.find((p) => p.equipo === 'A') ?? frame.jugadores[0];
-      const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
-      const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
 
       const supportPassArrow: PitchArrow = {
         id: `arr-var-support-${fi + 1}`,
@@ -721,7 +786,9 @@ export function buildProgressedUnlockedVariantBoard(
                 x: stationX,
                 y: stationY,
                 color: stationColor,
-                ...(chosenEqType === 'arco' ? { rotation: stationX > 50 ? -90 : 90, scale: 0.85 } : {}),
+                ...(chosenEqType === 'arco'
+                  ? { rotation: computeInwardGoalRotation(stationX, stationY, centerX, centerY), scale: 0.85 }
+                  : {}),
               },
             ];
       cloned.equipment = [...cloned.equipment, ...newEq];
@@ -843,14 +910,18 @@ export function buildProgressedUnlockedVariantBoard(
   } else if (domain === 'duel') {
     const duelSteps = wantsMiniGoals
       ? [applyMiniGoalsProgression, applyDuelProgression, applyExteriorJokersProgression]
-      : [applyDuelProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
+      : wantsExteriorJokers
+        ? [applyExteriorJokersProgression, applyDuelProgression, applyMiniGoalsProgression]
+        : [applyDuelProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
     for (let attempt = 0; attempt < duelSteps.length && !applied; attempt++) {
       applied = duelSteps[(cycle + attempt) % duelSteps.length]();
     }
   } else {
     const drillSteps = wantsMiniGoals
       ? [applyMiniGoalsProgression, applyDrillStationProgression, applyInteriorJokerProgression]
-      : [applyDrillStationProgression, applyInteriorJokerProgression, applyMiniGoalsProgression];
+      : wantsExteriorJokers
+        ? [applyExteriorJokersProgression, applyDrillStationProgression, applyInteriorJokerProgression]
+        : [applyDrillStationProgression, applyInteriorJokerProgression, applyMiniGoalsProgression];
     for (let attempt = 0; attempt < drillSteps.length && !applied; attempt++) {
       applied = drillSteps[(cycle + attempt) % drillSteps.length]();
     }
@@ -859,6 +930,13 @@ export function buildProgressedUnlockedVariantBoard(
   if (!applied || areCompiledBoardsEquivalent(baseBoard, cloned)) {
     applyTacticalZoneProgression();
   }
+
+  cloned.frames = enforceExteriorClearanceFromConesAndGoals(cloned.frames, cloned.equipment, {
+    minX: 5,
+    maxX: 95,
+    minY: 6,
+    maxY: 94,
+  });
 
   return cloned;
 }
@@ -913,6 +991,11 @@ export function ensureDistinctUnlockedVariant(
   const candidateCompiled = compileAiScenarioToBoardState(
     {
       ...isolatedCandidate,
+      basePrompt:
+        isolatedCandidate.basePrompt ||
+        baseScenario.tacticalPrompt ||
+        compileOptions.methodologyContext?.basePrompt ||
+        undefined,
       tacticalPrompt: variantOwnPrompt || undefined,
     },
     {

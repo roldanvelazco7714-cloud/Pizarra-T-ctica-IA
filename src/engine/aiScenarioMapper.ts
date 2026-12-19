@@ -27,6 +27,7 @@ import {
 } from './polygonValidation';
 import { sanitizeSafeColor, sanitizeText } from '../utils/sanitize';
 import {
+  RondoShape,
   RondoSpec,
   buildRondoFrames,
   mergeVariantRondoSpecWithBase,
@@ -108,6 +109,7 @@ import {
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
   enforceAdditiveBoardInheritance,
+  enforceExteriorClearanceFromConesAndGoals,
   enforcePolygonSpatialDirectivesOnFrames,
   extractReferencePolygon,
   getTacticalLaneForY,
@@ -152,6 +154,7 @@ export {
   detectTacticalIntentFromPrompt,
   detectTacticalStructureFromPrompt,
   enforceAdditiveBoardInheritance,
+  enforceExteriorClearanceFromConesAndGoals,
   enforcePolygonSpatialDirectivesOnFrames,
   extractReferencePolygon,
   getTacticalLaneForY,
@@ -1288,9 +1291,14 @@ export function compileAiScenarioToBoardState(
       lockedBoard.equipment,
       spatialFrames
     );
+    const clearedSpatialFrames = enforceExteriorClearanceFromConesAndGoals(
+      spatialFrames,
+      orientedEquipment,
+      lockedMatrix.innerSafe
+    );
     const cleanedFrames = reanchorAndPruneOrphanArrowsOnFrames(
       framesBeforeSpatial,
-      spatialFrames,
+      clearedSpatialFrames,
       orientedEquipment,
       lockedMatrix.fixedGoals
     );
@@ -1348,29 +1356,57 @@ export function compileAiScenarioToBoardState(
     }
   }
 
-  // Never let a variant rondo drop base attackers, defenders, or interior/exterior jokers
-  if (rondoSpec && scenario.baseInheritance?.jugadores?.length && !rondoSpec.noJokersExplicit) {
-    const basePlayers = scenario.baseInheritance.jugadores;
+  // Never let a variant rondo arbitrarily mutate the Base polygon shape (e.g. 4-cone square -> octagon)
+  // or drop base attackers, defenders, or interior/exterior jokers unless explicitly removed.
+  if (rondoSpec && scenario.baseInheritance) {
     const basePoly = extractReferencePolygon(
       scenario.baseInheritance.materialesEnCancha,
       scenario.baseInheritance.zonasEnCancha
     );
-    const baseA = basePlayers.filter((p) => p.equipo === 'A').length;
-    const baseB = basePlayers.filter((p) => p.equipo === 'B').length;
-    const baseNeutrals = basePlayers.filter((p) => p.equipo === 'neutral');
-    const baseInNeutrals =
-      basePoly.length >= 3
-        ? baseNeutrals.filter((p) => isPointInPolygon(p, basePoly)).length
-        : 0;
-    const baseOutNeutrals = baseNeutrals.length - baseInNeutrals;
 
-    rondoSpec = {
-      ...rondoSpec,
-      outer: rondoSpec.explicitVsCount ? Math.max(baseA || rondoSpec.outer, rondoSpec.outer) : Math.max(baseA, rondoSpec.outer),
-      inner: rondoSpec.explicitVsCount ? Math.max(baseB || rondoSpec.inner, rondoSpec.inner) : Math.max(baseB, rondoSpec.inner),
-      insideJokers: Math.max(baseInNeutrals, rondoSpec.insideJokers),
-      jokers: Math.max(baseOutNeutrals, rondoSpec.jokers),
-    };
+    if (!rondoSpec.explicitShape && basePoly.length >= 3) {
+      let conservedShape: RondoShape = rondoSpec.shape;
+      if (basePoly.length === 3) {
+        conservedShape = 'triangle';
+      } else if (basePoly.length === 4) {
+        const xs = basePoly.map((p) => p.x);
+        const ys = basePoly.map((p) => p.y);
+        const visW = (Math.max(...xs) - Math.min(...xs)) * 10;
+        const visH = Math.max(1, (Math.max(...ys) - Math.min(...ys)) * 6.5);
+        const aspect = visW / visH;
+        conservedShape = aspect >= 1.32 || aspect <= 0.76 ? 'rectangle' : 'square';
+      } else if (basePoly.length === 5) {
+        conservedShape = 'pentagon';
+      } else if (basePoly.length === 6) {
+        conservedShape = 'hexagon';
+      } else if (basePoly.length >= 8) {
+        conservedShape = 'circle';
+      }
+      rondoSpec = {
+        ...rondoSpec,
+        shape: conservedShape,
+      };
+    }
+
+    if (scenario.baseInheritance.jugadores?.length && !rondoSpec.noJokersExplicit) {
+      const basePlayers = scenario.baseInheritance.jugadores;
+      const baseA = basePlayers.filter((p) => p.equipo === 'A').length;
+      const baseB = basePlayers.filter((p) => p.equipo === 'B').length;
+      const baseNeutrals = basePlayers.filter((p) => p.equipo === 'neutral');
+      const baseInNeutrals =
+        basePoly.length >= 3
+          ? baseNeutrals.filter((p) => isPointInPolygon(p, basePoly)).length
+          : 0;
+      const baseOutNeutrals = baseNeutrals.length - baseInNeutrals;
+
+      rondoSpec = {
+        ...rondoSpec,
+        outer: rondoSpec.explicitVsCount ? Math.max(baseA || rondoSpec.outer, rondoSpec.outer) : Math.max(baseA, rondoSpec.outer),
+        inner: rondoSpec.explicitVsCount ? Math.max(baseB || rondoSpec.inner, rondoSpec.inner) : Math.max(baseB, rondoSpec.inner),
+        insideJokers: Math.max(baseInNeutrals, rondoSpec.insideJokers),
+        jokers: Math.max(baseOutNeutrals, rondoSpec.jokers),
+      };
+    }
   }
 
   const requestedPitchMode: PitchMode =
@@ -1998,9 +2034,18 @@ export function compileAiScenarioToBoardState(
   }
 
   // Always orient movable goals strictly inward toward the rondo/play centroid
+  // and guarantee zero exterior joker/support overlap with cones or goal mouths
+  const orientedEq = orientMovableGoalsTowardCenter(compiledBoard.equipment, compiledBoard.frames);
   compiledBoard = {
     ...compiledBoard,
-    equipment: orientMovableGoalsTowardCenter(compiledBoard.equipment, compiledBoard.frames),
+    equipment: orientedEq,
+    frames: isVisionBaseScenario
+      ? compiledBoard.frames
+      : enforceExteriorClearanceFromConesAndGoals(
+          compiledBoard.frames,
+          orientedEq,
+          matrix.innerSafe
+        ),
   };
 
   // Re-anchor pass/curve arrows after spatial/inheritance relocations and prune any orphan arrows

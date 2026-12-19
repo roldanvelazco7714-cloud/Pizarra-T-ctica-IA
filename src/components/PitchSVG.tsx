@@ -38,6 +38,7 @@ import {
 import {
   ArrowEditHandle,
   BoxResizeHandle,
+  computeBallVisualOffsetPx,
   computeCurvedArrowGeometry,
   computeDefaultCurveControlPoint,
   computeZigzagArrowGeometry,
@@ -2189,8 +2190,9 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
                 const dist = Math.hypot(destXNorm - ball.x, destYNorm - ball.y);
                 if (dist <= 1.5) return null;
 
-                const sx1 = normToViewX(ball.x);
-                const sy1 = normToViewY(ball.y);
+                const ballVisOff = computeBallVisualOffsetPx(ball, players, arrows);
+                const sx1 = normToViewX(ball.x) + ballVisOff.dxPx;
+                const sy1 = normToViewY(ball.y) + ballVisOff.dyPx;
                 const sx2 = normToViewX(destXNorm);
                 const sy2 = normToViewY(destYNorm);
                 const liftPx = Math.min(72, Math.max(24, dist * 1.1));
@@ -2221,8 +2223,12 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
               })}
 
             {balls.map((ball) => {
-              const bx = normToViewX(ball.x);
-              const by = normToViewY(ball.y);
+              const isDraggingThisBall = dragging?.kind === 'ball' && dragging.id === ball.id;
+              const ballOffset = isDraggingThisBall
+                ? { dxPx: 0, dyPx: 0 }
+                : computeBallVisualOffsetPx(ball, players, arrows);
+              const bx = normToViewX(ball.x) + ballOffset.dxPx;
+              const by = normToViewY(ball.y) + ballOffset.dyPx;
               const isSelected =
                 activeSelection?.kind === 'ball' && activeSelection.id === ball.id;
               const prevBall = prevFrameBalls?.find((pb) => pb.id === ball.id);

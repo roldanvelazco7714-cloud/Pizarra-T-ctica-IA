@@ -1,4 +1,4 @@
-import { PitchArrow, PitchZone } from '../types/tactical';
+import { PitchArrow, PitchBall, PitchPlayer, PitchZone } from '../types/tactical';
 import {
   VIEW_H,
   VIEW_W,
@@ -314,6 +314,240 @@ export function sampleZigzagTrajectoryBetween(
   return {
     x: Number(clampNormX(wavePt.x + offX).toFixed(2)),
     y: Number(clampNormY(wavePt.y + offY).toFixed(2)),
+  };
+}
+
+/**
+ * Resolves the normalized (0..100) quadratic Bezier control point for a `'curva_flecha'` arrow,
+ * using explicit `(cx, cy)` when finite or falling back to `computeDefaultCurveControlPoint`.
+ */
+export function resolveCurveControlPoint(
+  arrow: Pick<PitchArrow, 'x1' | 'y1' | 'x2' | 'y2' | 'cx' | 'cy'>
+): { cx: number; cy: number } {
+  const def = computeDefaultCurveControlPoint(arrow.x1, arrow.y1, arrow.x2, arrow.y2);
+  return {
+    cx: typeof arrow.cx === 'number' && Number.isFinite(arrow.cx) ? clampNormX(arrow.cx) : def.cx,
+    cy: typeof arrow.cy === 'number' && Number.isFinite(arrow.cy) ? clampNormY(arrow.cy) : def.cy,
+  };
+}
+
+/**
+ * Samples a normalized (0..100) quadratic Bezier polyline matching the exact SVG `<path Q ...>`
+ * rendered for `'curva_flecha'` arrows, enabling uniform arc-length motion sampling.
+ */
+export function computeCurvedNormalizedPolyline(
+  x1Norm: number,
+  y1Norm: number,
+  x2Norm: number,
+  y2Norm: number,
+  cxNorm?: number,
+  cyNorm?: number,
+  segments = 24
+): Point2D[] {
+  const ctrl = resolveCurveControlPoint({
+    x1: x1Norm,
+    y1: y1Norm,
+    x2: x2Norm,
+    y2: y2Norm,
+    cx: cxNorm,
+    cy: cyNorm,
+  });
+  const count = Math.max(8, Math.round(segments));
+  const pts: Point2D[] = [];
+  for (let i = 0; i <= count; i++) {
+    const u = i / count;
+    const inv = 1 - u;
+    const x = inv * inv * x1Norm + 2 * inv * u * ctrl.cx + u * u * x2Norm;
+    const y = inv * inv * y1Norm + 2 * inv * u * ctrl.cy + u * u * y2Norm;
+    pts.push({
+      x: Number(clampNormX(x).toFixed(3)),
+      y: Number(clampNormY(y).toFixed(3)),
+    });
+  }
+  return pts;
+}
+
+/**
+ * Evaluates a point directly along a `'curva_flecha'` quadratic Bezier curve at uniform
+ * arc-length parameter `t` (0..1).
+ */
+export function sampleCurvedArrowAt(
+  x1Norm: number,
+  y1Norm: number,
+  x2Norm: number,
+  y2Norm: number,
+  cxNorm: number | undefined,
+  cyNorm: number | undefined,
+  t: number
+): Point2D {
+  const poly = computeCurvedNormalizedPolyline(x1Norm, y1Norm, x2Norm, y2Norm, cxNorm, cyNorm, 24);
+  return samplePolylineAt(poly, t);
+}
+
+/**
+ * Evaluates a player/ball transition from `from` to `to` linked to a `'curva_flecha'` arrow,
+ * blending tiny start/end offsets smoothly so the entity follows the exact drawn Bezier curve
+ * without jumping at `t = 0` or `t = 1`.
+ */
+export function sampleCurvedTrajectoryBetween(
+  from: Point2D,
+  to: Point2D,
+  arrow: Pick<PitchArrow, 'x1' | 'y1' | 'x2' | 'y2' | 'cx' | 'cy'>,
+  t: number
+): Point2D {
+  const clampedT = Math.max(0, Math.min(1, t));
+  const curvePt = sampleCurvedArrowAt(
+    arrow.x1,
+    arrow.y1,
+    arrow.x2,
+    arrow.y2,
+    arrow.cx,
+    arrow.cy,
+    clampedT
+  );
+  const startOffX = from.x - arrow.x1;
+  const startOffY = from.y - arrow.y1;
+  const endOffX = to.x - arrow.x2;
+  const endOffY = to.y - arrow.y2;
+  const offX = startOffX + (endOffX - startOffX) * clampedT;
+  const offY = startOffY + (endOffY - startOffY) * clampedT;
+  return {
+    x: Number(clampNormX(curvePt.x + offX).toFixed(2)),
+    y: Number(clampNormY(curvePt.y + offY).toFixed(2)),
+  };
+}
+
+export interface BallVisualOffset {
+  dxPx: number;
+  dyPx: number;
+  dxNorm: number;
+  dyNorm: number;
+  visualXNorm: number;
+  visualYNorm: number;
+  applied: boolean;
+}
+
+const BALL_PLAYER_VISUAL_SEP_PX = 24.5;
+const BALL_PLAYER_OVERLAP_CUTOFF_PX = 26;
+
+/**
+ * Computes a deterministic visual offset in viewBox pixels (`1000×650`) when a ball sits on top
+ * of a player token so the ball NEVER covers the player's dorsal number.
+ * - Orients toward an outgoing pass/curve arrow from that holder when present, otherwise toward
+ *   the interior centroid of the other players / pitch center (respecting `isPitchFlipped`).
+ * - Smoothly decays to zero once the ball is mid-flight (`distPx >= 26px`).
+ */
+export function computeBallVisualOffsetPx(
+  ball: Pick<PitchBall, 'id' | 'x' | 'y'>,
+  players: ReadonlyArray<Pick<PitchPlayer, 'id' | 'x' | 'y' | 'rolEntidad'>>,
+  arrows?: ReadonlyArray<Pick<PitchArrow, 'tipo' | 'x1' | 'y1' | 'x2' | 'y2' | 'cx' | 'cy' | 'linkedBallId'>>
+): BallVisualOffset {
+  const bx = (ball.x / 100) * VIEW_W;
+  const by = (ball.y / 100) * VIEW_H;
+
+  let nearest: Pick<PitchPlayer, 'id' | 'x' | 'y' | 'rolEntidad'> | null = null;
+  let minDistPx = Infinity;
+
+  for (const p of players) {
+    if (p.rolEntidad === 'staff') continue;
+    const px = (p.x / 100) * VIEW_W;
+    const py = (p.y / 100) * VIEW_H;
+    const d = Math.hypot(bx - px, by - py);
+    if (d < minDistPx) {
+      minDistPx = d;
+      nearest = p;
+    }
+  }
+
+  if (!nearest || minDistPx >= BALL_PLAYER_OVERLAP_CUTOFF_PX) {
+    return {
+      dxPx: 0,
+      dyPx: 0,
+      dxNorm: 0,
+      dyNorm: 0,
+      visualXNorm: ball.x,
+      visualYNorm: ball.y,
+      applied: false,
+    };
+  }
+
+  const px = (nearest.x / 100) * VIEW_W;
+  const py = (nearest.y / 100) * VIEW_H;
+
+  // Determine natural forward/interior foot direction (ux, uy) in viewBox pixel space
+  let dirX = 0;
+  let dirY = 0;
+
+  if (arrows && arrows.length > 0) {
+    const outgoing = arrows.find(
+      (a) =>
+        (a.tipo === 'pase' || a.tipo === 'curva_flecha' || a.tipo === 'zigzag') &&
+        (a.linkedBallId === ball.id ||
+          Math.hypot(a.x1 - ball.x, a.y1 - ball.y) <= 5.5 ||
+          Math.hypot(a.x1 - nearest!.x, a.y1 - nearest!.y) <= 5.5)
+    );
+    if (outgoing) {
+      const targetX =
+        outgoing.tipo === 'curva_flecha' && typeof outgoing.cx === 'number' && Number.isFinite(outgoing.cx)
+          ? outgoing.cx
+          : outgoing.x2;
+      const targetY =
+        outgoing.tipo === 'curva_flecha' && typeof outgoing.cy === 'number' && Number.isFinite(outgoing.cy)
+          ? outgoing.cy
+          : outgoing.y2;
+      dirX = ((targetX - outgoing.x1) / 100) * VIEW_W;
+      dirY = ((targetY - outgoing.y1) / 100) * VIEW_H;
+    }
+  }
+
+  if (Math.hypot(dirX, dirY) < 4) {
+    if (minDistPx >= 5) {
+      // Preserve existing manual directional offset away from player center
+      dirX = bx - px;
+      dirY = by - py;
+    } else {
+      // Face toward the play interior (centroid of other players, or pitch center)
+      const others = players.filter((p) => p.id !== nearest!.id && p.rolEntidad !== 'staff');
+      const refX =
+        others.length > 0
+          ? (others.reduce((s, o) => s + o.x, 0) / others.length / 100) * VIEW_W
+          : VIEW_W / 2;
+      const refY =
+        others.length > 0
+          ? (others.reduce((s, o) => s + o.y, 0) / others.length / 100) * VIEW_H
+          : VIEW_H / 2;
+      dirX = refX - px;
+      dirY = refY - py;
+    }
+  }
+
+  const dirLen = Math.hypot(dirX, dirY);
+  const ux = dirLen >= 2 ? dirX / dirLen : 0.86;
+  const uy = dirLen >= 2 ? dirY / dirLen : 0.51;
+
+  const targetX = Math.max(16, Math.min(VIEW_W - 16, px + ux * BALL_PLAYER_VISUAL_SEP_PX));
+  const targetY = Math.max(16, Math.min(VIEW_H - 16, py + uy * BALL_PLAYER_VISUAL_SEP_PX));
+
+  const blend =
+    minDistPx <= 16
+      ? 1
+      : Math.max(0, Math.min(1, (BALL_PLAYER_OVERLAP_CUTOFF_PX - minDistPx) / 10));
+
+  const visX = bx + (targetX - bx) * blend;
+  const visY = by + (targetY - by) * blend;
+  const dxPx = Number((visX - bx).toFixed(2));
+  const dyPx = Number((visY - by).toFixed(2));
+  const dxNorm = Number(((dxPx / VIEW_W) * 100).toFixed(2));
+  const dyNorm = Number(((dyPx / VIEW_H) * 100).toFixed(2));
+
+  return {
+    dxPx,
+    dyPx,
+    dxNorm,
+    dyNorm,
+    visualXNorm: Number(clampNormX((visX / VIEW_W) * 100).toFixed(2)),
+    visualYNorm: Number(clampNormY((visY / VIEW_H) * 100).toFixed(2)),
+    applied: Math.hypot(dxPx, dyPx) >= 0.5,
   };
 }
 

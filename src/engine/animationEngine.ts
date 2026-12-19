@@ -15,7 +15,10 @@ import {
   TeamId,
 } from '../types/tactical';
 import { clampNormX, clampNormY } from '../utils/coordinates';
-import { sampleZigzagTrajectoryBetween } from '../utils/drawingGeometry';
+import {
+  sampleCurvedTrajectoryBetween,
+  sampleZigzagTrajectoryBetween,
+} from '../utils/drawingGeometry';
 import { FULL_PITCH_TEAM_X_BOUNDS, isFullPitchMode } from '../utils/formations';
 import {
   clampEquipmentScale,
@@ -117,11 +120,12 @@ export function getFrameTransitionDurationMs(
 }
 
 const ZIGZAG_LINK_RADIUS = 7.5;
+const CURVE_LINK_RADIUS = 7.5;
 
 /**
  * Matches a moving player or ball `(from -> to)` to a `'zigzag'` arrow in `fromArrows`
  * (either via explicit `linkedBallId` or by matching both origin and destination within
- * `ZIGZAG_LINK_RADIUS`). Returns `null` for straight/curved arrows so their behavior stays unchanged.
+ * `ZIGZAG_LINK_RADIUS`).
  */
 function findLinkedZigzagArrow(
   fromPt: { x: number; y: number },
@@ -155,12 +159,47 @@ function findLinkedZigzagArrow(
 }
 
 /**
+ * Matches a moving player or ball `(from -> to)` to a `'curva_flecha'` arrow in `fromArrows`
+ * with full player/ball decoupling:
+ * - For a ball (`ballId` provided), checks explicit `linkedBallId` first, then start+end proximity.
+ * - For a player (`ballId` omitted), requires BOTH `fromPt` AND `toPt` to match `(x1,y1)` and `(x2,y2)`
+ *   within `CURVE_LINK_RADIUS`, so a player running straight while sending a curved pass is NEVER
+ *   pulled onto the ball's curve.
+ */
+function findLinkedCurvedArrow(
+  fromPt: { x: number; y: number },
+  toPt: { x: number; y: number },
+  fromArrows?: ReadonlyArray<PitchArrow>,
+  ballId?: string
+): PitchArrow | null {
+  if (!fromArrows || fromArrows.length === 0) return null;
+  const curves = fromArrows.filter((a) => a.tipo === 'curva_flecha');
+  if (curves.length === 0) return null;
+
+  if (ballId) {
+    const explicit = curves.find((a) => a.linkedBallId === ballId);
+    if (explicit) return explicit;
+  }
+
+  let best: PitchArrow | null = null;
+  let bestScore = Infinity;
+  for (const arrow of curves) {
+    const dStart = Math.hypot(arrow.x1 - fromPt.x, arrow.y1 - fromPt.y);
+    const dEnd = Math.hypot(arrow.x2 - toPt.x, arrow.y2 - toPt.y);
+    if (dStart <= CURVE_LINK_RADIUS && dEnd <= CURVE_LINK_RADIUS) {
+      const score = dStart + dEnd;
+      if (score < bestScore) {
+        bestScore = score;
+        best = arrow;
+      }
+    }
+  }
+  return best;
+}
+
+/**
  * Deterministic ID-keyed player interpolation with Selective Anchoring (Directive 4)
- * and real zig-zag polyline tracking when linked to a `'zigzag'` arrow:
- * - Players with `anchored === true` in `fromFrame` or `toFrame` maintain rigid spatial
- *   coordinates (`pFrom.x, pFrom.y`) during transitions.
- * - Players linked to a `'zigzag'` arrow sample the real zig-zag polyline from `drawingGeometry`.
- * - Straight and curved arrows keep existing interpolation behavior unchanged.
+ * and exact decoupled polyline/Bezier tracking for `'zigzag'` and `'curva_flecha'` arrows.
  */
 export function interpolatePlayers(
   fromList: ReadonlyArray<PitchPlayer>,
@@ -186,9 +225,14 @@ export function interpolatePlayers(
         });
       } else {
         const linkedZigzag = findLinkedZigzagArrow(pFrom, pTo, fromArrows);
+        const linkedCurve = linkedZigzag
+          ? null
+          : findLinkedCurvedArrow(pFrom, pTo, fromArrows);
         const pos = linkedZigzag
           ? sampleZigzagTrajectoryBetween(pFrom, pTo, linkedZigzag, t)
-          : { x: lerp(pFrom.x, pTo.x, t), y: lerp(pFrom.y, pTo.y, t) };
+          : linkedCurve
+            ? sampleCurvedTrajectoryBetween(pFrom, pTo, linkedCurve, t)
+            : { x: lerp(pFrom.x, pTo.x, t), y: lerp(pFrom.y, pTo.y, t) };
         result.push({
           ...pTo,
           x: pos.x,
@@ -282,11 +326,16 @@ export function interpolateBalls(
       const manuallyMoved = bFrom.x !== bTo.x || bFrom.y !== bTo.y;
       if (manuallyMoved) {
         const linkedZigzag = findLinkedZigzagArrow(bFrom, bTo, fromArrows, id);
+        const linkedCurve = linkedZigzag
+          ? null
+          : findLinkedCurvedArrow(bFrom, bTo, fromArrows, id);
         const travelDist = Math.hypot(bTo.x - bFrom.x, bTo.y - bFrom.y);
         const arc = computeAerialArcKinematics(t, travelDist, isAerial);
         const pos = linkedZigzag
           ? sampleZigzagTrajectoryBetween(bFrom, bTo, linkedZigzag, t)
-          : { x: lerp(bFrom.x, bTo.x, t), y: lerp(bFrom.y, bTo.y, t) };
+          : linkedCurve
+            ? sampleCurvedTrajectoryBetween(bFrom, bTo, linkedCurve, t)
+            : { x: lerp(bFrom.x, bTo.x, t), y: lerp(bFrom.y, bTo.y, t) };
         result.push({
           ...bTo,
           x: pos.x,
