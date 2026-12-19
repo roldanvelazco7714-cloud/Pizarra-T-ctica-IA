@@ -4,6 +4,8 @@ import { sampleZigzagArrowAt } from '../utils/drawingGeometry';
 
 /** Maximum normalized distance (0..100) from a pass arrow's origin to auto-link a ball. */
 export const SMART_PASS_LINK_RADIUS = 14;
+/** Tighter capture radius for zig-zag arrows so solo-player zig-zag never grabs a distant ball. */
+export const ZIGZAG_SMART_LINK_RADIUS = 5.8;
 
 export interface SmartPassTrajectory {
   ballId: string;
@@ -45,13 +47,15 @@ export function resolveSmartPassTrajectories(
     let matchedArrow: PitchArrow | null =
       passArrows.find((a) => !usedArrowIds.has(a.id) && a.linkedBallId === ball.id) ?? null;
 
-    // 2. Otherwise find closest pass/zigzag arrow origin within SMART_PASS_LINK_RADIUS
+    // 2. Otherwise find closest pass/zigzag arrow origin within its capture radius
     if (!matchedArrow) {
-      let bestDist = SMART_PASS_LINK_RADIUS;
+      let bestDist = Infinity;
       for (const arrow of passArrows) {
         if (usedArrowIds.has(arrow.id)) continue;
+        const maxRadius =
+          arrow.tipo === 'zigzag' ? ZIGZAG_SMART_LINK_RADIUS : SMART_PASS_LINK_RADIUS;
         const dist = Math.hypot(arrow.x1 - ball.x, arrow.y1 - ball.y);
-        if (dist <= bestDist) {
+        if (dist <= maxRadius && dist < bestDist) {
           bestDist = dist;
           matchedArrow = arrow;
         }

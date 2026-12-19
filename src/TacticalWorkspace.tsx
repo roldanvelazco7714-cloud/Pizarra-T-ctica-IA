@@ -322,15 +322,31 @@ export function applySmartArrowToBoardState(
 
     const { nextFrames, nextIdx } = ensured;
     const targetFrame = nextFrames[nextIdx];
+    const activePlayerIds = new Set(activeFrame.jugadores.map((p) => p.id));
+    const activeBallIds = new Set(activeFrame.pelotas.map((b) => b.id));
+
+    // Strict entity isolation on zig-zag:
+    // - Solo pelota (!matchedPlayer && matchedZigzagBall): NEVER spawn/inherit ghost players from stale Paso 2.
+    // - Solo jugador (matchedPlayer && !matchedZigzagBall): NEVER spawn/move balls.
+    // - Jugador + pelota: move both together with preserved foot offset.
+    const baseTargetPlayers =
+      baseArrow.tipo === 'zigzag' && !matchedPlayer
+        ? targetFrame.jugadores.filter((p) => activePlayerIds.has(p.id))
+        : targetFrame.jugadores;
+
     const updatedPlayers = matchedPlayer
-      ? targetFrame.jugadores.some((p) => p.id === matchedPlayer!.id)
-        ? targetFrame.jugadores.map((p) =>
+      ? baseTargetPlayers.some((p) => p.id === matchedPlayer!.id)
+        ? baseTargetPlayers.map((p) =>
             p.id === matchedPlayer!.id ? { ...p, x: endX, y: endY } : p
           )
-        : [...targetFrame.jugadores, { ...matchedPlayer, x: endX, y: endY }]
-      : targetFrame.jugadores;
+        : [...baseTargetPlayers, { ...matchedPlayer, x: endX, y: endY }]
+      : baseTargetPlayers;
 
-    let updatedBalls = targetFrame.pelotas;
+    let updatedBalls =
+      baseArrow.tipo === 'zigzag' && !matchedZigzagBall
+        ? targetFrame.pelotas.filter((b) => activeBallIds.has(b.id))
+        : targetFrame.pelotas;
+
     if (matchedZigzagBall) {
       const ballDestX = matchedPlayer
         ? clampNormX(endX + (matchedZigzagBall.x - matchedPlayer.x))
@@ -338,14 +354,14 @@ export function applySmartArrowToBoardState(
       const ballDestY = matchedPlayer
         ? clampNormY(endY + (matchedZigzagBall.y - matchedPlayer.y))
         : endY;
-      updatedBalls = targetFrame.pelotas.some((b) => b.id === matchedZigzagBall!.id)
-        ? targetFrame.pelotas.map((b) =>
+      updatedBalls = updatedBalls.some((b) => b.id === matchedZigzagBall!.id)
+        ? updatedBalls.map((b) =>
             b.id === matchedZigzagBall!.id
               ? { ...b, x: ballDestX, y: ballDestY, anchored: false }
               : b
           )
         : [
-            ...targetFrame.pelotas,
+            ...updatedBalls,
             { ...matchedZigzagBall, x: ballDestX, y: ballDestY, anchored: false },
           ];
     }

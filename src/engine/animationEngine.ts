@@ -116,7 +116,7 @@ export function getFrameTransitionDurationMs(
   return getTransitionDurationMs(speed);
 }
 
-const ZIGZAG_LINK_RADIUS = 12;
+const ZIGZAG_LINK_RADIUS = 7.5;
 
 /**
  * Matches a moving player or ball `(from -> to)` to a `'zigzag'` arrow in `fromArrows`
@@ -949,10 +949,17 @@ export function removeTeamFromBoardState(
   if (removedPlayers.length === 0) {
     return { nextState: state, removedPlayers: [], frameId: active.id };
   }
-  const nextState = updateFrameAt(state, state.activeFrameIndex, (frame) => ({
-    ...frame,
-    jugadores: frame.jugadores.filter((p) => p.equipo !== team),
-  }));
+  const nextState = {
+    ...state,
+    frames: state.frames.map((frame, idx) =>
+      idx >= state.activeFrameIndex
+        ? {
+            ...frame,
+            jugadores: frame.jugadores.filter((p) => p.equipo !== team),
+          }
+        : frame
+    ),
+  };
   return { nextState, removedPlayers, frameId: active.id };
 }
 

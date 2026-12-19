@@ -568,6 +568,7 @@ export function sanitizeExerciseResponse(
   context?: {
     prompt?: string;
     baseBoardSnapshot?: CompactBoardSnapshot | null;
+    hasVisualInput?: boolean;
   }
 ): GeminiExerciseResponse {
   const met = raw.metodologia || ({} as GeminiExerciseResponse['metodologia']);
@@ -791,6 +792,12 @@ export function sanitizeExerciseResponse(
         baseInheritance: buildBaseInheritanceFromScenario(baseScen),
       };
     }
+    if (idx === 0 && context?.hasVisualInput) {
+      return {
+        ...esc,
+        basePrompt: cleanBasePrompt ? `__VISION_SOURCE__ ${cleanBasePrompt}` : '__VISION_SOURCE__',
+      };
+    }
     return esc;
   });
 
@@ -944,6 +951,9 @@ export async function generateTacticalExercise(
     return sanitizeExerciseResponse(exercise, input.allowedEquipmentTypes, {
       prompt: input.prompt,
       baseBoardSnapshot: input.baseBoardSnapshot,
+      hasVisualInput: Boolean(
+        input.uploadedImage || input.uploadedVideo || input.uploadedVideoFrames?.length
+      ),
     });
   } catch (err) {
     if (err instanceof QuotaExceededError) {

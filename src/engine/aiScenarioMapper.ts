@@ -120,6 +120,8 @@ import {
   normalizeElevenVsElevenDuelFrames,
   normalizeHalfPitchDuelFrames,
   normalizeNineVsNineDuelFrames,
+  orientMovableGoalsTowardCenter,
+  reanchorAndPruneOrphanArrowsOnFrames,
   resolveExpectedLaneForDorsal,
   resolveF9StructureKindFromCode,
   resolveHalfPitchSquadFormat,
@@ -1014,6 +1016,211 @@ export function enforceHalfPitchPressingOutsideBox(
   });
 }
 
+const VISION_SOURCE_MARKER = '__VISION_SOURCE__';
+
+function parseExplicitGridDimsFromPrompt(
+  prompt?: string
+): { cols: number; rows: number } | null {
+  const raw = (prompt || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return null;
+
+  const hasGridWord =
+    /\b(?:emparrillado|grilla|cuadricula|cuadrantes?|zonas?|celdas?|cuadros?)\b/.test(raw);
+  const explicitRowsCols = raw.match(
+    /(?<!\d)([1-6])\s*filas?\s*(?:[x×]|por)\s*([1-6])\s*columnas?(?!\d)/
+  );
+  if (explicitRowsCols) {
+    const rows = Math.max(1, Math.min(6, parseInt(explicitRowsCols[1], 10)));
+    const cols = Math.max(1, Math.min(6, parseInt(explicitRowsCols[2], 10)));
+    if (rows * cols >= 4) return { cols, rows };
+  }
+  const explicitColsRows = raw.match(
+    /(?<!\d)([1-6])\s*columnas?\s*(?:[x×]|por)\s*([1-6])\s*filas?(?!\d)/
+  );
+  if (explicitColsRows) {
+    const cols = Math.max(1, Math.min(6, parseInt(explicitColsRows[1], 10)));
+    const rows = Math.max(1, Math.min(6, parseInt(explicitColsRows[2], 10)));
+    if (rows * cols >= 4) return { cols, rows };
+  }
+  const dimMatch = raw.match(/(?<!\d)([1-6])\s*[x×]\s*([1-6])(?!\d)/);
+  if (dimMatch && (hasGridWord || parseInt(dimMatch[1], 10) * parseInt(dimMatch[2], 10) >= 4)) {
+    const cols = Math.max(1, Math.min(6, parseInt(dimMatch[1], 10)));
+    const rows = Math.max(1, Math.min(6, parseInt(dimMatch[2], 10)));
+    if (rows * cols >= 4) return { cols, rows };
+  }
+  const countMatch = raw.match(
+    /\b(4|6|8|9|12|cuatro|seis|ocho|nueve|doce)\s+(?:cuadrantes?|zonas?|celdas?)\b/
+  );
+  if (countMatch && hasGridWord) {
+    const tok = countMatch[1];
+    if (tok === '12' || tok === 'doce') return { cols: 4, rows: 3 };
+    if (tok === '9' || tok === 'nueve') return { cols: 3, rows: 3 };
+    if (tok === '8' || tok === 'ocho') return { cols: 4, rows: 2 };
+    if (tok === '6' || tok === 'seis') return { cols: 3, rows: 2 };
+    if (tok === '4' || tok === 'cuatro') return { cols: 2, rows: 2 };
+  }
+  return null;
+}
+
+/**
+ * Overlays or normalizes an explicit N×M emparrillado/grid (e.g. 4x3 = 12 zones, 5x4 markers)
+ * on a Vision-sourced Base scenario WITHOUT moving, dropping, or altering any digitized player.
+ */
+function applyExplicitVisionGridOverlayIfRequested(
+  frames: AnimationFrame[],
+  equipment: PitchEquipment[],
+  prompt: string,
+  matrix: PitchSurfaceMatrix,
+  allowedSet: Set<EquipmentType> | null
+): { frames: AnimationFrame[]; equipment: PitchEquipment[] } {
+  const dims = parseExplicitGridDimsFromPrompt(prompt);
+  if (!dims || frames.length === 0) return { frames, equipment };
+  const { cols, rows } = dims;
+
+  // Check if existing structural grid lines already match cols × rows
+  const f0Lines = (frames[0]?.flechas || []).filter(
+    (a) => a.tipo === 'linea_discontinua' || a.tipo === 'linea_continua'
+  );
+  const existingVerts = f0Lines.filter(
+    (a) => Math.abs(a.x1 - a.x2) <= 2.2 && Math.abs(a.y2 - a.y1) >= 15
+  );
+  const existingHorizs = f0Lines.filter(
+    (a) => Math.abs(a.y1 - a.y2) <= 2.2 && Math.abs(a.x2 - a.x1) >= 15
+  );
+  const matchesExistingGrid =
+    (existingVerts.length === cols - 1 || existingVerts.length === cols + 1) &&
+    (existingHorizs.length === rows - 1 || existingHorizs.length === rows + 1);
+  if (matchesExistingGrid) {
+    return { frames, equipment };
+  }
+
+  // Infer grid bounds from existing cones/platos or zones if spanning a realistic grid,
+  // otherwise use a clean centered inset inside innerSafe leaving room for exterior players.
+  const s = matrix.innerSafe;
+  const W = s.maxX - s.minX;
+  const H = s.maxY - s.minY;
+  let gx1 = s.minX + W * 0.12;
+  let gx2 = s.maxX - W * 0.12;
+  let gy1 = s.minY + H * 0.14;
+  let gy2 = s.maxY - H * 0.14;
+
+  const markers = equipment.filter((eq) => eq.tipo === 'cono' || eq.tipo === 'plato');
+  if (markers.length >= 4) {
+    const mx1 = Math.min(...markers.map((m) => m.x));
+    const mx2 = Math.max(...markers.map((m) => m.x));
+    const my1 = Math.min(...markers.map((m) => m.y));
+    const my2 = Math.max(...markers.map((m) => m.y));
+    if (mx2 - mx1 >= 24 && my2 - my1 >= 20) {
+      gx1 = mx1;
+      gx2 = mx2;
+      gy1 = my1;
+      gy2 = my2;
+    }
+  } else if (frames[0]?.zonas?.length) {
+    const z0 = frames[0].zonas[0];
+    if (z0.width >= 24 && z0.height >= 20) {
+      gx1 = z0.x;
+      gx2 = z0.x + z0.width;
+      gy1 = z0.y;
+      gy2 = z0.y + z0.height;
+    }
+  }
+
+  const gW = gx2 - gx1;
+  const gH = gy2 - gy1;
+
+  // Replace stale grid cones/platos with exact (cols+1) × (rows+1) intersection markers (4 corner cones + platos)
+  const keptEq = equipment.filter((eq) => eq.tipo !== 'cono' && eq.tipo !== 'plato');
+  const nextEquipment: PitchEquipment[] = [...keptEq];
+  const allowCones = allowedSet === null || allowedSet.has('cono');
+  const allowPlatos = allowedSet === null || allowedSet.has('plato');
+  for (let r = 0; r <= rows; r++) {
+    const y = round2(gy1 + (r / rows) * gH);
+    for (let c = 0; c <= cols; c++) {
+      const x = round2(gx1 + (c / cols) * gW);
+      const isCorner = (r === 0 || r === rows) && (c === 0 || c === cols);
+      if (isCorner && allowCones) {
+        nextEquipment.push({
+          id: `ai-vgrid-cone-${r}-${c}`,
+          tipo: 'cono',
+          x,
+          y,
+          color: '#f97316',
+          rotation: 0,
+          scale: 0.8,
+        });
+      } else if (allowPlatos || allowCones) {
+        nextEquipment.push({
+          id: `ai-vgrid-marker-${r}-${c}`,
+          tipo: allowPlatos ? 'plato' : 'cono',
+          x,
+          y,
+          color: allowPlatos ? '#facc15' : '#f97316',
+          rotation: 0,
+          scale: allowPlatos ? 0.6 : 0.72,
+        });
+      }
+    }
+  }
+
+  // Replace stale wrong-dimension grid lines on every frame while preserving ALL players, balls, and tactical arrows
+  const nextFrames: AnimationFrame[] = frames.map((fg, fIdx) => {
+    const nonGridArrows = fg.flechas.filter(
+      (a) => !(a.tipo === 'linea_discontinua' || a.tipo === 'linea_continua')
+    );
+    const gridLines: PitchArrow[] = [];
+    for (let c = 1; c < cols; c++) {
+      const x = round2(gx1 + (c / cols) * gW);
+      gridLines.push({
+        id: `ai-vgrid-v-${fIdx}-${c}`,
+        tipo: 'linea_discontinua',
+        x1: x,
+        y1: round2(gy1),
+        x2: x,
+        y2: round2(gy2),
+        color: '#facc15',
+      });
+    }
+    for (let r = 1; r < rows; r++) {
+      const y = round2(gy1 + (r / rows) * gH);
+      gridLines.push({
+        id: `ai-vgrid-h-${fIdx}-${r}`,
+        tipo: 'linea_discontinua',
+        x1: round2(gx1),
+        y1: y,
+        x2: round2(gx2),
+        y2: y,
+        color: '#facc15',
+      });
+    }
+    const outerZone: PitchZone = {
+      id: `ai-vgrid-zone-${fIdx}`,
+      forma: 'rect',
+      x: round2(gx1),
+      y: round2(gy1),
+      width: round2(gW),
+      height: round2(gH),
+      color: '#facc15',
+      fillColor: '#facc15',
+      strokeColor: '#facc15',
+      fillOpacity: 0.05,
+      strokeStyle: 'dashed',
+    };
+    return {
+      ...fg,
+      flechas: [...gridLines, ...nonGridArrows],
+      zonas: [outerZone],
+    };
+  });
+
+  return { frames: nextFrames, equipment: nextEquipment };
+}
+
 /**
  * Compiles an AI-generated scenario into a spatially exact, surface-projected,
  * inventory-compliant BoardState with zero fixed-goal duplication and dynamic
@@ -1066,14 +1273,31 @@ export function compileAiScenarioToBoardState(
       );
     }
     const lockedMatrix = getPitchSurfaceMatrix(lockedBoard.pitchMode, Boolean(lockedBoard.isPitchFlipped));
+    const framesBeforeSpatial = lockedBoard.frames.map((fg) => ({
+      ...fg,
+      jugadores: fg.jugadores.map((p) => ({ ...p })),
+      flechas: fg.flechas.map((a) => ({ ...a })),
+    }));
+    const spatialFrames = enforcePolygonSpatialDirectivesOnFrames(
+      lockedBoard.frames,
+      lockedBoard.equipment,
+      lockedPrompt,
+      lockedMatrix.innerSafe
+    );
+    const orientedEquipment = orientMovableGoalsTowardCenter(
+      lockedBoard.equipment,
+      spatialFrames
+    );
+    const cleanedFrames = reanchorAndPruneOrphanArrowsOnFrames(
+      framesBeforeSpatial,
+      spatialFrames,
+      orientedEquipment,
+      lockedMatrix.fixedGoals
+    );
     lockedBoard = {
       ...lockedBoard,
-      frames: enforcePolygonSpatialDirectivesOnFrames(
-        lockedBoard.frames,
-        lockedBoard.equipment,
-        lockedPrompt,
-        lockedMatrix.innerSafe
-      ),
+      equipment: orientedEquipment,
+      frames: cleanedFrames,
     };
     return sanitizeBoardState(lockedBoard);
   }
@@ -1089,8 +1313,27 @@ export function compileAiScenarioToBoardState(
           : `${optPrompt} ${scenPrompt}`
       : optPrompt || scenPrompt;
 
-  const variantRondoSpec = parseRondoRequest(primaryUserPrompt);
-  const baseRondoSpec = scenario.basePrompt ? parseRondoRequest(scenario.basePrompt) : null;
+  const rawBasePrompt = typeof scenario.basePrompt === 'string' ? scenario.basePrompt.trim() : '';
+  const hasVisionBaseMarker = rawBasePrompt.startsWith(VISION_SOURCE_MARKER);
+  const cleanScenarioBasePrompt = hasVisionBaseMarker
+    ? rawBasePrompt.slice(VISION_SOURCE_MARKER.length).trim()
+    : rawBasePrompt;
+  const hasRawDigitizedPlayers =
+    Array.isArray(scenario.fotogramas) &&
+    (scenario.fotogramas[0]?.jugadores?.length ?? 0) >= 2;
+  const promptIndicatesVisualRecreation =
+    /\b(?:recrea\w*|calca\w*|replica\w*|digitaliza\w*|copia\w*\s+exact\w*|esta\s+imagen|esta\s+foto|este\s+dibujo|este\s+video|este\s+emparrillado)\b/i.test(
+      primaryUserPrompt
+    );
+  const isVisionBaseScenario =
+    !scenario.baseInheritance &&
+    (hasVisionBaseMarker || (hasRawDigitizedPlayers && promptIndicatesVisualRecreation));
+
+  const variantRondoSpec = isVisionBaseScenario ? null : parseRondoRequest(primaryUserPrompt);
+  const baseRondoSpec =
+    !isVisionBaseScenario && cleanScenarioBasePrompt
+      ? parseRondoRequest(cleanScenarioBasePrompt)
+      : null;
   let rondoSpec: RondoSpec | null =
     baseRondoSpec && variantRondoSpec
       ? mergeVariantRondoSpecWithBase(baseRondoSpec, variantRondoSpec)
@@ -1098,8 +1341,8 @@ export function compileAiScenarioToBoardState(
 
   // If a variant inherits from a rondo base without repeating "rondo" in its own title/description,
   // merge the base prompt + variant prompt so the variant stays strictly additive over the base rondo.
-  if (!rondoSpec && baseRondoSpec && primaryUserPrompt) {
-    const combinedParsed = parseRondoRequest(`${scenario.basePrompt} ${primaryUserPrompt}`);
+  if (!isVisionBaseScenario && !rondoSpec && baseRondoSpec && primaryUserPrompt) {
+    const combinedParsed = parseRondoRequest(`${cleanScenarioBasePrompt} ${primaryUserPrompt}`);
     if (combinedParsed) {
       rondoSpec = mergeVariantRondoSpecWithBase(baseRondoSpec, combinedParsed);
     }
@@ -1620,15 +1863,17 @@ export function compileAiScenarioToBoardState(
         ...frame,
         durationMs: computeDisplacementPacingMs(frame, arr[idx + 1], arr[idx - 1]),
       }))
-    : enforceTacticalMatrixOnFrames(preMatrixFrames, {
-        pitchMode,
-        isPitchFlipped,
-        tacticalPrompt: effectiveMatrixPrompt,
-        halfSurface,
-        rivalCountCap: explicitRivalCap,
-        forbidAutoFillRivals:
-          antiConstraints.forbidAutoFillRivals || Boolean(matchedModelPattern && explicitRivalCap !== null),
-      });
+    : isVisionBaseScenario
+      ? preMatrixFrames
+      : enforceTacticalMatrixOnFrames(preMatrixFrames, {
+          pitchMode,
+          isPitchFlipped,
+          tacticalPrompt: effectiveMatrixPrompt,
+          halfSurface,
+          rivalCountCap: explicitRivalCap,
+          forbidAutoFillRivals:
+            antiConstraints.forbidAutoFillRivals || Boolean(matchedModelPattern && explicitRivalCap !== null),
+        });
 
   // Enforce explicit "sin comodines" / "0 comodines" negation strictly across all frames
   const forbidsJokers =
@@ -1677,7 +1922,7 @@ export function compileAiScenarioToBoardState(
 
   // Universal Half-Pitch Real-Goal Alignment (smooth & 5-lane half-pitch across F11/F9/F7/F5)
   let finalEquipment = equipment;
-  if (!rondoBuild && isHalfOrAreaMode(pitchMode)) {
+  if (!rondoBuild && !isVisionBaseScenario && isHalfOrAreaMode(pitchMode)) {
     const aligned = alignHalfPitchEntitiesToRealGoal(safeFrames, equipment, {
       pitchMode,
       isPitchFlipped,
@@ -1692,7 +1937,27 @@ export function compileAiScenarioToBoardState(
     finalEquipment = aligned.equipment;
   }
 
-  if (!rondoBuild) {
+  // Vision-sourced Base: overlay exact N×M emparrillado/grid when explicitly requested (e.g. 4x3 = 12 zonas)
+  // without touching any digitized player counts or exterior coordinates.
+  if (isVisionBaseScenario) {
+    const visionGrid = applyExplicitVisionGridOverlayIfRequested(
+      safeFrames,
+      finalEquipment,
+      primaryUserPrompt || effectiveMatrixPrompt,
+      matrix,
+      allowedSet
+    );
+    safeFrames = visionGrid.frames;
+    finalEquipment = visionGrid.equipment;
+  }
+
+  const framesBeforePostSpatial = safeFrames.map((fg) => ({
+    ...fg,
+    jugadores: fg.jugadores.map((p) => ({ ...p })),
+    flechas: fg.flechas.map((a) => ({ ...a })),
+  }));
+
+  if (!rondoBuild && !isVisionBaseScenario) {
     safeFrames = enforcePolygonSpatialDirectivesOnFrames(
       safeFrames,
       finalEquipment,
@@ -1730,6 +1995,25 @@ export function compileAiScenarioToBoardState(
       compiledBoard,
       primaryUserPrompt || effectiveMatrixPrompt
     );
+  }
+
+  // Always orient movable goals strictly inward toward the rondo/play centroid
+  compiledBoard = {
+    ...compiledBoard,
+    equipment: orientMovableGoalsTowardCenter(compiledBoard.equipment, compiledBoard.frames),
+  };
+
+  // Re-anchor pass/curve arrows after spatial/inheritance relocations and prune any orphan arrows
+  if (!isVisionBaseScenario) {
+    compiledBoard = {
+      ...compiledBoard,
+      frames: reanchorAndPruneOrphanArrowsOnFrames(
+        framesBeforePostSpatial,
+        compiledBoard.frames,
+        compiledBoard.equipment,
+        matrix.fixedGoals
+      ),
+    };
   }
 
   return sanitizeBoardState(compiledBoard);
