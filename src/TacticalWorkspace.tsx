@@ -1598,6 +1598,11 @@ export function TacticalWorkspace() {
     );
   }, [boardState, stopPlayback]);
 
+  const handleEnterVariantEditMode = useCallback(() => {
+    stopPlayback();
+    setToolMode('mover');
+  }, [stopPlayback]);
+
   // Direct Voice Token Synthesis to Board (Directive 7)
   const handleApplyVoiceTactics = useCallback(
     (parsed: ParsedVoiceTactics) => {
@@ -2660,6 +2665,7 @@ export function TacticalWorkspace() {
               onResultGenerated={setLastAiResult}
               onAnchoredScenarioChange={setCurrentAnchoredScenario}
               onModalityChange={setActiveModality}
+              onEnterVariantEditMode={handleEnterVariantEditMode}
               projectResetKey={projectResetKey}
               externalProgression={restoredProgression}
               externalPromptDraft={tourSamplePrompt}

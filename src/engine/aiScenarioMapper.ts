@@ -110,6 +110,7 @@ import {
   detectTacticalStructureFromPrompt,
   enforceAdditiveBoardInheritance,
   enforceExteriorClearanceFromConesAndGoals,
+  enforceFinishingShotOnLastFrame,
   enforcePolygonSpatialDirectivesOnFrames,
   extractReferencePolygon,
   getTacticalLaneForY,
@@ -124,10 +125,12 @@ import {
   normalizeNineVsNineDuelFrames,
   orientMovableGoalsTowardCenter,
   reanchorAndPruneOrphanArrowsOnFrames,
+  requiresFinishingShot,
   resolveExpectedLaneForDorsal,
   resolveF9StructureKindFromCode,
   resolveHalfPitchSquadFormat,
   sanitizeAiPlayerName,
+  sanitizeLinearDuelDefenders,
   validateTacticalFrames,
 } from './tacticalValidationLayer';
 
@@ -155,6 +158,7 @@ export {
   detectTacticalStructureFromPrompt,
   enforceAdditiveBoardInheritance,
   enforceExteriorClearanceFromConesAndGoals,
+  enforceFinishingShotOnLastFrame,
   enforcePolygonSpatialDirectivesOnFrames,
   extractReferencePolygon,
   getTacticalLaneForY,
@@ -163,6 +167,8 @@ export {
   isElevenVsElevenDuelFrames,
   isNineVsNineDuelFrames,
   isPointInPolygon,
+  requiresFinishingShot,
+  sanitizeLinearDuelDefenders,
   isTeamAAttackingLeft,
   normalizeElevenVsElevenDuelFrames,
   normalizeNineVsNineDuelFrames,
@@ -1302,10 +1308,23 @@ export function compileAiScenarioToBoardState(
       orientedEquipment,
       lockedMatrix.fixedGoals
     );
+    const sanitizedDuelFrames = sanitizeLinearDuelDefenders(
+      cleanedFrames,
+      orientedEquipment,
+      lockedMatrix.fixedGoals,
+      lockedPrompt
+    );
+    const finalLockedFrames = enforceFinishingShotOnLastFrame(
+      sanitizedDuelFrames,
+      orientedEquipment,
+      lockedMatrix.fixedGoals,
+      lockedPrompt,
+      Boolean(lockedBoard.isPitchFlipped)
+    );
     lockedBoard = {
       ...lockedBoard,
       equipment: orientedEquipment,
-      frames: cleanedFrames,
+      frames: finalLockedFrames,
     };
     return sanitizeBoardState(lockedBoard);
   }
@@ -2050,14 +2069,28 @@ export function compileAiScenarioToBoardState(
 
   // Re-anchor pass/curve arrows after spatial/inheritance relocations and prune any orphan arrows
   if (!isVisionBaseScenario) {
+    const reanchoredFrames = reanchorAndPruneOrphanArrowsOnFrames(
+      framesBeforePostSpatial,
+      compiledBoard.frames,
+      compiledBoard.equipment,
+      matrix.fixedGoals
+    );
+    const duelSanitizedFrames = sanitizeLinearDuelDefenders(
+      reanchoredFrames,
+      compiledBoard.equipment,
+      matrix.fixedGoals,
+      primaryUserPrompt || effectiveMatrixPrompt
+    );
+    const shotEnforcedFrames = enforceFinishingShotOnLastFrame(
+      duelSanitizedFrames,
+      compiledBoard.equipment,
+      matrix.fixedGoals,
+      primaryUserPrompt || effectiveMatrixPrompt,
+      isPitchFlipped
+    );
     compiledBoard = {
       ...compiledBoard,
-      frames: reanchorAndPruneOrphanArrowsOnFrames(
-        framesBeforePostSpatial,
-        compiledBoard.frames,
-        compiledBoard.equipment,
-        matrix.fixedGoals
-      ),
+      frames: shotEnforcedFrames,
     };
   }
 

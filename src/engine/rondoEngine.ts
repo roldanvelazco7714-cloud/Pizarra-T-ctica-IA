@@ -22,6 +22,7 @@ import {
   getPolygonEdges,
   isPointInPolygon,
   projectPointStrictlyInsidePolygon,
+  requiresFinishingShot,
   resolveInteriorPolygonPositions,
   sanitizeAiPlayerName,
 } from './tacticalValidationLayer';
@@ -796,9 +797,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
 
   const pressureRotation = /(presion|presiona|pierde|pierden|recuper)/.test(raw);
   const finalization =
-    /(finaliz|definicion|definir|al\s+arco|a\s+gol|remate|rematar|terminar\s+(?:en|con)\s+(?:gol|arco))/.test(
-      raw
-    );
+    requiresFinishingShot(raw) ||
+    /(al\s+arco|a\s+gol|terminar\s+(?:en|con)\s+(?:gol|arco))/.test(raw);
 
   const rawFullPitchWord = /\b(?:cancha\s+completa|campo\s+completo|campo\s+entero)\b/.test(raw);
   const pitchHint: 'f11' | 'f9' | null = /cancha\s*(?:de\s*)?11\b|futbol\s*11|\bf11\b/.test(raw)

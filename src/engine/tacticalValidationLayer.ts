@@ -4003,7 +4003,7 @@ export function reanchorAndPruneOrphanArrowsOnFrames(
         const dCur = curEndP ? Math.hypot(curEndP.x - arr.x2, curEndP.y - arr.y2) : Infinity;
         const endP = dNext <= dCur + 0.5 && nextEndP ? nextEndP : curEndP;
 
-        const nearGoal = goalTargets.find((g) => Math.hypot(g.x - arr.x2, g.y - arr.y2) <= 5.5);
+        const nearGoal = goalTargets.find((g) => Math.hypot(g.x - arr.x2, g.y - arr.y2) <= 6.8);
 
         if (!endP && !nearGoal) {
           // Orphan pass arrow pointing into empty space -> discard cleanly!
@@ -4480,7 +4480,20 @@ export function enforceAdditiveScenarioInheritance(
   );
 
   const effectiveVariantFrames =
-    variantFrames.length > 0 ? variantFrames : baseFrames.map((bf) => ({ ...bf }));
+    variantFrames.length > 0
+      ? variantFrames.length < baseFrames.length
+        ? [
+            ...variantFrames,
+            ...baseFrames.slice(variantFrames.length).map((bf, extraIdx) => ({
+              ...bf,
+              paso: variantFrames.length + extraIdx + 1,
+              jugadores: (bf.jugadores || []).map((p) => ({ ...p })),
+              pelotas: (bf.pelotas || []).map((b) => ({ ...b })),
+              flechas: (bf.flechas || []).map((a) => ({ ...a })),
+            })),
+          ]
+        : variantFrames
+      : baseFrames.map((bf) => ({ ...bf }));
 
   const mergedFrames = effectiveVariantFrames.map((vFrame, fIdx) => {
     const bFrame = baseFrames[Math.min(fIdx, baseFrames.length - 1)] ?? baseFrames[0];
@@ -4787,4 +4800,377 @@ export function enforceAdditiveBoardInheritance(
     equipment: nextEquipment,
     frames: nextFrames,
   };
+}
+
+/**
+ * Recognizes explicit finishing / shot-on-goal intent across the mandatory Spanish coaching vocabulary:
+ * finalización/finalizar, definición/definir, remate/rematar, disparo/disparar,
+ * tiro al arco/tiro, patear/patear al arco, chutar, gol.
+ */
+export function requiresFinishingShot(promptText?: string): boolean {
+  const norm = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!norm) return false;
+  return (
+    /\b(?:finalizacion|finaliz(?:ar|a|an|ando|o)|definicion|defin(?:ir|e|en|iendo)|remat(?:e|es|ar|a|an|ando)|dispar(?:o|os|ar|a|an|ando)|tiro\s+al\s+arco|tiros?(?!\s+de\s+esquina)|pate(?:ar|a|an|ando|o)(?:\s+al\s+arco)?|chut(?:ar|a|an|ando|e|o)|gol(?:es)?|a\s+gol)\b/.test(
+      norm
+    )
+  );
+}
+
+interface ResolvedGoalMouthTarget {
+  goalX: number;
+  goalY: number;
+  netX: number;
+  netY: number;
+  isFixed: boolean;
+}
+
+function collectGoalMouthTargets(
+  equipment: ReadonlyArray<PitchEquipment>,
+  fixedGoalAnchors?: ReadonlyArray<{ lineX: number; yMin: number; yMax: number }>
+): ResolvedGoalMouthTarget[] {
+  const targets: ResolvedGoalMouthTarget[] = [];
+
+  for (const eq of equipment) {
+    if (eq.tipo !== 'arco') continue;
+    const rotDeg = typeof eq.rotation === 'number' && Number.isFinite(eq.rotation) ? eq.rotation : 90;
+    const rad = (rotDeg * Math.PI) / 180;
+    // Opening unit vector is (-sin(rad), cos(rad)); net interior is opposite: (+sin(rad), -cos(rad))
+    const netDx = Math.sin(rad);
+    const netDy = -Math.cos(rad);
+    targets.push({
+      goalX: eq.x,
+      goalY: eq.y,
+      netX: clampCoordinate(eq.x + netDx * 1.8, 0.8, 99.2),
+      netY: clampCoordinate(eq.y + netDy * 1.8, 2.0, 98.0),
+      isFixed: false,
+    });
+  }
+
+  for (const fg of fixedGoalAnchors || []) {
+    const cy = clampCoordinate((fg.yMin + fg.yMax) / 2, 10, 90);
+    const netX = fg.lineX >= 50 ? clampCoordinate(fg.lineX + 1.8, 1.0, 99.2) : clampCoordinate(fg.lineX - 1.8, 0.8, 99.0);
+    targets.push({
+      goalX: fg.lineX,
+      goalY: cy,
+      netX,
+      netY: cy,
+      isFixed: true,
+    });
+  }
+
+  return targets;
+}
+
+/**
+ * Guarantees that when the prompt requests a finishing shot (`requiresFinishingShot`)
+ * and at least one fixed or movable goal exists in the scene, the LAST step includes
+ * a clear ball vector finishing inside the goal mouth (crossing the goal line),
+ * preventing the ball from stopping in front of a defender or flying away from goal.
+ */
+export function enforceFinishingShotOnLastFrame(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  fixedGoalAnchors?: ReadonlyArray<{ lineX: number; yMin: number; yMax: number }>,
+  promptText?: string,
+  isPitchFlipped?: boolean
+): AnimationFrame[] {
+  if (!requiresFinishingShot(promptText) || frames.length === 0) {
+    return frames as AnimationFrame[];
+  }
+
+  const goalTargets = collectGoalMouthTargets(equipment, fixedGoalAnchors);
+  if (goalTargets.length === 0) {
+    return frames as AnimationFrame[];
+  }
+
+  const lastIdx = frames.length - 1;
+  const lastFrame = frames[lastIdx];
+  const prevFrame = lastIdx > 0 ? frames[lastIdx - 1] : null;
+  const attackers = lastFrame.jugadores.filter((p) => p.equipo === 'A' && p.dorsal !== 1);
+  const candidateShooters =
+    attackers.length > 0
+      ? attackers
+      : lastFrame.jugadores.filter((p) => p.equipo === 'A' || p.equipo === 'neutral');
+  if (candidateShooters.length === 0) {
+    return frames as AnimationFrame[];
+  }
+
+  // Prefer movable goals when present near play; otherwise attack the regulation goal matching pitch orientation
+  const movableGoals = goalTargets.filter((g) => !g.isFixed);
+  let targetGoal: ResolvedGoalMouthTarget;
+  if (movableGoals.length > 0) {
+    const refBall = lastFrame.pelotas[0] ?? prevFrame?.pelotas[0] ?? candidateShooters[0];
+    targetGoal = movableGoals.reduce((best, cur) =>
+      Math.hypot(cur.goalX - refBall.x, cur.goalY - refBall.y) <
+      Math.hypot(best.goalX - refBall.x, best.goalY - refBall.y)
+        ? cur
+        : best
+    );
+  } else if (goalTargets.length >= 2) {
+    targetGoal = isPitchFlipped
+      ? goalTargets.reduce((a, b) => (a.goalX < b.goalX ? a : b))
+      : goalTargets.reduce((a, b) => (a.goalX > b.goalX ? a : b));
+  } else {
+    targetGoal = goalTargets[0];
+  }
+
+  // Pick the shooter: attacker closest to the target goal (or to the ball on the previous/last frame)
+  const shooter = candidateShooters.reduce((best, cur) => {
+    const dCur = Math.hypot(cur.x - targetGoal.goalX, cur.y - targetGoal.goalY);
+    const dBest = Math.hypot(best.x - targetGoal.goalX, best.y - targetGoal.goalY);
+    return dCur < dBest ? cur : best;
+  });
+
+  // Check if a valid finishing arrow into the goal mouth already exists on the last frame
+  const hasValidShotArrow = lastFrame.flechas.some((arr) => {
+    if (arr.tipo !== 'pase' && arr.tipo !== 'curva_flecha') return false;
+    const endsInGoalMouth = Math.hypot(arr.x2 - targetGoal.netX, arr.y2 - targetGoal.netY) <= 3.6;
+    const startsTowardGoal =
+      Math.hypot(arr.x1 - targetGoal.netX, arr.y1 - targetGoal.netY) >
+      Math.hypot(arr.x2 - targetGoal.netX, arr.y2 - targetGoal.netY) + 2.0;
+    return endsInGoalMouth && startsTowardGoal;
+  });
+
+  const shotOriginX = Number(shooter.x.toFixed(2));
+  const shotOriginY = Number(shooter.y.toFixed(2));
+  const shotEndX = Number(targetGoal.netX.toFixed(2));
+  const shotEndY = Number(targetGoal.netY.toFixed(2));
+
+  // Filter out contradictory/backward ball pass arrows from the shooter on the last frame
+  const cleanedArrows = hasValidShotArrow
+    ? lastFrame.flechas
+    : lastFrame.flechas.filter((arr) => {
+        if (arr.tipo !== 'pase' && arr.tipo !== 'curva_flecha') return true;
+        const fromShooter = Math.hypot(arr.x1 - shotOriginX, arr.y1 - shotOriginY) <= 6.5;
+        if (!fromShooter) return true;
+        const distStartToGoal = Math.hypot(arr.x1 - targetGoal.goalX, arr.y1 - targetGoal.goalY);
+        const distEndToGoal = Math.hypot(arr.x2 - targetGoal.goalX, arr.y2 - targetGoal.goalY);
+        // Keep only if it progresses cleanly into the goal
+        return distEndToGoal < distStartToGoal - 1.5 && Math.hypot(arr.x2 - shotEndX, arr.y2 - shotEndY) <= 4.0;
+      });
+
+  const nextArrows = hasValidShotArrow
+    ? cleanedArrows
+    : [
+        ...cleanedArrows,
+        {
+          id: `arr-finish-shot-${lastFrame.paso}`,
+          tipo: 'pase' as const,
+          x1: shotOriginX,
+          y1: shotOriginY,
+          x2: shotEndX,
+          y2: shotEndY,
+          color: '#facc15',
+          trajectory: 'raso' as const,
+        },
+      ];
+
+  // Ensure the ball on the last frame crosses the goal line into the mouth (when >= 2 frames)
+  const nextPelotas =
+    frames.length >= 2
+      ? lastFrame.pelotas.length > 0
+        ? lastFrame.pelotas.map((b, bi) =>
+            bi === 0 ? { ...b, x: shotEndX, y: shotEndY } : b
+          )
+        : [{ id: 'ai-ball-0', x: shotEndX, y: shotEndY }]
+      : lastFrame.pelotas.length > 0
+        ? lastFrame.pelotas
+        : [{ id: 'ai-ball-0', x: shotOriginX, y: shotOriginY }];
+
+  return frames.map((fg, idx) =>
+    idx === lastIdx
+      ? {
+          ...fg,
+          flechas: nextArrows,
+          pelotas: nextPelotas,
+        }
+      : fg
+  );
+}
+
+/**
+ * Computes two clean opposite-flank exterior joker slots (C1 above, C2 below)
+ * around the central axis of a linear drill or 1v1 duel without a closed cone polygon.
+ * Guarantees separation from the running corridor, central cones/plates, goals, and players.
+ */
+export function computeLinearDuelExteriorJokerSlots(
+  players: ReadonlyArray<{ x: number; y: number; equipo?: PitchTeamId }>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  surface: { minX: number; maxX: number; minY: number; maxY: number } = {
+    minX: 6,
+    maxX: 94,
+    minY: 7,
+    maxY: 93,
+  }
+): [PolygonPoint, PolygonPoint] {
+  const conesAndPlates = equipment.filter((e) => e.tipo === 'cono' || e.tipo === 'plato');
+  const goals = equipment.filter((e) => e.tipo === 'arco');
+  const fieldPlayers = players.filter((p) => p.equipo !== 'neutral');
+
+  // Determine the duel axis anchor X (prefer central cone/plate, else midpoint of attackers & defenders)
+  let axisX = 50;
+  let axisY = 50;
+  if (conesAndPlates.length > 0) {
+    axisX = conesAndPlates.reduce((s, e) => s + e.x, 0) / conesAndPlates.length;
+    axisY = conesAndPlates.reduce((s, e) => s + e.y, 0) / conesAndPlates.length;
+  } else if (fieldPlayers.length > 0) {
+    axisX = fieldPlayers.reduce((s, p) => s + p.x, 0) / fieldPlayers.length;
+    axisY = fieldPlayers.reduce((s, p) => s + p.y, 0) / fieldPlayers.length;
+  }
+
+  // Keep axisX well inside the play area and away from any goal mouth
+  for (const g of goals) {
+    if (Math.abs(axisX - g.x) < 12) {
+      axisX = g.x >= 50 ? Math.max(surface.minX + 12, g.x - 16) : Math.min(surface.maxX - 12, g.x + 16);
+    }
+  }
+  axisX = clampCoordinate(axisX, surface.minX + 8, surface.maxX - 8);
+
+  const allYs = [
+    ...fieldPlayers.map((p) => p.y),
+    ...conesAndPlates.map((e) => e.y),
+  ];
+  const minPlayY = allYs.length > 0 ? Math.min(...allYs) : axisY;
+  const maxPlayY = allYs.length > 0 ? Math.max(...allYs) : axisY;
+
+  const corridorHalfWidth = Math.max(15, (maxPlayY - minPlayY) / 2 + 11);
+  let topY = clampCoordinate(Math.min(minPlayY - 12, axisY - corridorHalfWidth), surface.minY + 2, Math.max(surface.minY + 4, axisY - 14));
+  let botY = clampCoordinate(Math.max(maxPlayY + 12, axisY + corridorHalfWidth), Math.min(surface.maxY - 4, axisY + 14), surface.maxY - 2);
+
+  // Fine-tune clearance from cones, goals, and players
+  const ensureClear = (pt: PolygonPoint, yDir: -1 | 1): PolygonPoint => {
+    let best = { ...pt };
+    const candidates: PolygonPoint[] = [
+      best,
+      { x: clampCoordinate(best.x - 6, surface.minX + 4, surface.maxX - 4), y: best.y },
+      { x: clampCoordinate(best.x + 6, surface.minX + 4, surface.maxX - 4), y: best.y },
+      { x: best.x, y: clampCoordinate(best.y + yDir * 5, surface.minY + 2, surface.maxY - 2) },
+    ];
+    for (const c of candidates) {
+      const clearEq = isPointClearOfConesAndGoals(c, equipment);
+      const clearPlayers = fieldPlayers.every((p) => Math.hypot(p.x - c.x, p.y - c.y) >= 8.5);
+      if (clearEq && clearPlayers) {
+        best = c;
+        break;
+      }
+    }
+    return {
+      x: clampCoordinate(best.x, surface.minX + 3, surface.maxX - 3),
+      y: clampCoordinate(best.y, surface.minY + 2, surface.maxY - 2),
+    };
+  };
+
+  topY = clampCoordinate(topY, surface.minY + 2, 42);
+  botY = clampCoordinate(botY, 58, surface.maxY - 2);
+
+  return [
+    ensureClear({ x: axisX, y: topY }, -1),
+    ensureClear({ x: axisX, y: botY }, 1),
+  ];
+}
+
+/**
+ * Sanitizes defender positioning in linear 1v1 duels so:
+ * - No Team B defender is ever placed behind a goal line / outside tactical context.
+ * - The primary defender maintains logical frontal opposition between the attacker and the goal.
+ */
+export function sanitizeLinearDuelDefenders(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  fixedGoalAnchors?: ReadonlyArray<{ lineX: number; yMin: number; yMax: number }>,
+  promptText?: string
+): AnimationFrame[] {
+  const norm = (promptText || '').toLowerCase();
+  const isOneVsOne = /\b1\s*(?:v|vs\.?|contra)\s*1\b/.test(norm);
+  if (frames.length === 0) return frames as AnimationFrame[];
+
+  const refPoly = extractReferencePolygon(equipment, frames[0]?.zonas);
+  // Only apply to linear / non-polygon duels
+  if (refPoly.length >= 3) return frames as AnimationFrame[];
+
+  const goalTargets = collectGoalMouthTargets(equipment, fixedGoalAnchors);
+  if (goalTargets.length === 0) return frames as AnimationFrame[];
+
+  const firstA = frames[0].jugadores.filter((p) => p.equipo === 'A' && p.dorsal !== 1);
+  const firstB = frames[0].jugadores.filter((p) => p.equipo === 'B' && p.dorsal !== 1);
+  if (firstA.length === 0 || firstB.length === 0) return frames as AnimationFrame[];
+  if (!isOneVsOne && firstA.length > 2) return frames as AnimationFrame[];
+
+  const primaryGoal = goalTargets.reduce((best, cur) => {
+    const a = firstA[0];
+    return Math.hypot(cur.goalX - a.x, cur.goalY - a.y) <
+      Math.hypot(best.goalX - a.x, best.goalY - a.y)
+      ? cur
+      : best;
+  });
+
+  const goalOnRight = primaryGoal.goalX >= firstA[0].x;
+
+  return frames.map((frame) => {
+    const attacker = frame.jugadores.find((p) => p.equipo === 'A' && p.dorsal !== 1);
+    if (!attacker) return frame;
+
+    let keptPrimaryDefender = false;
+    const nextPlayers: PitchPlayer[] = [];
+
+    for (const p of frame.jugadores) {
+      if (p.equipo !== 'B' || p.dorsal === 1) {
+        nextPlayers.push(p);
+        continue;
+      }
+
+      const isBehindGoal = goalOnRight
+        ? p.x >= primaryGoal.goalX - 1.5
+        : p.x <= primaryGoal.goalX + 1.5;
+
+      // In explicit 1v1, drop any stray extra Team B defender placed behind the goal
+      if (isOneVsOne && keptPrimaryDefender && isBehindGoal) {
+        continue;
+      }
+
+      if (!keptPrimaryDefender) {
+        keptPrimaryDefender = true;
+        // Ensure logical frontal opposition between attacker and goal
+        const needsFrontalFix =
+          isBehindGoal ||
+          (goalOnRight ? p.x < attacker.x - 6 : p.x > attacker.x + 6);
+        if (needsFrontalFix) {
+          const midX = clampCoordinate(
+            attacker.x + (primaryGoal.goalX - attacker.x) * 0.52,
+            8,
+            92
+          );
+          const safeX = goalOnRight
+            ? Math.min(midX, primaryGoal.goalX - 6)
+            : Math.max(midX, primaryGoal.goalX + 6);
+          const safeY = clampCoordinate(
+            attacker.y + (primaryGoal.goalY - attacker.y) * 0.5,
+            10,
+            90
+          );
+          nextPlayers.push({ ...p, x: safeX, y: safeY });
+        } else {
+          nextPlayers.push(p);
+        }
+      } else if (isBehindGoal) {
+        // Pull any additional defender strictly in front of the goal line
+        const pulledX = goalOnRight
+          ? clampCoordinate(primaryGoal.goalX - 7, 8, 92)
+          : clampCoordinate(primaryGoal.goalX + 7, 8, 92);
+        nextPlayers.push({ ...p, x: pulledX });
+      } else {
+        nextPlayers.push(p);
+      }
+    }
+
+    return {
+      ...frame,
+      jugadores: nextPlayers,
+    };
+  });
 }

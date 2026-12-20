@@ -14,7 +14,10 @@ import {
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
-import { enforceAdditiveScenarioInheritance } from '../engine/tacticalValidationLayer';
+import {
+  enforceAdditiveScenarioInheritance,
+  requiresFinishingShot,
+} from '../engine/tacticalValidationLayer';
 import {
   MIN_PLAYER_SEPARATION,
   normalizeMovableGoalRotation,
@@ -843,6 +846,10 @@ export function buildAiGeneratePayload(
   if (/(?<!\d)[2-6]\s*[x×]\s*[2-6](?!\d)|\bgrilla\b|\bcuadr[ií]cula\b/i.test(input.prompt)) {
     promptWithConstraints +=
       '\n\n[FIDELIDAD GRILLA NxM]: Respeta exactamente las N×M sub-zonas solicitadas y la cantidad de jugadores pedida por celda/zona sin colapsar en un único rondo.';
+  }
+  if (requiresFinishingShot(input.prompt)) {
+    promptWithConstraints +=
+      '\n\n[FINALIZACIÓN AL ARCO]: El entrenador pidió explícitamente finalización/disparo al arco. El último paso DEBE terminar con un vector del balón (flecha de pase/remate) cruzando la línea de gol hacia dentro de la boca del arco, nunca frenado delante del defensor ni en sentido contrario.';
   }
   return {
     prompt: promptWithConstraints,

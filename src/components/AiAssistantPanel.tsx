@@ -73,9 +73,11 @@ import { parseRondoRequest } from '../engine/rondoEngine';
 import {
   computeCleanExteriorAmplitudeSlots,
   computeInwardGoalRotation,
+  computeLinearDuelExteriorJokerSlots,
   computeParallelExteriorSlide,
   enforceExteriorClearanceFromConesAndGoals,
   extractReferencePolygon,
+  sanitizeLinearDuelDefenders,
 } from '../engine/tacticalValidationLayer';
 import {
   CoachProfileMemory,
@@ -520,10 +522,11 @@ export function buildProgressedUnlockedVariantBoard(
             varSurface,
             { amplitudeMode: true, equipment: cloned.equipment }
           )
-        : [
-            { x: centerX, y: clampVariantCoord(Math.min(minY - 7, 14), 8, 24) },
-            { x: centerX, y: clampVariantCoord(Math.max(maxY + 7, 86), 76, 92) },
-          ];
+        : computeLinearDuelExteriorJokerSlots(
+            firstFrame.jugadores.map((p) => ({ x: p.x, y: p.y, equipo: p.equipo })),
+            cloned.equipment,
+            varSurface
+          );
     let prevJ1 = baseSlots[0] ?? { x: centerX, y: 14 };
     let prevJ2 = baseSlots[1] ?? { x: centerX, y: 86 };
 
@@ -552,7 +555,12 @@ export function buildProgressedUnlockedVariantBoard(
                 preferSign: fi % 2 === 0 ? 1 : -1,
               }
             ).pt
-          : prevJ1;
+          : fi > 0
+            ? {
+                x: clampVariantCoord(prevJ1.x + (fi % 2 === 0 ? 3.2 : -3.2), 10, 90),
+                y: prevJ1.y,
+              }
+            : prevJ1;
       const pos2 =
         fi > 0 && refPoly.length >= 3
           ? computeParallelExteriorSlide(
@@ -569,7 +577,12 @@ export function buildProgressedUnlockedVariantBoard(
                 preferSign: fi % 2 === 0 ? -1 : 1,
               }
             ).pt
-          : prevJ2;
+          : fi > 0
+            ? {
+                x: clampVariantCoord(prevJ2.x + (fi % 2 === 0 ? -3.2 : 3.2), 10, 90),
+                y: prevJ2.y,
+              }
+            : prevJ2;
       prevJ1 = pos1;
       prevJ2 = pos2;
 
@@ -703,7 +716,16 @@ export function buildProgressedUnlockedVariantBoard(
     const nextDorsal = getNextFreeTeamDorsal(firstFrame.jugadores, supportTeam, cap);
 
     if (nextDorsal !== null) {
-      const startX = clampVariantCoord(supportTeam === 'A' ? minX - 6 : maxX + 6, 12, 88);
+      const goals = cloned.equipment.filter((e) => e.tipo === 'arco');
+      const rightGoal = goals.find((g) => g.x >= centerX);
+      const leftGoal = goals.find((g) => g.x < centerX);
+      let startX = clampVariantCoord(supportTeam === 'A' ? minX - 6 : maxX + 6, 12, 88);
+      if (rightGoal && startX >= rightGoal.x - 4) {
+        startX = clampVariantCoord(rightGoal.x - 10, 12, 84);
+      }
+      if (leftGoal && startX <= leftGoal.x + 4) {
+        startX = clampVariantCoord(leftGoal.x + 10, 16, 88);
+      }
       const startY = clampVariantCoord(centerY + (cycle % 2 === 0 ? -16 : 16), 14, 86);
       cloned.frames = cloned.frames.map((frame, fi) => {
         const progress = cloned.frames.length > 1 ? fi / (cloned.frames.length - 1) : 1;
@@ -877,16 +899,18 @@ export function buildProgressedUnlockedVariantBoard(
     });
   };
 
-  // Universal domain-driven dispatcher (supports cycling via "Otra Variante")
+  // Universal domain-driven dispatcher (honors explicit variant intent first, then cycles via "Otra Variante")
   let applied = false;
-  if (domain === 'rondo') {
-    if (wantsInteriorJoker && cycle === 0) {
-      applied = applyInteriorJokerProgression();
-    } else if (wantsMiniGoals && cycle === 0) {
-      applied = applyMiniGoalsProgression();
-    } else if (wantsExteriorJokers && cycle === 0) {
-      applied = applyExteriorJokersProgression();
-    } else {
+  if (wantsExteriorJokers && !wantsInteriorJoker) {
+    applied = applyExteriorJokersProgression();
+  } else if (wantsInteriorJoker && !wantsExteriorJokers) {
+    applied = applyInteriorJokerProgression();
+  } else if (wantsMiniGoals && !wantsExteriorJokers && !wantsInteriorJoker) {
+    applied = applyMiniGoalsProgression();
+  }
+
+  if (!applied) {
+    if (domain === 'rondo') {
       const rondoSteps = [
         applyInteriorJokerProgression,
         applyExteriorJokersProgression,
@@ -895,35 +919,35 @@ export function buildProgressedUnlockedVariantBoard(
       for (let attempt = 0; attempt < rondoSteps.length && !applied; attempt++) {
         applied = rondoSteps[(cycle + attempt) % rondoSteps.length]();
       }
-    }
-  } else if (domain === 'ssg') {
-    const ssgSteps = wantsMiniGoals
-      ? [applyMiniGoalsProgression, applyExteriorJokersProgression, applyInteriorJokerProgression]
-      : wantsInteriorJoker
-        ? [applyInteriorJokerProgression, applyMiniGoalsProgression, applyExteriorJokersProgression]
-        : [applyExteriorJokersProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
-    for (let attempt = 0; attempt < ssgSteps.length && !applied; attempt++) {
-      applied = ssgSteps[(cycle + attempt) % ssgSteps.length]();
-    }
-  } else if (domain === 'system') {
-    applied = applySystemTacticalProgression();
-  } else if (domain === 'duel') {
-    const duelSteps = wantsMiniGoals
-      ? [applyMiniGoalsProgression, applyDuelProgression, applyExteriorJokersProgression]
-      : wantsExteriorJokers
-        ? [applyExteriorJokersProgression, applyDuelProgression, applyMiniGoalsProgression]
-        : [applyDuelProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
-    for (let attempt = 0; attempt < duelSteps.length && !applied; attempt++) {
-      applied = duelSteps[(cycle + attempt) % duelSteps.length]();
-    }
-  } else {
-    const drillSteps = wantsMiniGoals
-      ? [applyMiniGoalsProgression, applyDrillStationProgression, applyInteriorJokerProgression]
-      : wantsExteriorJokers
-        ? [applyExteriorJokersProgression, applyDrillStationProgression, applyInteriorJokerProgression]
-        : [applyDrillStationProgression, applyInteriorJokerProgression, applyMiniGoalsProgression];
-    for (let attempt = 0; attempt < drillSteps.length && !applied; attempt++) {
-      applied = drillSteps[(cycle + attempt) % drillSteps.length]();
+    } else if (domain === 'ssg') {
+      const ssgSteps = wantsMiniGoals
+        ? [applyMiniGoalsProgression, applyExteriorJokersProgression, applyInteriorJokerProgression]
+        : wantsInteriorJoker
+          ? [applyInteriorJokerProgression, applyMiniGoalsProgression, applyExteriorJokersProgression]
+          : [applyExteriorJokersProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
+      for (let attempt = 0; attempt < ssgSteps.length && !applied; attempt++) {
+        applied = ssgSteps[(cycle + attempt) % ssgSteps.length]();
+      }
+    } else if (domain === 'system') {
+      applied = applySystemTacticalProgression();
+    } else if (domain === 'duel') {
+      const duelSteps = wantsMiniGoals
+        ? [applyMiniGoalsProgression, applyDuelProgression, applyExteriorJokersProgression]
+        : wantsExteriorJokers
+          ? [applyExteriorJokersProgression, applyDuelProgression, applyMiniGoalsProgression]
+          : [applyDuelProgression, applyMiniGoalsProgression, applyInteriorJokerProgression];
+      for (let attempt = 0; attempt < duelSteps.length && !applied; attempt++) {
+        applied = duelSteps[(cycle + attempt) % duelSteps.length]();
+      }
+    } else {
+      const drillSteps = wantsMiniGoals
+        ? [applyMiniGoalsProgression, applyDrillStationProgression, applyInteriorJokerProgression]
+        : wantsExteriorJokers
+          ? [applyExteriorJokersProgression, applyDrillStationProgression, applyInteriorJokerProgression]
+          : [applyDrillStationProgression, applyInteriorJokerProgression, applyMiniGoalsProgression];
+      for (let attempt = 0; attempt < drillSteps.length && !applied; attempt++) {
+        applied = drillSteps[(cycle + attempt) % drillSteps.length]();
+      }
     }
   }
 
@@ -937,6 +961,12 @@ export function buildProgressedUnlockedVariantBoard(
     minY: 6,
     maxY: 94,
   });
+  cloned.frames = sanitizeLinearDuelDefenders(
+    cloned.frames,
+    cloned.equipment,
+    undefined,
+    fullCorpus
+  );
 
   return cloned;
 }
@@ -1009,6 +1039,10 @@ export function ensureDistinctUnlockedVariant(
 
   const cue = variantOwnPrompt.toLowerCase();
   const promisesJoker = /\b(\+\s*1|comod[ií]n|comodines|apoyo\s+interno|tercer\s+hombre)\b/i.test(cue);
+  const promisesPluralExteriorJokers =
+    /\b(comodines\s+exteriores|2\s+comodines|dos\s+comodines|comodines\b.*\b(?:amplitud|bandas?\s+opuestas|exterior(?:es)?))\b/i.test(
+      cue
+    );
   const baseJokerCount = (baseCompiled.frames[0]?.jugadores ?? []).filter(
     (p) => p.equipo === 'neutral'
   ).length;
@@ -1016,8 +1050,15 @@ export function ensureDistinctUnlockedVariant(
     (p) => p.equipo === 'neutral'
   ).length;
   const constraints = extractVariantConstraints(compileOptions.methodologyContext);
+  const requiredJokerCount = promisesPluralExteriorJokers
+    ? Math.max(2, baseJokerCount + 2)
+    : promisesJoker
+      ? baseJokerCount + 1
+      : baseJokerCount;
   const missedPromisedJoker =
-    promisesJoker && !constraints.forbidJokers && candJokerCount <= baseJokerCount;
+    (promisesJoker || promisesPluralExteriorJokers) &&
+    !constraints.forbidJokers &&
+    candJokerCount < requiredJokerCount;
 
   const isEquivalent = areCompiledBoardsEquivalent(baseCompiled, candidateCompiled);
 
@@ -1130,6 +1171,7 @@ interface AiAssistantPanelProps {
   onResultGenerated?: (response: GeminiExerciseResponse) => void;
   onAnchoredScenarioChange?: (anchored: AnchoredScenario | null) => void;
   onModalityChange?: (modality: CoachModalityOption) => void;
+  onEnterVariantEditMode?: () => void;
   projectResetKey?: number;
   externalProgression?: {
     response: GeminiExerciseResponse | null;
@@ -1325,6 +1367,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onResultGenerated,
   onAnchoredScenarioChange,
   onModalityChange,
+  onEnterVariantEditMode,
   projectResetKey = 0,
   externalProgression,
   externalPromptDraft,
@@ -1403,6 +1446,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   const [isVariantMode, setIsVariantMode] = useState(false);
   const [variantCount, setVariantCount] = useState(0);
   const [activeScenarioIndex, setActiveScenarioIndex] = useState<number>(0);
+  const [editingVariantIndex, setEditingVariantIndex] = useState<number | null>(null);
+  const variantSyncSkipRef = useRef<boolean>(false);
+  const lastSyncedVariantKeyRef = useRef<string>('');
 
   const lastAiSnapshotRef = useRef<BoardState | null>(null);
   const stageTimersRef = useRef<number[]>([]);
@@ -1433,11 +1479,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     setObjetivoTactico(DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico);
     setSelectedMaterials([...DEFAULT_QUICK_TACTICAL_PARAMS.selectedMaterials]);
     setPrompt('');
+    setEditingVariantIndex(null);
     onModalityChange?.(syncedModality);
   }, [projectResetKey, pitchMode, onModalityChange]);
 
   useEffect(() => {
     if (!externalProgression) return;
+    setEditingVariantIndex(null);
     if (externalProgression.response) {
       setResult(externalProgression.response);
       const count = Math.max(0, externalProgression.response.escenarios.length - 1);
@@ -1450,6 +1498,44 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       setIsVariantMode(true);
     }
   }, [externalProgression]);
+
+  // Persist manual board edits directly onto the active variant while keeping Base (scenarios[0]) untouched
+  useEffect(() => {
+    if (editingVariantIndex === null || editingVariantIndex < 1) return;
+    if (!currentBoardState || !result || !result.escenarios[editingVariantIndex]) return;
+    if (variantSyncSkipRef.current) {
+      variantSyncSkipRef.current = false;
+      lastSyncedVariantKeyRef.current = JSON.stringify({
+        p: currentBoardState.pitchMode,
+        e: currentBoardState.equipment,
+        f: currentBoardState.frames,
+      });
+      return;
+    }
+    const boardKey = JSON.stringify({
+      p: currentBoardState.pitchMode,
+      e: currentBoardState.equipment,
+      f: currentBoardState.frames,
+    });
+    if (boardKey === lastSyncedVariantKeyRef.current) return;
+    lastSyncedVariantKeyRef.current = boardKey;
+
+    const targetVar = result.escenarios[editingVariantIndex];
+    const updatedVariant = boardStateToLockedGeminiScenario(currentBoardState, {
+      nombre: targetVar.nombre,
+      descripcion: targetVar.descripcion,
+      tacticalPrompt: targetVar.tacticalPrompt,
+    });
+    const nextScenarios = result.escenarios.map((sc, idx) =>
+      idx === editingVariantIndex ? updatedVariant : sc
+    );
+    const nextResult: GeminiExerciseResponse = {
+      ...result,
+      escenarios: nextScenarios,
+    };
+    setResult(nextResult);
+    onResultGenerated?.(nextResult);
+  }, [currentBoardState, editingVariantIndex]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
@@ -1577,6 +1663,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
   const handleLoadScenarioCard = (esc: GeminiScenario, idx: number) => {
     setActiveScenarioIndex(idx);
+    if (idx === 0) {
+      setEditingVariantIndex(null);
+    } else if (editingVariantIndex !== null && editingVariantIndex !== idx) {
+      setEditingVariantIndex(null);
+    }
+    variantSyncSkipRef.current = true;
     const isolatedEsc = JSON.parse(JSON.stringify(esc)) as GeminiScenario;
 
     // For Variants (idx >= 1) or locked scenarios, compile & load the EXACT isolated snapshot
@@ -1643,12 +1735,30 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     }
   };
 
+  const handleToggleEditVariant = (esc: GeminiScenario, idx: number) => {
+    if (idx < 1) return;
+    if (editingVariantIndex === idx) {
+      setEditingVariantIndex(null);
+      showTimedToast('Edición de variante finalizada');
+      return;
+    }
+    if (activeScenarioIndex !== idx) {
+      handleLoadScenarioCard(esc, idx);
+    } else {
+      variantSyncSkipRef.current = true;
+    }
+    setEditingVariantIndex(idx);
+    onEnterVariantEditMode?.();
+    showTimedToast(`Editando "${esc.nombre}" — cambios manuales e IA solo sobre esta variante`);
+  };
+
   /**
    * Replaces ONLY `scenarios[1]` (keeping `scenarios[0]` 100% untouched) with a new
    * domain-appropriate tactical progression respecting active DT Rules and enabled materials.
    */
   const handleRegenerateVariantOnly = () => {
     if (!result || result.escenarios.length === 0) return;
+    setEditingVariantIndex(null);
     const baseScenario = JSON.parse(JSON.stringify(result.escenarios[0])) as GeminiScenario;
     const baseCompiled = compileAiScenarioToBoardState(baseScenario, {
       activePitchMode: baseScenario.tipoCancha || pitchMode,
@@ -1823,6 +1933,18 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   };
 
   const handleApplyVoiceDirectly = async () => {
+    const cleanPromptText = prompt.trim();
+    if (!cleanPromptText) return;
+    // In Variant Edit mode, "Aplicar" runs incremental AI editing over the active variant state
+    if (
+      editingVariantIndex !== null &&
+      editingVariantIndex >= 1 &&
+      result &&
+      result.escenarios[editingVariantIndex]
+    ) {
+      await handleGenerate(false);
+      return;
+    }
     const tokens = parseTacticalVoiceCommand(prompt);
     if (!tokens.rawTranscript) return;
     const now = Date.now();
@@ -2115,7 +2237,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const allowedEquipmentTypes =
         mapMaterialLabelsToEquipmentTypes(selectedMaterials);
 
-      const activeVariantAnchor = isVariantMode ? anchoredScenario : null;
+      const isEditingActiveVariant =
+        editingVariantIndex !== null &&
+        editingVariantIndex >= 1 &&
+        Boolean(result && result.escenarios[editingVariantIndex]) &&
+        Boolean(currentBoardState);
+
+      const activeVariantAnchor = !isEditingActiveVariant && isVariantMode ? anchoredScenario : null;
       const isEditingExistingVariant =
         Boolean(activeVariantAnchor) &&
         activeScenarioIndex >= 1 &&
@@ -2123,29 +2251,33 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const targetVariantNumber = isEditingExistingVariant
         ? activeScenarioIndex
         : variantCount + 1;
-      const effectivePrompt = activeVariantAnchor
-        ? buildAnchoredVariantPrompt(activeVariantAnchor, targetVariantNumber, cleanPrompt)
-        : contextPrefix +
-          (cleanPrompt ||
-            (analyzeBoard
-              ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-              : cleanObjetivo
-                ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
-                : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
+      const effectivePrompt = isEditingActiveVariant
+        ? `[EDICIÓN INCREMENTAL DE VARIANTE — MANTENER LA BASE]: Aplica únicamente los cambios solicitados sobre el estado actual de esta variante (snapshot adjunto, incluyendo ajustes manuales previos), conservando intactos todos los pasos, jugadores, comodines y materiales no mencionados.\nInstrucción del entrenador: ${cleanPrompt || 'Optimiza los detalles tácticos de esta variante manteniendo la base actual.'}`
+        : activeVariantAnchor
+          ? buildAnchoredVariantPrompt(activeVariantAnchor, targetVariantNumber, cleanPrompt)
+          : contextPrefix +
+            (cleanPrompt ||
+              (analyzeBoard
+                ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
+                : cleanObjetivo
+                  ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
+                  : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
 
-      const variantBoardSnapshot = activeVariantAnchor
-        ? buildCompactBoardSnapshot({
-            pitchMode: activeVariantAnchor.pitchType,
-            isPitchFlipped: activeVariantAnchor.isPitchFlipped,
-            showThirdsZones: activeVariantAnchor.showThirdsZones,
-            showPlayerNames: false,
-            boardMode: 'animation',
-            equipment: activeVariantAnchor.equipment,
-            frames: activeVariantAnchor.baseSteps,
-            activeFrameIndex: 0,
-            teamAppearance,
-          })
-        : null;
+      const variantBoardSnapshot = isEditingActiveVariant && currentBoardState
+        ? buildCompactBoardSnapshot(currentBoardState)
+        : activeVariantAnchor
+          ? buildCompactBoardSnapshot({
+              pitchMode: activeVariantAnchor.pitchType,
+              isPitchFlipped: activeVariantAnchor.isPitchFlipped,
+              showThirdsZones: activeVariantAnchor.showThirdsZones,
+              showPlayerNames: false,
+              boardMode: 'animation',
+              equipment: activeVariantAnchor.equipment,
+              frames: activeVariantAnchor.baseSteps,
+              activeFrameIndex: 0,
+              teamAppearance,
+            })
+          : null;
 
       const data = await generateTacticalExercise(
         idToken,
@@ -2202,7 +2334,60 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
       setRetryStatus(null);
       setGenerationStage('Sincronizando secuencias...');
-      if (activeVariantAnchor) {
+      if (isEditingActiveVariant && result && editingVariantIndex !== null && currentBoardState) {
+        const prevVariant = result.escenarios[editingVariantIndex];
+        const rawUpdated = data.escenarios[0];
+        if (prevVariant && rawUpdated) {
+          const compiledUpdated = compileAiScenarioToBoardState(
+            {
+              ...rawUpdated,
+              tipoCancha: currentBoardState.pitchMode,
+              tacticalPrompt: cleanPrompt || prevVariant.tacticalPrompt || undefined,
+              anchoredVariantLock: false,
+            },
+            {
+              activePitchMode: currentBoardState.pitchMode,
+              isPitchFlipped: Boolean(isPitchFlipped),
+              tacticalPrompt: cleanPrompt || prevVariant.tacticalPrompt || undefined,
+              teamAppearance,
+              coachProfile,
+            }
+          );
+          const lockedUpdatedVariant = boardStateToLockedGeminiScenario(compiledUpdated, {
+            nombre: prevVariant.nombre,
+            descripcion:
+              rawUpdated.descripcion?.trim() || prevVariant.descripcion || cleanPrompt,
+            tacticalPrompt: cleanPrompt || prevVariant.tacticalPrompt,
+          });
+          const nextScenarios = result.escenarios.map((sc, idx) =>
+            idx === editingVariantIndex ? lockedUpdatedVariant : sc
+          );
+          const nextResult: GeminiExerciseResponse = {
+            ...result,
+            escenarios: nextScenarios,
+          };
+          const deepCompiled = JSON.parse(JSON.stringify(compiledUpdated)) as BoardState;
+          variantSyncSkipRef.current = true;
+          lastSyncedVariantKeyRef.current = JSON.stringify({
+            p: deepCompiled.pitchMode,
+            e: deepCompiled.equipment,
+            f: deepCompiled.frames,
+          });
+          lastAiSnapshotRef.current = deepCompiled;
+          setResult(nextResult);
+          onResultGenerated?.(nextResult);
+          if (onLoadBoardSnapshot) {
+            onLoadBoardSnapshot(
+              deepCompiled,
+              lockedUpdatedVariant.nombre,
+              `Variante "${lockedUpdatedVariant.nombre}" actualizada (Base original intacta)`
+            );
+          } else {
+            onLoadScenario(lockedUpdatedVariant);
+          }
+          showTimedToast('Variante actualizada con IA (Base original intacta)');
+        }
+      } else if (activeVariantAnchor) {
         // If the variant prompt explicitly requests a deterministic rondo/multizone geometric
         // mutation (e.g. "2 rondos" -> "6 rondos"), compile it directly via rondoEngine.ts so
         // scenarios[1] updates in-place with all real frames, cones, and pitchMode (e.g. Campo Liso).
@@ -2333,6 +2518,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         };
         setResult(processedResult);
         setActiveScenarioIndex(0);
+        setEditingVariantIndex(null);
         if (baseCompiled) {
           lastAiSnapshotRef.current = baseCompiled;
         }
@@ -2408,10 +2594,21 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <div>
-            <h2 className="text-sm font-bold text-white leading-tight">
-              Asistente Metodológico
-            </h2>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <h2 className="text-sm font-bold text-white leading-tight">
+                Asistente Metodológico
+              </h2>
+              {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-indigo-500/25 border border-indigo-400/60 text-indigo-200 text-[10px] font-extrabold uppercase tracking-wide shrink-0"
+                  title={`Editando ${result.escenarios[editingVariantIndex].nombre} (Base intacta)`}
+                >
+                  <Pencil className="w-2.5 h-2.5" />
+                  Editando variante
+                </span>
+              )}
+            </div>
             <p
               className={`text-[11px] font-medium truncate max-w-[230px] ${
                 isVisionBadge ? 'text-sky-400' : 'text-emerald-400'
@@ -2477,12 +2674,23 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
                 <span>{isListening ? 'Detener' : 'Dictar'}</span>
               </button>
-              {onApplyVoiceTactics && (parsedVoice?.hasRecognizedTokens || prompt.trim().length > 4) && (
+              {((editingVariantIndex !== null && prompt.trim().length > 0) ||
+                (onApplyVoiceTactics &&
+                  (parsedVoice?.hasRecognizedTokens || prompt.trim().length > 4))) && (
                 <button
                   type="button"
                   onClick={handleApplyVoiceDirectly}
-                  title="Mapear tokens detectados directamente a la pizarra sin intervención manual"
-                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1"
+                  disabled={loading}
+                  title={
+                    editingVariantIndex !== null
+                      ? 'Aplicar instrucción incremental con IA sobre la variante activa'
+                      : 'Mapear tokens detectados directamente a la pizarra sin intervención manual'
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-white text-[11px] font-bold flex items-center gap-1 touch-manipulation disabled:opacity-50 ${
+                    editingVariantIndex !== null
+                      ? 'bg-indigo-600 hover:bg-indigo-500'
+                      : 'bg-emerald-600 hover:bg-emerald-500'
+                  }`}
                 >
                   <Wand2 className="w-3 h-3" />
                   <span>Aplicar</span>
@@ -3086,19 +3294,49 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
         {/* Prompt Input & Multimodal Attachments */}
         <div data-tour-step="5-prompt" className="space-y-2">
+          {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-950/65 border border-indigo-500/60 text-indigo-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                <div className="min-w-0">
+                  <span className="block text-[11px] font-extrabold text-indigo-200 truncate">
+                    Editando variante: {result.escenarios[editingVariantIndex].nombre}
+                  </span>
+                  <span className="block text-[10px] text-indigo-300/80 leading-tight">
+                    Cambios manuales y pedidos IA solo modifican esta variante (Base intacta).
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingVariantIndex(null);
+                  showTimedToast('Edición de variante finalizada');
+                }}
+                className="shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/50 text-indigo-100 text-[11px] font-bold touch-manipulation"
+              >
+                Finalizar
+              </button>
+            </div>
+          )}
+
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
             placeholder={
-              isVariantMode
-                ? 'Describe la variante sobre esta base (puedes crear Variante 1, 2, 3... manteniendo la estructura fija en cancha)...'
-                : 'Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto...'
+              editingVariantIndex !== null
+                ? 'Indica qué ajustar sobre esta variante (ej: agrega un remate al arco en el último paso, mueve a C1 más arriba...) y pulsa Aplicar...'
+                : isVariantMode
+                  ? 'Describe la variante sobre esta base (puedes crear Variante 1, 2, 3... manteniendo la estructura fija en cancha)...'
+                  : 'Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto...'
             }
             className={`w-full bg-slate-950 border focus:outline-none rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-400 resize-none ${
-              isVariantMode
-                ? 'border-amber-500/70 focus:border-amber-400'
-                : 'border-slate-700 focus:border-emerald-500'
+              editingVariantIndex !== null
+                ? 'border-indigo-500/75 focus:border-indigo-400'
+                : isVariantMode
+                  ? 'border-amber-500/70 focus:border-amber-400'
+                  : 'border-slate-700 focus:border-emerald-500'
             }`}
           />
 
@@ -3241,7 +3479,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
               type="button"
               onClick={() => handleGenerate(false)}
               disabled={loading || cooldownSec > 0}
-              className="flex-1 min-h-[44px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 touch-manipulation"
+              className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-xl disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg touch-manipulation ${
+                editingVariantIndex !== null
+                  ? 'bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 shadow-indigo-950/50'
+                  : 'bg-gradient-to-r from-emerald-700 to-teal-700 hover:from-emerald-600 hover:to-teal-600 shadow-emerald-950/50'
+              }`}
             >
               {loading ? (
                 <>
@@ -3252,6 +3494,11 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 <>
                   <Clock className="w-4 h-4" />
                   <span>Enfriamiento seguro ({cooldownSec}s)</span>
+                </>
+              ) : editingVariantIndex !== null ? (
+                <>
+                  <Wand2 className="w-4 h-4" />
+                  <span>Aplicar a la variante</span>
                 </>
               ) : (
                 <>
@@ -3417,22 +3664,31 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 Escenarios Animables ({result.escenarios.length})
               </h4>
               {result.escenarios.map((esc, idx) => {
-                const isActiveCard = isVariantMode && idx === activeScenarioIndex;
+                const isActiveCard = idx === activeScenarioIndex && (isVariantMode || idx >= 1);
+                const isBeingEdited = editingVariantIndex === idx && idx >= 1;
                 return (
                 <div
                   key={idx}
                   className={`bg-slate-950 border rounded-xl p-2.5 space-y-2 transition-colors ${
-                    isActiveCard ? 'border-amber-500/80 ring-1 ring-amber-500/30' : 'border-slate-800'
+                    isBeingEdited
+                      ? 'border-indigo-500/85 ring-1 ring-indigo-500/40'
+                      : isActiveCard
+                        ? 'border-amber-500/80 ring-1 ring-amber-500/30'
+                        : 'border-slate-800'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center flex-wrap gap-1.5 min-w-0">
                       <span className="text-xs font-bold text-white leading-snug">{esc.nombre}</span>
-                      {isActiveCard && (
+                      {isBeingEdited ? (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-500/25 border border-indigo-400/60 text-indigo-200 text-[9px] font-extrabold uppercase">
+                          Editando variante
+                        </span>
+                      ) : isActiveCard ? (
                         <span className="shrink-0 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[9px] font-extrabold uppercase">
                           Activa
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 uppercase font-semibold shrink-0">
                       {esc.tipoCancha}
@@ -3442,13 +3698,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <p className="text-[11px] text-slate-400 leading-relaxed">
                     {esc.descripcion}
                   </p>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
                       onClick={() => handleLoadScenarioCard(esc, idx)}
-                      className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
+                      className="flex-1 min-w-[140px] min-h-[40px] px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation"
                     >
-                      <PlayCircle className="w-4 h-4" />
+                      <PlayCircle className="w-4 h-4 shrink-0" />
                       <span>Cargar en Pizarra</span>
                     </button>
                     {idx === 1 && !isVariantMode && (
@@ -3457,7 +3713,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                         onClick={handleRegenerateVariantOnly}
                         aria-label="Cambiar solo esta variante manteniendo la base intacta"
                         title="Otra Variante (mantiene la Base intacta)"
-                        className="min-h-[38px] px-2.5 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1 touch-manipulation shrink-0"
+                        className="min-h-[40px] px-2.5 py-1.5 rounded-lg bg-amber-600/20 hover:bg-amber-600/35 border border-amber-500/50 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1 touch-manipulation shrink-0"
                       >
                         <RotateCcw className="w-3.5 h-3.5 text-amber-300" />
                         <span className="hidden sm:inline">Otra</span>
@@ -3468,11 +3724,30 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       onClick={() => handleSaveScenario(esc)}
                       aria-label={`Guardar escenario ${esc.nombre} en Biblioteca`}
                       title="Guardar en Biblioteca"
-                      className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1 touch-manipulation"
+                      className="min-h-[40px] min-w-[40px] px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1 touch-manipulation shrink-0"
                     >
                       <BookmarkPlus className="w-4 h-4 text-sky-400" />
                     </button>
                   </div>
+                  {idx >= 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleEditVariant(esc, idx)}
+                      aria-pressed={isBeingEdited}
+                      className={`w-full min-h-[44px] px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
+                        isBeingEdited
+                          ? 'bg-indigo-600/35 hover:bg-indigo-600/50 border-indigo-400 text-indigo-100'
+                          : 'bg-indigo-600/15 hover:bg-indigo-600/30 border-indigo-500/50 text-indigo-200'
+                      }`}
+                    >
+                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {isBeingEdited
+                          ? 'Editando variante (clic para finalizar)'
+                          : 'Editar esta variante'}
+                      </span>
+                    </button>
+                  )}
                 </div>
                 );
               })}
