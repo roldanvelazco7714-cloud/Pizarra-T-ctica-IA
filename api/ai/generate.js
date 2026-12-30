@@ -3,13 +3,22 @@
 const GEMINI_VISION_MODEL_ID = 'gemini-3.5-flash';
 const GEMINI_FAST_MODEL_ID = 'gemini-3.5-flash-lite';
 const VISION_THINKING_BUDGET = 2048;
-const VISION_MAX_OUTPUT_TOKENS = 12288;
-const FAST_MAX_OUTPUT_TOKENS = 8192;
+const VISION_MAX_OUTPUT_TOKENS = 16384;
+const FAST_MAX_OUTPUT_TOKENS = 12288;
+const MAX_COACH_RULES_CHARS = 2900;
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const FIREBASE_LOOKUP_URL = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup';
 
 const VALID_TEAM_IDS = new Set(['A', 'B', 'C', 'D', 'neutral']);
-const VALID_ARROW_TYPES = new Set(['pase', 'movimiento', 'curva_flecha', 'zigzag']);
+const ALL_ARROW_TYPES = [
+  'pase',
+  'movimiento',
+  'linea_continua',
+  'linea_discontinua',
+  'curva_flecha',
+  'zigzag',
+];
+const VALID_ARROW_TYPES = new Set(ALL_ARROW_TYPES);
 const ALL_PITCH_MODES = [
   'f11',
   'f11_carriles',
@@ -22,6 +31,12 @@ const ALL_PITCH_MODES = [
   'liso_pasillos_h',
   'liso_pasillos_v',
 ];
+const VALID_PITCH_MODES = new Set(ALL_PITCH_MODES);
+
+const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const RGB_COLOR_RE =
+  /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/;
 
 const ALL_EQUIPMENT_TYPES = [
   'cono',
@@ -209,24 +224,135 @@ function resolveGeminiRouting(input, hasVisualInput) {
   };
 }
 
-function normalizeTeamIdServer(rawEquipo) {
-  if (typeof rawEquipo !== 'string') return 'A';
-  const trimmed = rawEquipo.trim();
-  if (VALID_TEAM_IDS.has(trimmed)) return trimmed;
+function sanitizeSafeColorServer(rawColor) {
+  if (typeof rawColor !== 'string') return undefined;
+  const candidate = rawColor.replace(CONTROL_CHARS_RE, '').trim();
+  if (!candidate) return undefined;
+  if (HEX_COLOR_RE.test(candidate) || RGB_COLOR_RE.test(candidate)) {
+    return candidate;
+  }
+  return undefined;
+}
+
+function sanitizeCoachRulesServer(rawRules) {
+  if (typeof rawRules !== 'string') return '';
+  return rawRules
+    .replace(/\r\n?/g, '\n')
+    .replace(CONTROL_CHARS_RE, '')
+    .trim()
+    .slice(0, MAX_COACH_RULES_CHARS);
+}
+
+function isJokerLikePlayerServer(player) {
+  if (!player || typeof player !== 'object') return false;
+  const rawTeam = typeof player.equipo === 'string' ? player.equipo.trim().toLowerCase() : '';
+  if (
+    rawTeam === 'neutral' ||
+    rawTeam === 'neutro' ||
+    rawTeam === 'neutra' ||
+    rawTeam === 'n' ||
+    rawTeam.startsWith('neutral') ||
+    rawTeam.startsWith('neutr') ||
+    rawTeam.startsWith('comodin') ||
+    rawTeam.startsWith('comodín') ||
+    rawTeam.startsWith('joker') ||
+    rawTeam.startsWith('apoyo')
+  ) {
+    return true;
+  }
+  const rawSigla = typeof player.sigla === 'string' ? player.sigla.trim() : '';
+  if (/^c[1-8]$/i.test(rawSigla)) return true;
+  const rawName = typeof player.nombre === 'string' ? player.nombre.trim().toLowerCase() : '';
+  if (/\b(?:comodin|comodín|joker)\b/.test(rawName)) return true;
+  const rawId = typeof player.id === 'string' ? player.id.trim().toLowerCase() : '';
+  if (/^(?:neutral-c|comodin|joker)[-_]?[1-8]$/.test(rawId)) return true;
+  return false;
+}
+
+function normalizeTeamIdServer(rawEquipo, playerContext) {
+  const trimmed = typeof rawEquipo === 'string' ? rawEquipo.trim() : '';
   const lower = trimmed.toLowerCase();
-  if (lower === 'neutral' || lower === 'n' || lower.startsWith('comodin') || lower.startsWith('comodín') || lower.startsWith('joker')) {
+
+  if (
+    lower === 'neutral' ||
+    lower === 'neutro' ||
+    lower === 'neutra' ||
+    lower === 'n' ||
+    lower.startsWith('neutral') ||
+    lower.startsWith('neutr') ||
+    lower.startsWith('comodin') ||
+    lower.startsWith('comodín') ||
+    lower.startsWith('joker') ||
+    lower.startsWith('apoyo')
+  ) {
     return 'neutral';
   }
-  if (lower === 'b') return 'B';
-  if (lower === 'c') return 'C';
-  if (lower === 'd') return 'D';
+  if (
+    trimmed === 'B' ||
+    lower === 'b' ||
+    lower === 'equipo b' ||
+    lower === 'rival' ||
+    lower.startsWith('roj')
+  ) {
+    return 'B';
+  }
+  if (
+    trimmed === 'C' ||
+    lower === 'c' ||
+    lower === 'equipo c' ||
+    lower.startsWith('amarill')
+  ) {
+    return 'C';
+  }
+  if (
+    trimmed === 'D' ||
+    lower === 'd' ||
+    lower === 'equipo d' ||
+    lower.startsWith('violet') ||
+    lower.startsWith('morad')
+  ) {
+    return 'D';
+  }
+  if (isJokerLikePlayerServer(playerContext)) {
+    return 'neutral';
+  }
   return 'A';
 }
 
+function normalizeArrowTypeServer(rawTipo) {
+  if (typeof rawTipo !== 'string') return 'pase';
+  const trimmed = rawTipo.trim();
+  if (VALID_ARROW_TYPES.has(trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  if (VALID_ARROW_TYPES.has(lower)) return lower;
+  if (lower === 'curva' || lower === 'flecha_curva' || lower === 'curva flecha') {
+    return 'curva_flecha';
+  }
+  if (lower === 'zig-zag' || lower === 'zig_zag' || lower === 'zig zag') {
+    return 'zigzag';
+  }
+  if (lower === 'linea continua' || lower === 'línea continua' || lower === 'línea_continua') {
+    return 'linea_continua';
+  }
+  if (
+    lower === 'linea discontinua' ||
+    lower === 'línea discontinua' ||
+    lower === 'línea_discontinua'
+  ) {
+    return 'linea_discontinua';
+  }
+  if (lower === 'desmarque' || lower === 'carrera') {
+    return 'movimiento';
+  }
+  return 'pase';
+}
+
 function clampNormCoordServer(val) {
+  if (val === null || val === undefined || typeof val === 'boolean') return undefined;
+  if (typeof val === 'string' && !val.trim()) return undefined;
   const num = Number(val);
   if (!Number.isFinite(num)) return undefined;
-  return Math.round(Math.max(0, Math.min(100, num)) * 10) / 10;
+  return Math.round(Math.max(0, Math.min(100, num)) * 100) / 100;
 }
 
 function sanitizeAiPlayerLabel(equipo, dorsal) {
@@ -286,12 +412,12 @@ PROHIBICIÓN ABSOLUTA DE NOMBRES DE PUESTOS EN JUGADORES:
 - Cada jugador DEBE conservar exclusivamente su dorsal numérico y etiqueta genérica limpia: "Jugador 1".."Jugador 11" para equipo "A", "Rival 1".."Rival 11" para equipo "B", "Equipo C <n>" para equipo "C", "Equipo D <n>" para equipo "D", y "Comodín 1".."Comodín 8" con equipo "neutral" y sigla "C1".."C8" para comodines/apoyos neutrales. Usa "equipo": "neutral" para comodines, "equipo": "C" / "D" si la imagen, el video o la consigna tiene 3 o 4 equipos, e "isGK": true para arqueros.
 
 CERO DUPLICACIÓN DE ACTIVOS FIJOS (MUY IMPORTANTE):
-- Las modalidades "f11", "f11_carriles", "f9", "media", "media_carriles" y "area" YA TIENEN ARCOS REGLAMENTARIOS FIJOS dibujados en sus líneas de fondo.
+- Las modalidades "f11", "f11_carriles", "f9", "f9_carriles", "media", "media_carriles" y "area" YA TIENEN ARCOS REGLAMENTARIOS FIJOS dibujados en sus líneas de fondo.
 - NUNCA instancies un activo móvil "arco" encima o cerca de un arco reglamentario fijo ya existente: mapea los remates, salidas y posicionamiento del arquero directamente sobre el arco reglamentario existente.
-- Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" sin arcos fijos. Si "Arcos móviles" NO está en el inventario, está terminantemente prohibido agregar arcos extra.
+- Solo añade "tipo": "arco" en "materialesEnCancha" si el usuario habilitó "arco" en su inventario Y además corresponde a un mini-arco interior o a un campo "liso" ("liso", "liso_pasillos_h", "liso_pasillos_v") sin arcos fijos. Si "Arcos móviles" NO está en el inventario, está terminantemente prohibido agregar arcos extra.
 
 CARRILES Y ZONAS EN TERCIOS:
-- Si el entrenador solicita o el boceto/video muestra 5 carriles tácticos longitudinales (2 externos + 3 internos alineados al área grande), usa "tipoCancha": "f11_carriles" (campo completo) o "media_carriles" (media cancha).
+- Si el entrenador solicita o el boceto/video muestra 5 carriles tácticos longitudinales (2 externos + 3 internos alineados al área grande), usa "tipoCancha": "f11_carriles" (Fútbol 11), "f9_carriles" (Fútbol 9) o "media_carriles" (media cancha).
 - Si solicita o requiere división en 3 zonas tácticas iguales / tercios (tercio defensivo, medio y ofensivo), establece "dividirEnTercios": true en el escenario.
 
 RESPETO ESTRICTO DEL INVENTARIO:
@@ -299,7 +425,7 @@ RESPETO ESTRICTO DEL INVENTARIO:
 - Si "pelota" no está en los materiales permitidos, deja "pelotas": [] en todos los fotogramas.
 
 PROCESAMIENTO UNIVERSAL (VIDEO Y BOCETOS / IMÁGENES):
-- Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8 o "movimiento" en #facc15), áreas o cuadros delimitados (ej. cuadro/triángulo amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "triangle" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
+- Bocetos a mano alzada (fotos de papel/pizarrón) o capturas: si el dibujo está en vertical u oblicuo, normalízalo al campo horizontal (0..100). Reconoce marcas como X / O / círculos (Equipo A vs B), líneas sólidas o punteadas (flechas "pase" en #ffffff / #38bdf8, "movimiento" o "zigzag" de conducción en #facc15, "curva_flecha" con punto de control opcional cx/cy, o divisores "linea_continua" / "linea_discontinua"), áreas o cuadros delimitados (ej. cuadro/triángulo amarillo de presión o rondo -> "zonasEnCancha" o "zonas" con "forma": "rect" | "ellipse" | "triangle" | "polygon") y etiquetas breves en "textos" (máximo 6 por fotograma, sin desorden visual).
 - Videos o secuencias de fotogramas: analiza el progreso cronológico completo y genera la secuencia fiel de fotogramas clave ("fotogramas") necesarios para reproducir cada cambio de posesión, pase, desmarque, cobertura o transición real. Incluye "timestampSec" creciente y "duracionMs" (400..3200 ms) acorde al ritmo real de cada transición para lograr una animación fluida sin saltos bruscos.
 - Devuelve al menos 2 escenarios cuando se diseñe o digitalice un ejercicio ("Ejercicio Base" / "Digitalización" y "Variante / Progresión") con texto técnico en español neutro.`;
 
@@ -448,7 +574,14 @@ function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInv
                             'Etiqueta genérica obligatoria: "Jugador <n>" (A), "Rival <n>" (B), "Equipo C <n>" (C), "Equipo D <n>" (D) o "Comodín <n>" (neutral). Prohibido usar nombres de puestos.',
                         },
                         equipo: { type: 'STRING', enum: ['A', 'B', 'C', 'D', 'neutral'] },
-                        customColor: { type: 'STRING' },
+                        customColor: {
+                          type: 'STRING',
+                          description: 'Color hexadecimal opcional de camiseta/ficha (ej. "#F97316" para comodines).',
+                        },
+                        customTextColor: {
+                          type: 'STRING',
+                          description: 'Color hexadecimal opcional del texto/dorsal sobre la ficha (ej. "#0F172A").',
+                        },
                         sigla: { type: 'STRING' },
                         isGK: { type: 'BOOLEAN' },
                         x: { type: 'NUMBER' },
@@ -475,7 +608,7 @@ function buildExerciseResponseSchema(allowedNonBallEquipment, includeRequiredInv
                       properties: {
                         tipo: {
                           type: 'STRING',
-                          enum: ['pase', 'movimiento', 'curva_flecha', 'zigzag'],
+                          enum: ALL_ARROW_TYPES,
                         },
                         x1: { type: 'NUMBER' },
                         y1: { type: 'NUMBER' },
@@ -604,9 +737,11 @@ function getPitchSurfaceDescription(pitchMode, goalSide) {
         ? 'Área Grande / Pelota Parada (area, arco izquierdo): Arco reglamentario FIJO YA PRESENTE en borde IZQUIERDO (x≈6.5, y:38.5..61.5). NO duplicar el arco.'
         : 'Área Grande / Pelota Parada (area, arco derecho): Arco reglamentario FIJO YA PRESENTE en borde DERECHO (x≈93.5, y:38.5..61.5). NO duplicar el arco.';
     case 'liso':
+      return 'Campo Liso (liso): Superficie limpia sin arcos reglamentarios fijos; usa zonas ("zonasEnCancha"/"zonas") y materiales del inventario autorizado para delimitar.';
     case 'liso_pasillos_h':
+      return 'Campo Liso con 3 Pasillos Horizontales (liso_pasillos_h): Superficie limpia sin arcos reglamentarios fijos dividida en 3 bandas horizontales; usa zonas y materiales del inventario autorizado.';
     case 'liso_pasillos_v':
-      return `Campo Liso (${pitchMode}): Superficie limpia sin arcos reglamentarios fijos; usa zonas ("zonasEnCancha"/"zonas") y materiales del inventario autorizado para delimitar.`;
+      return 'Campo Liso con 3 Pasillos Verticales (liso_pasillos_v): Superficie limpia sin arcos reglamentarios fijos dividida en 3 bandas verticales; usa zonas y materiales del inventario autorizado.';
     case 'f11':
     default:
       return 'Fútbol 11 (f11): Campo completo. Arcos reglamentarios FIJOS YA PRESENTES en x=3.5 (izquierda, y:44.2..55.8) y x=96.5 (derecha, y:44.2..55.8). NO crear arcos móviles encima de ellos.';
@@ -682,7 +817,14 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
 
   parsed.escenarios = parsed.escenarios.map((esc) => {
     if (!esc || typeof esc !== 'object') return esc;
-    let pitchMode = esc.tipoCancha || input?.pitchModeActual || 'f11';
+    const rawPitchMode = typeof esc.tipoCancha === 'string' ? esc.tipoCancha.trim() : '';
+    const rawInputPitchMode =
+      typeof input?.pitchModeActual === 'string' ? input.pitchModeActual.trim() : '';
+    let pitchMode = VALID_PITCH_MODES.has(rawPitchMode)
+      ? rawPitchMode
+      : VALID_PITCH_MODES.has(rawInputPitchMode)
+        ? rawInputPitchMode
+        : 'f11';
     if (wantsLanes) {
       if (pitchMode === 'media' || espacioLower.includes('media cancha')) {
         pitchMode = 'media_carriles';
@@ -720,16 +862,14 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
       const sanitizedPlayers = Array.isArray(fg.jugadores)
         ? fg.jugadores.map((player, pIdx) => {
             if (!player || typeof player !== 'object') return player;
-            const equipo = normalizeTeamIdServer(player.equipo);
+            const equipo = normalizeTeamIdServer(player.equipo, player);
             const rawDorsal = Number(player.dorsal);
             const dorsal =
               Number.isFinite(rawDorsal) && rawDorsal > 0
                 ? Math.max(1, Math.min(99, Math.round(rawDorsal)))
                 : Math.min(99, pIdx + 1);
-            const cleanCustomColor =
-              typeof player.customColor === 'string' && player.customColor.trim()
-                ? player.customColor.trim().slice(0, 32)
-                : undefined;
+            const cleanCustomColor = sanitizeSafeColorServer(player.customColor);
+            const cleanCustomTextColor = sanitizeSafeColorServer(player.customTextColor);
             const cleanSigla =
               typeof player.sigla === 'string' && player.sigla.trim()
                 ? player.sigla.trim().slice(0, 6)
@@ -746,6 +886,11 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
               outPlayer.customColor = cleanCustomColor;
             } else {
               delete outPlayer.customColor;
+            }
+            if (cleanCustomTextColor) {
+              outPlayer.customTextColor = cleanCustomTextColor;
+            } else {
+              delete outPlayer.customTextColor;
             }
             if (cleanSigla) {
               outPlayer.sigla = cleanSigla;
@@ -764,25 +909,46 @@ function enforceServerConstraints(parsed, input, allowedEquipmentTypes) {
         ? fg.flechas
             .filter((arrow) => arrow && typeof arrow === 'object')
             .map((arrow) => {
-              const tipo =
-                typeof arrow.tipo === 'string' && VALID_ARROW_TYPES.has(arrow.tipo.trim())
-                  ? arrow.tipo.trim()
-                  : 'pase';
+              const tipo = normalizeArrowTypeServer(arrow.tipo);
+              const x1 = clampNormCoordServer(arrow.x1);
+              const y1 = clampNormCoordServer(arrow.y1);
+              const x2 = clampNormCoordServer(arrow.x2);
+              const y2 = clampNormCoordServer(arrow.y2);
+              if (
+                x1 === undefined ||
+                y1 === undefined ||
+                x2 === undefined ||
+                y2 === undefined
+              ) {
+                return null;
+              }
               const cx = clampNormCoordServer(arrow.cx);
               const cy = clampNormCoordServer(arrow.cy);
+              const cleanColor = sanitizeSafeColorServer(arrow.color);
               const outArrow = {
                 ...arrow,
                 tipo,
+                x1,
+                y1,
+                x2,
+                y2,
+                color:
+                  cleanColor ||
+                  (tipo === 'movimiento' || tipo === 'zigzag' ? '#facc15' : '#ffffff'),
               };
-              if (cx !== undefined && cy !== undefined) {
+              if (cx !== undefined) {
                 outArrow.cx = cx;
-                outArrow.cy = cy;
               } else {
                 delete outArrow.cx;
+              }
+              if (cy !== undefined) {
+                outArrow.cy = cy;
+              } else {
                 delete outArrow.cy;
               }
               return outArrow;
             })
+            .filter(Boolean)
         : [];
       return {
         ...fg,
@@ -839,7 +1005,7 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
   const espacioStr = String(input.espacio || '');
   const overlayHint =
     /carril|tercio|3\s*zonas/i.test(espacioStr)
-      ? `- Configuración espacial solicitada: ${espacioStr}. Activa "f11_carriles"/"media_carriles" si pide 5 carriles (sin etiquetas) y "dividirEnTercios": true si pide 3 zonas/tercios.`
+      ? `- Configuración espacial solicitada: ${espacioStr}. Activa "f11_carriles"/"f9_carriles"/"media_carriles" si pide 5 carriles (sin etiquetas) y "dividirEnTercios": true si pide 3 zonas/tercios.`
       : '';
 
   const structuredContext = [
@@ -856,10 +1022,7 @@ function buildTextPrompt(input, hasVideo, allowedEquipmentTypes) {
     .filter(Boolean)
     .join('\n');
 
-  const coachRules =
-    typeof input.coachMethodologyRules === 'string'
-      ? input.coachMethodologyRules.trim().slice(0, 2900)
-      : '';
+  const coachRules = sanitizeCoachRulesServer(input.coachMethodologyRules);
 
   const dynamicLaneMatrix = buildDynamicLaneMatrixBlock(
     input.pitchModeActual || 'f11',
@@ -1239,12 +1402,21 @@ async function handler(req, res) {
 handler.GEMINI_VISION_MODEL_ID = GEMINI_VISION_MODEL_ID;
 handler.GEMINI_FAST_MODEL_ID = GEMINI_FAST_MODEL_ID;
 handler.VISION_THINKING_BUDGET = VISION_THINKING_BUDGET;
+handler.VISION_MAX_OUTPUT_TOKENS = VISION_MAX_OUTPUT_TOKENS;
+handler.FAST_MAX_OUTPUT_TOKENS = FAST_MAX_OUTPUT_TOKENS;
+handler.MAX_COACH_RULES_CHARS = MAX_COACH_RULES_CHARS;
+handler.ALL_PITCH_MODES = ALL_PITCH_MODES;
+handler.ALL_ARROW_TYPES = ALL_ARROW_TYPES;
 handler.isIncrementalEditPrompt = isIncrementalEditPrompt;
 handler.isDetailedTacticalPrompt = isDetailedTacticalPrompt;
 handler.buildDynamicLaneMatrixBlock = buildDynamicLaneMatrixBlock;
 handler.buildDynamicIntentBlock = buildDynamicIntentBlock;
 handler.resolveSystemCodeFromPrompt = resolveSystemCodeFromPrompt;
 handler.resolveGeminiRouting = resolveGeminiRouting;
+handler.normalizeTeamIdServer = normalizeTeamIdServer;
+handler.normalizeArrowTypeServer = normalizeArrowTypeServer;
+handler.sanitizeSafeColorServer = sanitizeSafeColorServer;
+handler.sanitizeCoachRulesServer = sanitizeCoachRulesServer;
 handler.sanitizeAiPlayerLabel = sanitizeAiPlayerLabel;
 handler.enforceServerConstraints = enforceServerConstraints;
 handler.buildTextPrompt = buildTextPrompt;
