@@ -64,15 +64,16 @@ import {
 } from '../engine/aiScenarioMapper';
 import {
   AnchoredScenario,
+  appendVariantToExerciseResponse,
   boardStateToLockedGeminiScenario,
   buildAnchoredVariantPrompt,
   captureAnchoredScenarioFromBoard,
   readAnchoredScenarioFromStorage,
   saveAnchoredScenarioToStorage,
-  upsertVariantInExerciseResponse,
 } from '../engine/anchoredScenarioMemory';
 import { parseRondoRequest } from '../engine/rondoEngine';
 import {
+  MIN_PLAYER_SEPARATION,
   computeCleanExteriorAmplitudeSlots,
   computeInwardGoalRotation,
   computeLinearDuelExteriorJokerSlots,
@@ -81,6 +82,8 @@ import {
   extractReferencePolygon,
   isPointInPolygon,
   promptExplicitlyAddsExtraJokers,
+  promptSpecifiesInteriorOnlyJokers,
+  resolveInteriorPolygonPositions,
   sanitizeLinearDuelDefenders,
 } from '../engine/tacticalValidationLayer';
 import {
@@ -359,56 +362,119 @@ export function buildProgressedUnlockedVariantBoard(
   const explicitlyAddsExtraJoker = promptExplicitlyAddsExtraJokers(
     `${variantTitle} ${variantDescription}`
   );
+  const interiorOnlyRequested = promptSpecifiesInteriorOnlyJokers(
+    `${variantTitle} ${variantDescription}`
+  );
   const refPolyForVariant = extractReferencePolygon(cloned.equipment, firstFrame.zonas);
+  const explicitInteriorTargetCountMatch = cue.match(
+    /\b(dos|tres|cuatro|segundo|segunda|[2-4])\s+(?:comod[ií]n(?:es)?|apoyos?\s+neutral(?:es)?)\b/i
+  );
+  const requestedInteriorJokerCount = explicitInteriorTargetCountMatch
+    ? /^dos|segundo|segunda|2$/i.test(explicitInteriorTargetCountMatch[1])
+      ? 2
+      : /^tres|3$/i.test(explicitInteriorTargetCountMatch[1])
+        ? 3
+        : /^cuatro|4$/i.test(explicitInteriorTargetCountMatch[1])
+          ? 4
+          : 2
+    : Math.max(1, existingBaseJokers.length);
 
-  // Helper: Inject 1 real interior Joker (+1 / tercer hombre) inside the active zone,
-  // OR relocate an existing exterior C1 inside if Base already has a joker and no extra joker was requested.
+  // Helper: Inject 1..N real interior Jokers inside the active zone,
+  // OR relocate existing exterior jokers inside so exterior count stays 0 when interior-only is requested.
   const applyInteriorJokerProgression = (): boolean => {
     if (constraints.forbidJokers) return false;
-    if (existingBaseJokers.length > 0 && !explicitlyAddsExtraJoker) {
+    if (interiorOnlyRequested || (existingBaseJokers.length > 0 && !explicitlyAddsExtraJoker)) {
       const outsideExisting =
         refPolyForVariant.length >= 3
-          ? existingBaseJokers.find((j) => !isPointInPolygon(j, refPolyForVariant))
-          : undefined;
-      if (!wantsInteriorJoker || !outsideExisting) {
+          ? existingBaseJokers.filter((j) => !isPointInPolygon(j, refPolyForVariant))
+          : existingBaseJokers;
+      if (!wantsInteriorJoker && !interiorOnlyRequested) {
         return false;
       }
-      // Relocate the existing C1 inside the polygon (reconciling id/dorsal — zero C2 duplication!)
-      const targetId = outsideExisting.id;
-      const targetColor = outsideExisting.customColor || resolveHighContrastJokerColor(firstFrame.jugadores);
+      const targetTotalInside = interiorOnlyRequested
+        ? Math.max(requestedInteriorJokerCount, existingBaseJokers.length)
+        : existingBaseJokers.length;
+      const missingCount = Math.max(0, targetTotalInside - existingBaseJokers.length);
+      const extraNums = getNextFreeJokerNumbers(firstFrame.jugadores, missingCount);
+      const targetColor =
+        existingBaseJokers[0]?.customColor || resolveHighContrastJokerColor(firstFrame.jugadores);
+      const outsideIds = new Set(outsideExisting.map((j) => j.id));
+
       cloned.frames = cloned.frames.map((frame, fi) => {
-        const dxShift = fi % 2 === 0 ? 3.2 : -3.2;
-        const dyShift = fi % 3 === 0 ? -2.8 : 2.8;
-        let jx = clampVariantCoord(centerX + dxShift, Math.max(12, minX + 4), Math.min(88, maxX - 4));
-        let jy = clampVariantCoord(centerY + dyShift, Math.max(14, minY + 4), Math.min(86, maxY - 4));
-        for (const p of frame.jugadores) {
-          if (p.id === targetId) continue;
-          if (Math.hypot(p.x - jx, p.y - jy) < 6.5) {
-            jx = clampVariantCoord(jx + (jx >= centerX ? 5.5 : -5.5), 14, 86);
-            jy = clampVariantCoord(jy + (jy >= centerY ? 4.5 : -4.5), 14, 86);
-          }
+        let nextPlayers = frame.jugadores.map((p, idx) => {
+          if (!outsideIds.has(p.id)) return { ...p };
+          const ang = (Math.PI * 2 * idx) / Math.max(2, targetTotalInside) + fi * 0.35;
+          return {
+            ...p,
+            x: clampVariantCoord(centerX + Math.cos(ang) * 5.2, Math.max(12, minX + 4), Math.min(88, maxX - 4)),
+            y: clampVariantCoord(centerY + Math.sin(ang) * 4.6, Math.max(14, minY + 4), Math.min(86, maxY - 4)),
+          };
+        });
+
+        extraNums.forEach((jNum, extraIdx) => {
+          const ang =
+            (Math.PI * 2 * (existingBaseJokers.length + extraIdx)) / Math.max(2, targetTotalInside) +
+            fi * 0.35 +
+            Math.PI / 3;
+          nextPlayers = [
+            ...nextPlayers,
+            {
+              id: `joker-C${jNum}`,
+              dorsal: jNum,
+              nombre: `Comodín ${jNum}`,
+              sigla: `C${jNum}`,
+              equipo: 'neutral',
+              customColor: targetColor,
+              customTextColor: '#0f172a',
+              x: clampVariantCoord(centerX + Math.cos(ang) * 5.5, Math.max(12, minX + 4), Math.min(88, maxX - 4)),
+              y: clampVariantCoord(centerY + Math.sin(ang) * 4.8, Math.max(14, minY + 4), Math.min(86, maxY - 4)),
+            },
+          ];
+        });
+
+        if (refPolyForVariant.length >= 3) {
+          const interiorGroup = nextPlayers.filter(
+            (p) => p.equipo === 'neutral' || isPointInPolygon(p, refPolyForVariant)
+          );
+          const posMap = new Map(interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }]));
+          const extObs = nextPlayers
+            .filter((p) => !posMap.has(p.id))
+            .map((p) => ({ x: p.x, y: p.y }));
+          resolveInteriorPolygonPositions(
+            interiorGroup.map((p) => p.id),
+            posMap,
+            refPolyForVariant,
+            extObs,
+            MIN_PLAYER_SEPARATION,
+            2.4
+          );
+          nextPlayers = nextPlayers.map((p) => {
+            const resolved = posMap.get(p.id);
+            return resolved ? { ...p, x: resolved.x, y: resolved.y } : p;
+          });
         }
-        const nextPlayers = frame.jugadores.map((p) =>
-          p.id === targetId ? { ...p, x: jx, y: jy } : p
-        );
+
+        const primaryJoker = nextPlayers.find((p) => p.equipo === 'neutral');
         const teamAPlayers = nextPlayers.filter((p) => p.equipo === 'A');
         const passer = teamAPlayers[fi % Math.max(1, teamAPlayers.length)] ?? nextPlayers[0];
         const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
         const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
-        const passIn: PitchArrow = {
-          id: `arr-var-int-reloc-${fi + 1}`,
-          tipo: 'pase',
-          x1: originX,
-          y1: originY,
-          x2: jx,
-          y2: jy,
-          color: targetColor,
-          trajectory: 'raso',
-        };
+        const passIn: PitchArrow | null = primaryJoker
+          ? {
+              id: `arr-var-int-reloc-${fi + 1}`,
+              tipo: 'pase',
+              x1: originX,
+              y1: originY,
+              x2: primaryJoker.x,
+              y2: primaryJoker.y,
+              color: targetColor,
+              trajectory: 'raso',
+            }
+          : null;
         return {
           ...frame,
           jugadores: nextPlayers,
-          flechas: [...frame.flechas, passIn],
+          flechas: passIn ? [...frame.flechas, passIn] : frame.flechas,
         };
       });
       return true;
@@ -930,18 +996,39 @@ export function buildProgressedUnlockedVariantBoard(
 
     cloned.frames = cloned.frames.map((frame, fi) => {
       const ball = frame.pelotas[0] ?? { x: centerX, y: centerY };
-      const nextPlayers = frame.jugadores.map((p) => {
+      let nextPlayers = frame.jugadores.map((p) => {
         if (p.equipo !== 'B' || p.dorsal === 1) return p;
         const dx = ball.x - p.x;
         const dy = ball.y - p.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const pull = Math.min(5.5, dist * 0.28);
+        const pull = Math.min(4.2, dist * 0.22);
         return {
           ...p,
           x: clampVariantCoord(p.x + (dx / dist) * pull, 8, 92),
           y: clampVariantCoord(p.y + (dy / dist) * pull, 10, 90),
         };
       });
+      if (refPolyForVariant.length >= 3) {
+        const interiorGroup = nextPlayers.filter((p) => isPointInPolygon(p, refPolyForVariant));
+        if (interiorGroup.length >= 2) {
+          const posMap = new Map(interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }]));
+          const extObs = nextPlayers
+            .filter((p) => !posMap.has(p.id))
+            .map((p) => ({ x: p.x, y: p.y }));
+          resolveInteriorPolygonPositions(
+            interiorGroup.map((p) => p.id),
+            posMap,
+            refPolyForVariant,
+            extObs,
+            MIN_PLAYER_SEPARATION,
+            2.4
+          );
+          nextPlayers = nextPlayers.map((p) => {
+            const resolved = posMap.get(p.id);
+            return resolved ? { ...p, x: resolved.x, y: resolved.y } : p;
+          });
+        }
+      }
       const switchArrow: PitchArrow = {
         id: `arr-var-zone-${fi + 1}`,
         tipo: 'pase',
@@ -1106,27 +1193,52 @@ export function ensureDistinctUnlockedVariant(
   const baseJokerCount = (baseCompiled.frames[0]?.jugadores ?? []).filter(
     (p) => p.equipo === 'neutral'
   ).length;
-  const candJokerCount = (candidateCompiled.frames[0]?.jugadores ?? []).filter(
+  const candNeutrals = (candidateCompiled.frames[0]?.jugadores ?? []).filter(
     (p) => p.equipo === 'neutral'
-  ).length;
+  );
+  const candJokerCount = candNeutrals.length;
+  const candPoly = extractReferencePolygon(
+    candidateCompiled.equipment,
+    candidateCompiled.frames[0]?.zonas
+  );
+  const candOutJokerCount =
+    candPoly.length >= 3
+      ? candNeutrals.filter((p) => !isPointInPolygon(p, candPoly)).length
+      : 0;
   const explicitlyAddsJoker = promptExplicitlyAddsExtraJokers(variantOwnPrompt);
+  const interiorOnlyJokers = promptSpecifiesInteriorOnlyJokers(variantOwnPrompt);
   const promisesPluralExteriorJokers =
-    /\b(comodines\s+exteriores|2\s+comodines|dos\s+comodines|comodines\b.*\b(?:amplitud|bandas?\s+opuestas|exterior(?:es)?))\b/i.test(
+    !interiorOnlyJokers &&
+    /\b(comodines\s+exteriores|comodines\s+por\s+fuera|comodines\b.*\b(?:amplitud|bandas?\s+opuestas|exterior(?:es)?))\b/i.test(
       cue
     );
+  const explicitTargetJokerMatch = cue.match(
+    /\b(dos|tres|cuatro|segundo|segunda|[2-4])\s+(?:comod[ií]n(?:es)?|apoyos?\s+neutral(?:es)?)\b/i
+  );
+  const explicitTargetJokerCount = explicitTargetJokerMatch
+    ? /^dos|segundo|segunda|2$/i.test(explicitTargetJokerMatch[1])
+      ? 2
+      : /^tres|3$/i.test(explicitTargetJokerMatch[1])
+        ? 3
+        : /^cuatro|4$/i.test(explicitTargetJokerMatch[1])
+          ? 4
+          : 2
+    : null;
   const promisesJoker =
     (explicitlyAddsJoker || baseJokerCount === 0) &&
     /\b(\+\s*1|comod[ií]n|comodines|apoyo\s+interno|tercer\s+hombre)\b/i.test(cue);
   const constraints = extractVariantConstraints(compileOptions.methodologyContext);
-  const requiredJokerCount = promisesPluralExteriorJokers
-    ? Math.max(2, baseJokerCount + 2)
-    : promisesJoker
-      ? baseJokerCount + 1
-      : baseJokerCount;
+  const requiredJokerCount = interiorOnlyJokers
+    ? explicitTargetJokerCount ?? Math.max(1, baseJokerCount)
+    : promisesPluralExteriorJokers
+      ? Math.max(2, baseJokerCount + 2)
+      : promisesJoker
+        ? Math.max(explicitTargetJokerCount ?? 0, baseJokerCount + 1)
+        : baseJokerCount;
   const missedPromisedJoker =
-    (promisesJoker || promisesPluralExteriorJokers) &&
     !constraints.forbidJokers &&
-    candJokerCount < requiredJokerCount;
+    ((interiorOnlyJokers && (candJokerCount < requiredJokerCount || candOutJokerCount > 0)) ||
+      ((promisesJoker || promisesPluralExteriorJokers) && candJokerCount < requiredJokerCount));
 
   const isEquivalent = areCompiledBoardsEquivalent(baseCompiled, candidateCompiled);
 
@@ -1173,6 +1285,8 @@ interface SpeechRecognitionInstance {
   start: () => void;
   stop: () => void;
 }
+
+export const MAX_ACCUMULATED_VARIANTS = 5;
 
 export type CoachModalityOption = 'Fútbol 11' | 'Fútbol 9' | 'Fútbol 7' | 'Fútbol 5';
 
@@ -1618,6 +1732,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   }, [currentBoardState, editingVariantIndex]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const requestAbortRef = useRef<AbortController | null>(null);
   const requestLockRef = useRef<boolean>(false);
   const lastVoiceApplyAtRef = useRef<number>(0);
@@ -1672,11 +1787,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       return;
     }
 
+    const existingVariants = Math.max(0, (result?.escenarios?.length ?? 1) - 1);
     setAnchoredScenario(captured);
     saveAnchoredScenarioToStorage(captured);
     onAnchoredScenarioChange?.(captured);
     setIsVariantMode(true);
-    setVariantCount(0);
+    setEditingVariantIndex(null);
+    setVariantCount(existingVariants);
     setActiveScenarioIndex(0);
     setPrompt('');
     showTimedToast(`Base anclada: "${captured.title}"`);
@@ -1689,9 +1806,52 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   };
 
   const handleStartNewVariant = () => {
+    const currentTotal = result?.escenarios?.length ?? 0;
+    const nextVariantNum = Math.max(1, currentTotal || variantCount + 1);
+    if (currentTotal >= 1 + MAX_ACCUMULATED_VARIANTS) {
+      showTimedToast(`Máximo de ${MAX_ACCUMULATED_VARIANTS} variantes alcanzado para esta base`);
+      return;
+    }
+
+    // Ensure Base (scenarios[0]) is anchored cleanly without mutating or dropping existing scenarios[0..N]
+    let anchorToUse = anchoredScenario;
+    if (!anchorToUse && result && result.escenarios[0]) {
+      const baseEsc = JSON.parse(JSON.stringify(result.escenarios[0])) as GeminiScenario;
+      const compiledBase = compileAiScenarioToBoardState(baseEsc, {
+        activePitchMode: baseEsc.tipoCancha || pitchMode,
+        isPitchFlipped: Boolean(isPitchFlipped),
+        tacticalPrompt: baseEsc.tacticalPrompt || undefined,
+        teamAppearance,
+        coachProfile,
+      });
+      anchorToUse = captureAnchoredScenarioFromBoard(compiledBase, {
+        title: baseEsc.nombre || result.titulo,
+        category: objetivoTactico,
+        modality: modalidad,
+      });
+    } else if (!anchorToUse && currentBoardState) {
+      anchorToUse = captureAnchoredScenarioFromBoard(currentBoardState, {
+        title: result?.titulo,
+        category: objetivoTactico,
+        modality: modalidad,
+      });
+    }
+
+    if (anchorToUse) {
+      setAnchoredScenario(anchorToUse);
+      saveAnchoredScenarioToStorage(anchorToUse);
+      onAnchoredScenarioChange?.(anchorToUse);
+    }
+
+    setIsVariantMode(true);
+    setEditingVariantIndex(null);
+    setVariantCount(Math.max(0, currentTotal - 1));
     setActiveScenarioIndex(0);
     setPrompt('');
-    showTimedToast(`Listo para crear Variante ${variantCount + 1}`);
+    window.setTimeout(() => {
+      promptTextareaRef.current?.focus();
+    }, 30);
+    showTimedToast(`Listo para añadir Variante ${nextVariantNum} (Base y variantes previas intactas)`);
   };
 
   const updateCoachProfile = (updater: (prev: CoachProfileMemory) => CoachProfileMemory) => {
@@ -1874,9 +2034,12 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       tacticalPrompt: preset.nombre,
     });
 
+    const preservedTail = result.escenarios
+      .slice(2)
+      .map((sc) => JSON.parse(JSON.stringify(sc)) as GeminiScenario);
     const nextResult: GeminiExerciseResponse = {
       ...result,
-      escenarios: [baseScenario, nextVariantScenario],
+      escenarios: [baseScenario, nextVariantScenario, ...preservedTail],
     };
     setResult(nextResult);
     onResultGenerated?.(nextResult);
@@ -2361,13 +2524,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         Boolean(currentBoardState);
 
       const activeVariantAnchor = !isEditingActiveVariant && isVariantMode ? anchoredScenario : null;
-      const isEditingExistingVariant =
-        Boolean(activeVariantAnchor) &&
-        activeScenarioIndex >= 1 &&
-        Boolean(result && activeScenarioIndex < result.escenarios.length);
-      const targetVariantNumber = isEditingExistingVariant
-        ? activeScenarioIndex
-        : variantCount + 1;
+      const existingScenarioCount = result?.escenarios?.length ?? 0;
+      const targetVariantNumber = Math.max(1, existingScenarioCount || variantCount + 1);
       const activeVariantAnchorBoard: BoardState | null = activeVariantAnchor
         ? {
             pitchMode: activeVariantAnchor.pitchType,
@@ -2536,55 +2694,73 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           showTimedToast('Variante actualizada con IA (Base original intacta)');
         }
       } else if (activeVariantAnchor) {
-        // If the variant prompt explicitly requests a deterministic rondo/multizone geometric
-        // mutation (e.g. "2 rondos" -> "6 rondos"), compile it directly via rondoEngine.ts so
-        // scenarios[1] updates in-place with all real frames, cones, and pitchMode (e.g. Campo Liso).
+        // If the variant prompt (or inherited Base prompt) is a deterministic rondo/multizone
+        // exercise, compile it directly via compileAiScenarioToBoardState so interior/exterior
+        // neutral parity and exact polygon geometry are strictly preserved on the appended variant.
         let precomputedVariant: GeminiScenario | undefined;
-        const variantRondoSpec = parseRondoRequest(cleanPrompt);
-        if (variantRondoSpec) {
-          const rawCandidate = data.escenarios[0] ?? {
-            nombre: `Variante 1: ${cleanPrompt || activeVariantAnchor.title}`,
-            descripcion: cleanPrompt || `Variante sobre ${activeVariantAnchor.title}`,
-            tipoCancha: activeVariantAnchor.pitchType,
-            materialesEnCancha: [],
-            fotogramas: [],
-          };
+        const baseScenarioPrompt =
+          result?.escenarios?.[0]?.tacticalPrompt ||
+          activeVariantAnchor.title ||
+          '';
+        const directVariantRondo = parseRondoRequest(cleanPrompt);
+        const baseIsRondo = Boolean(parseRondoRequest(baseScenarioPrompt));
+        const rawCandidate = data.escenarios[0] ?? {
+          nombre: `Variante ${targetVariantNumber}: ${cleanPrompt || activeVariantAnchor.title}`,
+          descripcion: cleanPrompt || `Variante ${targetVariantNumber} sobre ${activeVariantAnchor.title}`,
+          tipoCancha: activeVariantAnchor.pitchType,
+          materialesEnCancha: [],
+          fotogramas: [],
+        };
+        const variantDirectiveText =
+          cleanPrompt ||
+          `${rawCandidate.nombre || ''} ${rawCandidate.descripcion || ''}`.trim();
+
+        if (directVariantRondo || baseIsRondo) {
           const compiledRondoBoard = compileAiScenarioToBoardState(
             {
               ...rawCandidate,
               tipoCancha: activeVariantAnchor.pitchType,
-              tacticalPrompt: cleanPrompt,
+              basePrompt: baseScenarioPrompt || undefined,
+              tacticalPrompt: variantDirectiveText || undefined,
               anchoredVariantLock: false,
             },
             {
               activePitchMode: activeVariantAnchor.pitchType,
               isPitchFlipped: activeVariantAnchor.isPitchFlipped,
-              tacticalPrompt: cleanPrompt,
+              tacticalPrompt: variantDirectiveText || undefined,
               teamAppearance,
               coachProfile,
             }
           );
           const rawName = (rawCandidate.nombre || cleanPrompt || activeVariantAnchor.title).trim();
-          const variantTitle = /^variante\b/i.test(rawName) ? rawName : `Variante: ${rawName}`;
+          const variantTitle = new RegExp(`^variante\\s+${targetVariantNumber}\\b`, 'i').test(rawName)
+            ? rawName
+            : /^variante\b/i.test(rawName)
+              ? `Variante ${targetVariantNumber}: ${rawName.replace(/^variante\s*\d*\s*[:.-]?\s*/i, '')}`
+              : `Variante ${targetVariantNumber}: ${rawName}`;
           precomputedVariant = boardStateToLockedGeminiScenario(compiledRondoBoard, {
             nombre: variantTitle,
-            descripcion: rawCandidate.descripcion?.trim() || cleanPrompt || `Variante sobre ${activeVariantAnchor.title}`,
-            tacticalPrompt: cleanPrompt,
+            descripcion:
+              rawCandidate.descripcion?.trim() ||
+              cleanPrompt ||
+              `Variante ${targetVariantNumber} sobre ${activeVariantAnchor.title}`,
+            tacticalPrompt: variantDirectiveText || undefined,
           });
         }
 
-        const stackedResult = upsertVariantInExerciseResponse(
+        const stackedResult = appendVariantToExerciseResponse(
           result,
           data,
           activeVariantAnchor,
-          1,
+          targetVariantNumber,
           cleanPrompt,
           precomputedVariant
         );
+        const appendedIdx = Math.max(1, stackedResult.escenarios.length - 1);
         setResult(stackedResult);
-        setVariantCount(1);
-        setActiveScenarioIndex(1);
-        const generatedScenario = stackedResult.escenarios[1];
+        setVariantCount(Math.max(0, stackedResult.escenarios.length - 1));
+        setActiveScenarioIndex(appendedIdx);
+        const generatedScenario = stackedResult.escenarios[appendedIdx];
         if (generatedScenario) {
           lastAiSnapshotRef.current = compileAiScenarioToBoardState(generatedScenario, {
             activePitchMode: activeVariantAnchor.pitchType,
@@ -2595,7 +2771,9 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           });
         }
         onResultGenerated?.(stackedResult);
-        showTimedToast('Variante actualizada sobre la Base Anclada (2 escenarios únicos)');
+        showTimedToast(
+          `Variante ${appendedIdx} añadida (${stackedResult.escenarios.length} escenarios · Base y variantes previas intactas)`
+        );
       } else {
         variantCycleRef.current = 0;
         const methodologyCtx: VariantMethodologyContext = {
@@ -2665,6 +2843,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           escenarios: processedScenarios,
         };
         setResult(processedResult);
+        setVariantCount(Math.max(0, processedScenarios.length - 1));
         setActiveScenarioIndex(0);
         setEditingVariantIndex(null);
         if (baseCompiled) {
@@ -2835,7 +3014,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
         {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
-          <div className="sticky top-0 z-20 flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-indigo-950/95 backdrop-blur-md border border-indigo-400/70 text-indigo-100 shadow-lg shadow-slate-950/70">
+          <div className="sticky top-0 z-30 -mx-3 -mt-3 px-3 py-2 bg-indigo-950 border-b border-indigo-400/80 text-indigo-100 shadow-lg shadow-slate-950 flex items-center justify-between gap-1.5 sm:gap-2">
             <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
               <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
               <div className="min-w-0 flex-1">
@@ -3507,6 +3686,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         {/* Prompt Input & Multimodal Attachments */}
         <div data-tour-step="5-prompt" className="space-y-2">
           <textarea
+            ref={promptTextareaRef}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
@@ -3566,10 +3746,8 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     <span className="text-[11px] font-bold truncate">
-                      🔒 Base anclada: {anchoredScenario.title} —{' '}
-                      {activeScenarioIndex >= 1
-                        ? `Editando Variante ${activeScenarioIndex}`
-                        : 'Modo Variante'}
+                      Base anclada: {anchoredScenario.title} — Añadir Variante{' '}
+                      {Math.max(1, result?.escenarios?.length ?? variantCount + 1)}
                     </span>
                   </div>
                   <button
@@ -3580,20 +3758,19 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                     ✕ Soltar base
                   </button>
                 </div>
-                {variantCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleStartNewVariant}
-                    className={`w-full min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
-                      activeScenarioIndex === 0
-                        ? 'bg-emerald-700/30 border-emerald-500/70 text-emerald-200'
-                        : 'bg-slate-800/90 hover:bg-emerald-700/25 border-slate-700 hover:border-emerald-500/60 text-slate-100'
-                    }`}
-                  >
-                    <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <span>+ Nueva Variante (Variante {variantCount + 1})</span>
-                  </button>
-                )}
+                {(result?.escenarios?.length ?? 0) >= 1 &&
+                  (result?.escenarios?.length ?? 0) < 1 + MAX_ACCUMULATED_VARIANTS && (
+                    <button
+                      type="button"
+                      onClick={handleStartNewVariant}
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border bg-emerald-700/25 hover:bg-emerald-700/40 border-emerald-500/65 text-emerald-100 text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors"
+                    >
+                      <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>
+                        + Añadir Variante {Math.max(1, result?.escenarios?.length ?? variantCount + 1)}
+                      </span>
+                    </button>
+                  )}
               </div>
             ) : (
               <button
@@ -3603,7 +3780,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 className="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-800/80 hover:bg-slate-800 disabled:opacity-45 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-colors touch-manipulation"
               >
                 <Unlock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                <span>🔓 Anclar ejercicio actual como Base</span>
+                <span>Anclar ejercicio actual como Base</span>
               </button>
             )}
           </div>
@@ -3717,6 +3894,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 <>
                   <Wand2 className="w-4 h-4" />
                   <span>Aplicar a la variante</span>
+                </>
+              ) : isVariantMode && anchoredScenario ? (
+                <>
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    Generar Variante {Math.max(1, result?.escenarios?.length ?? variantCount + 1)}
+                  </span>
                 </>
               ) : (
                 <>
@@ -3973,6 +4157,24 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 </div>
                 );
               })}
+
+              {/* Deterministic Cumulative Variant Append CTA (always visible when Base exists) */}
+              {result.escenarios.length >= 1 && (
+                <button
+                  type="button"
+                  onClick={handleStartNewVariant}
+                  disabled={loading || result.escenarios.length >= 1 + MAX_ACCUMULATED_VARIANTS}
+                  aria-label={`Añadir Variante ${result.escenarios.length} manteniendo la Base y variantes previas intactas`}
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-emerald-700/20 hover:bg-emerald-700/35 disabled:opacity-45 border border-emerald-500/60 text-emerald-200 text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors"
+                >
+                  <Plus className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    {result.escenarios.length >= 1 + MAX_ACCUMULATED_VARIANTS
+                      ? `Máximo de ${MAX_ACCUMULATED_VARIANTS} variantes alcanzado`
+                      : `+ Añadir Variante ${result.escenarios.length}`}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
         )}

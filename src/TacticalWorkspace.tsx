@@ -798,6 +798,19 @@ export function TacticalWorkspace() {
       ? boardState.frames[displayFrameIndex + 1]
       : undefined;
   const isFinalFrame = displayFrameIndex >= boardState.frames.length - 1;
+  const isLoopWrapReset = isPlaying && displayFrameIndex === 0;
+
+  // Ensure any external scenario/board swap cleanly stops stale playback without touching drag/flip state
+  const firstFrameSignature = boardState.frames[0]?.id ?? '';
+  const prevFirstFrameSignatureRef = useRef<string>(firstFrameSignature);
+  useEffect(() => {
+    if (prevFirstFrameSignatureRef.current !== firstFrameSignature) {
+      prevFirstFrameSignatureRef.current = firstFrameSignature;
+      if (isPlaying) {
+        stopPlayback();
+      }
+    }
+  }, [firstFrameSignature, isPlaying, stopPlayback]);
   const liveZigzagSample = useMemo(() => {
     if (!isPlaying || !activeZigzagTransition) return null;
     const fromF = boardState.frames[activeZigzagTransition.fromIdx];
@@ -2348,7 +2361,7 @@ export function TacticalWorkspace() {
                 playerPhotos={playerPhotos}
                 isPlaying={isPlaying}
                 cleanCaptureMode={isCapturingClean || isExportingVideo}
-                transitionMs={liveZigzagSample ? 0 : transitionMs}
+                transitionMs={liveZigzagSample || isLoopWrapReset ? 0 : transitionMs}
                 placementEquipment={placementEquipment}
                 onPlaceEquipmentAt={handlePlaceEquipmentOnPitch}
                 selectedItem={selectedItem}

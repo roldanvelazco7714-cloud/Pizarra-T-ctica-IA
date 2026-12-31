@@ -1173,7 +1173,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   // Decoupled GPU compositor transitions per entity channel:
   // Moving/anchoring players or equipment never alters or forces ball transitions.
   const playerTransitionStyle: React.CSSProperties = useMemo(() => {
-    if (dragging?.kind === 'player' || cleanCaptureMode) {
+    if (dragging?.kind === 'player' || cleanCaptureMode || (isPlaying && transitionMs <= 0)) {
       return {
         transition: 'none',
         willChange: 'transform',
@@ -1196,7 +1196,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   }, [dragging?.kind, isPlaying, cleanCaptureMode, transitionMs]);
 
   const ballTransitionStyle: React.CSSProperties = useMemo(() => {
-    if (dragging?.kind === 'ball' || cleanCaptureMode) {
+    if (dragging?.kind === 'ball' || cleanCaptureMode || (isPlaying && transitionMs <= 0)) {
       return {
         transition: 'none',
         willChange: 'transform',
@@ -1219,7 +1219,7 @@ const PitchSVGInner: React.FC<PitchSVGProps> = ({
   }, [dragging?.kind, isPlaying, cleanCaptureMode, transitionMs]);
 
   const equipmentTransitionStyle: React.CSSProperties = useMemo(() => {
-    if (dragging?.kind === 'equipment' || cleanCaptureMode) {
+    if (dragging?.kind === 'equipment' || cleanCaptureMode || (isPlaying && transitionMs <= 0)) {
       return {
         transition: 'none',
         willChange: 'transform',

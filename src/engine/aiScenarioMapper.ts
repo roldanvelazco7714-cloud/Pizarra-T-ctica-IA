@@ -1420,10 +1420,17 @@ export function compileAiScenarioToBoardState(
       const baseOutNeutrals = baseNeutrals.length - baseInNeutrals;
 
       // Preserve total neutral count from Base without duplicating inside+outside when
-      // rondoSpec already accounts for all Base neutrals (e.g. interior C1 corrected vs raw outside C1).
+      // rondoSpec already accounts for all Base neutrals (e.g. interior C1 corrected vs raw outside C1),
+      // and NEVER leak residual exterior Base jokers when the variant explicitly specifies interior-only jokers!
       let resolvedInsideJokers = rondoSpec.insideJokers;
       let resolvedOutJokers = rondoSpec.jokers;
-      if (rondoSpec.explicitlyAddsJokers) {
+      if (rondoSpec.explicitJokerPlacement === 'inside') {
+        resolvedInsideJokers = Math.max(baseNeutrals.length, rondoSpec.insideJokers);
+        resolvedOutJokers = 0;
+      } else if (rondoSpec.explicitJokerPlacement === 'outside' && baseInNeutrals === 0) {
+        resolvedInsideJokers = 0;
+        resolvedOutJokers = Math.max(baseNeutrals.length, rondoSpec.jokers);
+      } else if (rondoSpec.explicitlyAddsJokers) {
         resolvedInsideJokers = Math.max(baseInNeutrals, rondoSpec.insideJokers);
         resolvedOutJokers = Math.max(baseOutNeutrals, rondoSpec.jokers);
       } else {

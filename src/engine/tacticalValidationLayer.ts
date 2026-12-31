@@ -3481,12 +3481,12 @@ export function resolveNeutralPlayerCollisionsOnFrames(
   minSep = MIN_PLAYER_SEPARATION
 ): AnimationFrame[] {
   if (frames.length === 0) return frames as AnimationFrame[];
+  const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
   const hasAnyNeutral = frames.some((fg) =>
     fg.jugadores.some((p) => p.equipo === 'neutral')
   );
-  if (!hasAnyNeutral) return frames as AnimationFrame[];
+  if (!hasAnyNeutral && poly.length < 3) return frames as AnimationFrame[];
 
-  const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
   const edges = poly.length >= 3 ? getPolygonEdges(poly) : [];
   const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
     x: clampCoordinate(pt.x, surface.minX + 2.0, surface.maxX - 2.0),
@@ -3495,8 +3495,6 @@ export function resolveNeutralPlayerCollisionsOnFrames(
 
   return frames.map((fg) => {
     const neutrals = fg.jugadores.filter((p) => p.equipo === 'neutral');
-    if (neutrals.length === 0) return fg;
-
     const hasNeutralCollision = neutrals.some((n) =>
       fg.jugadores.some(
         (other) =>
@@ -3505,7 +3503,16 @@ export function resolveNeutralPlayerCollisionsOnFrames(
           Math.hypot(n.x - other.x, n.y - other.y) < minSep
       )
     );
-    if (!hasNeutralCollision) return fg;
+    const interiorPlayersInPoly =
+      poly.length >= 3
+        ? fg.jugadores.filter((p) => p.rolEntidad !== 'staff' && isPointInPolygon(p, poly))
+        : [];
+    const hasInteriorCollision = interiorPlayersInPoly.some((a, i) =>
+      interiorPlayersInPoly.some(
+        (b, j) => j > i && Math.hypot(a.x - b.x, a.y - b.y) < minSep
+      )
+    );
+    if (!hasNeutralCollision && !hasInteriorCollision) return fg;
 
     const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
     const nextBalls = fg.pelotas.map((b) => ({ ...b }));
@@ -3518,19 +3525,12 @@ export function resolveNeutralPlayerCollisionsOnFrames(
       }
     };
 
-    // 1. Interior neutrals: resolve strictly INSIDE polygon alongside interior defenders/players
+    // 1. Interior tokens (interior neutrals + interior defenders): resolve strictly INSIDE polygon
     if (poly.length >= 3) {
-      const interiorNeutrals = nextPlayers.filter(
-        (p) => p.equipo === 'neutral' && isPointInPolygon(p, poly)
+      const interiorGroup = nextPlayers.filter(
+        (p) => p.rolEntidad !== 'staff' && isPointInPolygon(p, poly)
       );
-      if (interiorNeutrals.length > 0) {
-        const interiorOthers = nextPlayers.filter(
-          (p) =>
-            p.equipo !== 'neutral' &&
-            p.rolEntidad !== 'staff' &&
-            isPointInPolygon(p, poly)
-        );
-        const interiorGroup = [...interiorNeutrals, ...interiorOthers];
+      if (interiorGroup.length >= 2) {
         const prevPos = new Map(interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }]));
         const posMap = new Map<string, PolygonPoint>(
           interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }])
@@ -4319,8 +4319,40 @@ export function reanchorAndPruneOrphanArrowsOnFrames(
       }
     }
 
+    // Keep balls anchored to relocated holders and aligned with primary pass arrow origin
+    const nextBalls = fg.pelotas.map((b) => {
+      const origHolder = findNearest(origPlayers, b.x, b.y, 4.0);
+      const relocatedHolder = origHolder ? finalById.get(origHolder.id) ?? null : null;
+      if (relocatedHolder) {
+        return {
+          ...b,
+          x: Number(relocatedHolder.x.toFixed(2)),
+          y: Number(relocatedHolder.y.toFixed(2)),
+        };
+      }
+      return { ...b };
+    });
+
+    const firstPassArrow = nextArrows.find(
+      (a) => a.tipo === 'pase' || a.tipo === 'curva_flecha'
+    );
+    if (firstPassArrow && nextBalls.length > 0) {
+      const b0 = nextBalls[0];
+      const ballNearAnyPlayer = findNearest(finalPlayers, b0.x, b0.y, 4.5) !== null;
+      const ballNearGoal = goalTargets.some((g) => Math.hypot(g.x - b0.x, g.y - b0.y) <= 6.5);
+      const distToPassOrigin = Math.hypot(firstPassArrow.x1 - b0.x, firstPassArrow.y1 - b0.y);
+      if (distToPassOrigin <= 6.5 || (!ballNearAnyPlayer && !ballNearGoal)) {
+        nextBalls[0] = {
+          ...b0,
+          x: firstPassArrow.x1,
+          y: firstPassArrow.y1,
+        };
+      }
+    }
+
     return {
       ...fg,
+      pelotas: nextBalls,
       flechas: nextArrows,
     };
   });
@@ -4681,6 +4713,38 @@ export function promptExplicitlyAddsExtraJokers(promptText?: string): boolean {
 }
 
 /**
+ * Returns true when the prompt/variant explicitly requests interior-only neutral jokers
+ * (e.g. "2 comodines internos", "segundo comodín neutral en espacio interior") WITHOUT
+ * mentioning any exterior jokers, so Base exterior jokers are reconciled rather than duplicated.
+ */
+export function promptSpecifiesInteriorOnlyJokers(promptText?: string): boolean {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!raw) return false;
+  const cleaned = raw
+    .replace(
+      /\b(?:(?:a|con|hacia|para|de)\s+)?(?:los\s+|las\s+|sus\s+)?(?:jugadores?|companeros?|poseedores?|atacantes?)\s+exterior(?:es)?\b/g,
+      ' '
+    )
+    .replace(/\b(?:a|con|hacia|para)\s+los\s+exterior(?:es)?\b/g, ' ');
+  const mentionsInsideJoker =
+    /\bcomodin(?:es)?\s+(?:neutral(?:es)?\s+)?(?:intern[oa]s?|interior(?:es)?|central(?:es)?|por\s+dentro|adentro|dentro\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|poligono)|en\s+(?:el\s+)?(?:espacio\s+interior|centro|medio))\b/.test(
+      cleaned
+    ) ||
+    /\b(?:por\s+dentro|adentro|espacio\s+interior|zona\s+interior)\b[^.,;\n]{0,36}\bcomodin(?:es)?\b/.test(
+      cleaned
+    );
+  const mentionsOutsideJoker =
+    /\bcomodin(?:es)?\s+(?:neutral(?:es)?\s+)?(?:exterior(?:es)?|extern[oa]s?|por\s+fuera|afuera|en\s+amplitud|en\s+(?:las\s+)?bandas?)\b/.test(
+      cleaned
+    ) ||
+    /\b(?:por\s+fuera|afuera|en\s+amplitud)\b[^.,;\n]{0,36}\bcomodin(?:es)?\b/.test(cleaned);
+  return mentionsInsideJoker && !mentionsOutsideJoker;
+}
+
+/**
  * Guarantees strict additive inheritance from a Base `GeminiScenario` into a Variant `GeminiScenario`:
  * - Never drops attackers, defenders, jokers (C1..), cones, goals, or zones from Base.
  * - Restores any omitted Base token from the corresponding Base frame and separates overlaps.
@@ -4772,7 +4836,9 @@ export function enforceAdditiveScenarioInheritance(
 
     const matchedVariantIndices = new Set<number>();
     const missingBasePlayers: typeof bPlayers = [];
-    const preserveSideSplit = promptExplicitlyAddsExtraJokers(promptText);
+    const preserveSideSplit =
+      promptExplicitlyAddsExtraJokers(promptText) &&
+      !promptSpecifiesInteriorOnlyJokers(promptText);
 
     for (const bp of bPlayers) {
       const baseNeutralInside =
@@ -4962,7 +5028,9 @@ export function enforceAdditiveBoardInheritance(
 
   const refPoly = extractReferencePolygon(nextEquipment, board.frames[0]?.zonas);
   const basePlayers = Array.isArray(base.jugadores) ? base.jugadores : [];
-  const preserveSideSplit = promptExplicitlyAddsExtraJokers(promptText);
+  const preserveSideSplit =
+    promptExplicitlyAddsExtraJokers(promptText) &&
+    !promptSpecifiesInteriorOnlyJokers(promptText);
 
   const nextFrames: AnimationFrame[] = board.frames.map((frame) => {
     const players = frame.jugadores.map((p) => ({ ...p }));
@@ -5066,9 +5134,14 @@ export function enforceAdditiveBoardInheritance(
       });
     }
 
+    const nextBalls = frame.pelotas.map((b) => ({ ...b }));
+
     if (refPoly.length >= 3) {
       const interior = players.filter((p) => isPointInPolygon(p, refPoly));
       if (interior.length > 0) {
+        const oldInterior = new Map<string, PolygonPoint>(
+          interior.map((p) => [p.id, { x: p.x, y: p.y }])
+        );
         const posMap = new Map<string, PolygonPoint>(
           interior.map((p) => [p.id, { x: p.x, y: p.y }])
         );
@@ -5085,9 +5158,18 @@ export function enforceAdditiveBoardInheritance(
         );
         for (const p of interior) {
           const resolved = posMap.get(p.id);
+          const oldP = oldInterior.get(p.id);
           if (resolved) {
             p.x = resolved.x;
             p.y = resolved.y;
+            if (oldP && (oldP.x !== resolved.x || oldP.y !== resolved.y)) {
+              for (const b of nextBalls) {
+                if (Math.hypot(b.x - oldP.x, b.y - oldP.y) <= 2.2) {
+                  b.x = resolved.x;
+                  b.y = resolved.y;
+                }
+              }
+            }
           }
         }
       }
@@ -5096,6 +5178,7 @@ export function enforceAdditiveBoardInheritance(
     return {
       ...frame,
       jugadores: players,
+      pelotas: nextBalls,
     };
   });
 

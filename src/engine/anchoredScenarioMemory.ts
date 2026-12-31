@@ -1519,6 +1519,10 @@ export function shieldVariantScenarioAgainstAnchor(
     }
     pinnedGoalGkIds.forEach((id) => combinedLockSet.add(id));
 
+    const preCollisionCoords = new Map<string, { x: number; y: number }>(
+      rawShieldedPlayers.map((p) => [p.id, { x: p.x, y: p.y }])
+    );
+
     const shieldedPlayers = resolveFramePlayerCollisions(
       rawShieldedPlayers,
       anchoredZonesForScenario,
@@ -1551,6 +1555,45 @@ export function shieldVariantScenarioAgainstAnchor(
         : anchored.baseSteps[Math.min(frameIdx, anchored.baseSteps.length - 1)]?.pelotas.map(
             (b) => ({ x: b.x, y: b.y })
           ) || [{ x: 50, y: 50 }];
+
+    // Re-anchor any ball held by a player whose position shifted during collision resolution
+    for (const ball of pelotas) {
+      let bestSp: (typeof shieldedPlayers)[number] | null = null;
+      let bestDist = 3.2;
+      for (const sp of shieldedPlayers) {
+        const oldPos = preCollisionCoords.get(sp.id);
+        if (!oldPos) continue;
+        const d = Math.hypot(ball.x - oldPos.x, ball.y - oldPos.y);
+        if (d <= bestDist) {
+          bestDist = d;
+          bestSp = sp;
+        }
+      }
+      if (bestSp) {
+        ball.x = bestSp.x;
+        ball.y = bestSp.y;
+      }
+    }
+
+    // Re-anchor pass arrow origins that belonged to a relocated player
+    for (const arr of dynamicArrows) {
+      if (arr.tipo !== 'pase') continue;
+      let bestOrigin: (typeof shieldedPlayers)[number] | null = null;
+      let bestOriginDist = 4.5;
+      for (const sp of shieldedPlayers) {
+        const oldPos = preCollisionCoords.get(sp.id);
+        if (!oldPos) continue;
+        const d = Math.hypot(arr.x1 - oldPos.x, arr.y1 - oldPos.y);
+        if (d <= bestOriginDist) {
+          bestOriginDist = d;
+          bestOrigin = sp;
+        }
+      }
+      if (bestOrigin) {
+        arr.x1 = bestOrigin.x;
+        arr.y1 = bestOrigin.y;
+      }
+    }
 
     return {
       paso: frameIdx + 1,
@@ -1739,31 +1782,48 @@ export function boardStateToLockedGeminiScenario(
 }
 
 /**
- * Enforces STRICTLY 2 unique cards when Base Anclada 🔒 is active:
- * - `escenarios[0]`: Exact snapshot of the Anchored Base (preserving players, cones, frames, pitchMode).
- * - `escenarios[1]`: 1 single resulting Variant updated in-place on every subsequent generation
- *   (e.g. mutating "2 rondos" -> "6 rondos" in-place with zero duplicate or 3rd residual cards).
+ * Updates or appends a shielded variant in `GeminiExerciseResponse` while strictly preserving
+ * `escenarios[0]` (Base) and all other prior variants immutable:
+ * - When `targetVariantIndex === null` or `targetVariantIndex >= existingEscenarios.length`,
+ *   APPENDS `[...existingEscenarios, variantCard]` (Base -> Variante 1 -> Variante 2 -> ...).
+ * - When `targetVariantIndex` points to an existing variant slot (`1..length-1`), updates ONLY
+ *   that slot without mutating `escenarios[0]` or sibling variants.
  */
 export function upsertVariantInExerciseResponse(
   existingResponse: GeminiExerciseResponse | null,
   variantResponse: GeminiExerciseResponse,
   anchored: AnchoredScenario,
-  _targetVariantIndex: number | null,
+  targetVariantIndex: number | null,
   userVariantInstruction?: string,
   precomputedVariantScenario?: GeminiScenario
 ): GeminiExerciseResponse {
-  const baseCard = anchoredScenarioToBaseGeminiScenario(anchored);
+  const existingEscenarios =
+    existingResponse && Array.isArray(existingResponse.escenarios) && existingResponse.escenarios.length > 0
+      ? existingResponse.escenarios.map((sc) => deepClone(sc))
+      : [anchoredScenarioToBaseGeminiScenario(anchored)];
+
+  const isReplaceSlot =
+    typeof targetVariantIndex === 'number' &&
+    targetVariantIndex >= 1 &&
+    targetVariantIndex < existingEscenarios.length;
+  const resolvedVariantNumber = isReplaceSlot
+    ? targetVariantIndex
+    : existingEscenarios.length;
+
+  const baseCard = existingEscenarios[0];
   const rawCandidate = variantResponse.escenarios[0];
   const variantCard =
     precomputedVariantScenario ??
     shieldVariantScenarioAgainstAnchor(
       rawCandidate ?? baseCard,
       anchored,
-      1,
+      resolvedVariantNumber,
       userVariantInstruction
     );
 
-  const nextEscenarios: GeminiScenario[] = [baseCard, variantCard];
+  const nextEscenarios: GeminiScenario[] = isReplaceSlot
+    ? existingEscenarios.map((sc, idx) => (idx === targetVariantIndex ? variantCard : sc))
+    : [...existingEscenarios, variantCard];
 
   const mergedMetodologia = existingResponse
     ? {
@@ -1794,21 +1854,23 @@ export function upsertVariantInExerciseResponse(
 
 /**
  * Cleanly appends a shielded variant to the existing `GeminiExerciseResponse` without ever
- * overwriting the Base Exercise or previous variants (Base -> Variante 1 -> Variante 2 -> Variante 3...).
+ * overwriting the Base Exercise (`escenarios[0]`) or previous variants (`escenarios[1..]`).
  */
 export function appendVariantToExerciseResponse(
   existingResponse: GeminiExerciseResponse | null,
   variantResponse: GeminiExerciseResponse,
   anchored: AnchoredScenario,
   _variantNumber: number,
-  userVariantInstruction?: string
+  userVariantInstruction?: string,
+  precomputedVariantScenario?: GeminiScenario
 ): GeminiExerciseResponse {
   return upsertVariantInExerciseResponse(
     existingResponse,
     variantResponse,
     anchored,
     null,
-    userVariantInstruction
+    userVariantInstruction,
+    precomputedVariantScenario
   );
 }
 
