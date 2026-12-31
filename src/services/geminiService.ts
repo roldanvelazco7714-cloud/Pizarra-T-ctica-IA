@@ -1,5 +1,6 @@
 import { QuotaFeatureKey } from '../types/subscription';
 import {
+  AnimationFrame,
   ArrowStyleType,
   BoardState,
   EquipmentType,
@@ -10,7 +11,10 @@ import {
   GeminiVideoInventoryAsset,
   GeminiZone,
   PitchMode,
+  PitchPlayer,
   PitchTeamId,
+  PitchZone,
+  TeamAppearance,
 } from '../types/tactical';
 import { clampNormSize, clampNormX, clampNormY } from '../utils/coordinates';
 import { sanitizeAiPlayerName } from '../engine/aiScenarioMapper';
@@ -136,80 +140,558 @@ export interface VideoTimelineMeta {
   keyframeTimestampsSec: number[];
 }
 
+export interface CompactBoardSnapshotZone {
+  forma: 'rect' | 'ellipse' | 'polygon' | 'triangle';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  points?: Array<{ x: number; y: number }>;
+  color: string;
+  fillOpacity?: number;
+  etiqueta?: string;
+}
+
+export interface CompactBoardSnapshotPlayer {
+  id: string;
+  dorsal: number;
+  nombre: string;
+  equipo: PitchTeamId;
+  x: number;
+  y: number;
+  sigla?: string;
+  isGK?: boolean;
+  customColor?: string;
+  customTextColor?: string;
+}
+
+export interface CompactBoardSnapshotArrow {
+  tipo: ArrowStyleType;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cx?: number;
+  cy?: number;
+  color: string;
+}
+
+export interface CompactBoardSnapshotText {
+  text: string;
+  x: number;
+  y: number;
+  color: string;
+  fontSize?: number;
+}
+
+export interface CompactBoardSnapshotFrame {
+  paso: number;
+  jugadores: CompactBoardSnapshotPlayer[];
+  pelotas: Array<{ x: number; y: number }>;
+  flechas: CompactBoardSnapshotArrow[];
+  zonas?: CompactBoardSnapshotZone[];
+  textos?: CompactBoardSnapshotText[];
+}
+
 export interface CompactBoardSnapshot {
+  tipoCancha: PitchMode;
   pitchMode: PitchMode;
   isPitchFlipped: boolean;
   showThirdsZones: boolean;
+  activeFrameIndex: number;
+  pasoActivo: number;
   materialesEnCancha: Array<{
     tipo: Exclude<EquipmentType, 'pelota'>;
     x: number;
     y: number;
     color: string;
     rotation?: number;
+    scale?: number;
   }>;
-  fotogramas: Array<{
-    paso: number;
-    jugadores: Array<{
-      id: string;
-      dorsal: number;
-      nombre: string;
-      equipo: PitchTeamId;
-      x: number;
-      y: number;
-    }>;
-    pelotas: Array<{ x: number; y: number }>;
-    flechas: Array<{
-      tipo: string;
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-      cx?: number;
-      cy?: number;
-      color: string;
-    }>;
-  }>;
+  zonasEnCancha?: CompactBoardSnapshotZone[];
+  fotogramas: CompactBoardSnapshotFrame[];
 }
 
-export function buildCompactBoardSnapshot(boardState: BoardState): CompactBoardSnapshot {
+export interface CompactBoardSnapshotOptions {
+  /** When true (e.g. "Analizar mi dibujo"), serialize only the active step matching the captured board image. */
+  activeFrameOnly?: boolean;
+}
+
+const MAX_COMPACT_SNAPSHOT_CHARS = 13800;
+
+function sanitizeOptionalCoord0To100(val: unknown): number | undefined {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+  return Number(Math.max(0, Math.min(100, val)).toFixed(2));
+}
+
+function sanitizeCoord0To100(val: unknown, fallback = 50): number {
+  const parsed = sanitizeOptionalCoord0To100(val);
+  return parsed !== undefined ? parsed : fallback;
+}
+
+function sanitizeOptionalSafeColor(raw: unknown): string | undefined {
+  const clean = sanitizeSafeColor(raw, '');
+  return clean || undefined;
+}
+
+function normalizeSnapshotArrowType(rawTipo: unknown): ArrowStyleType {
+  if (typeof rawTipo !== 'string') return 'pase';
+  const trimmed = rawTipo.trim();
+  if (VALID_ARROW_TYPES.has(trimmed as ArrowStyleType)) {
+    return trimmed as ArrowStyleType;
+  }
+  const lower = trimmed.toLowerCase();
+  if (VALID_ARROW_TYPES.has(lower as ArrowStyleType)) {
+    return lower as ArrowStyleType;
+  }
+  if (lower === 'curva' || lower === 'flecha_curva' || lower === 'curva flecha') {
+    return 'curva_flecha';
+  }
+  if (lower === 'zig-zag' || lower === 'zig_zag' || lower === 'zig zag') {
+    return 'zigzag';
+  }
+  if (lower === 'linea continua' || lower === 'línea continua' || lower === 'línea_continua') {
+    return 'linea_continua';
+  }
+  if (
+    lower === 'linea discontinua' ||
+    lower === 'línea discontinua' ||
+    lower === 'línea_discontinua'
+  ) {
+    return 'linea_discontinua';
+  }
+  if (lower === 'desmarque' || lower === 'carrera') {
+    return 'movimiento';
+  }
+  return 'pase';
+}
+
+function normalizeSnapshotTeamId(
+  rawEquipo: unknown,
+  player: Pick<PitchPlayer, 'id' | 'nombre' | 'sigla'>
+): PitchTeamId {
+  const trimmed = typeof rawEquipo === 'string' ? rawEquipo.trim() : '';
+  const lower = trimmed.toLowerCase();
+  if (trimmed === 'A' || lower === 'a') return 'A';
+  if (trimmed === 'B' || lower === 'b' || lower === 'rival' || lower.startsWith('roj')) return 'B';
+  if (trimmed === 'C' || lower === 'c' || lower.startsWith('amarill')) return 'C';
+  if (
+    trimmed === 'D' ||
+    lower === 'd' ||
+    lower.startsWith('violet') ||
+    lower.startsWith('morad')
+  ) {
+    return 'D';
+  }
+  if (
+    lower === 'neutral' ||
+    isJokerLikePlayer({
+      id: player.id,
+      equipo: trimmed,
+      nombre: player.nombre,
+      sigla: player.sigla,
+    })
+  ) {
+    return 'neutral';
+  }
+  return 'A';
+}
+
+function isGoalkeeperSnapshotPlayer(
+  player: PitchPlayer & { isGK?: boolean }
+): boolean {
+  if (player.rolEntidad === 'staff') return false;
+  if (player.isGK === true) return true;
+  if (player.isGK === false) return false;
+  if (
+    typeof player.posicion === 'string' &&
+    /^(?:POR|ARQ|GK|PORTERO|ARQUERO)$/i.test(player.posicion.trim())
+  ) {
+    return true;
+  }
+  if (typeof player.sigla === 'string' && /^(?:POR|ARQ|GK)$/i.test(player.sigla.trim())) {
+    return true;
+  }
+  if (
+    player.equipo !== 'neutral' &&
+    /\b(?:arquero|portero|goalkeeper|gk)\b/i.test(player.nombre || '')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function defaultSnapshotPlayerName(equipo: PitchTeamId, dorsal: number): string {
+  if (equipo === 'neutral') return `Comodín ${Math.max(1, Math.min(8, dorsal))}`;
+  if (equipo === 'B') return `Rival ${dorsal}`;
+  if (equipo === 'C') return `Equipo C ${dorsal}`;
+  if (equipo === 'D') return `Equipo D ${dorsal}`;
+  return `Jugador ${dorsal}`;
+}
+
+function serializeSnapshotZones(
+  rawZones: ReadonlyArray<PitchZone> | undefined
+): CompactBoardSnapshotZone[] {
+  if (!Array.isArray(rawZones) || rawZones.length === 0) return [];
+  const out: CompactBoardSnapshotZone[] = [];
+
+  for (const rawZone of rawZones) {
+    if (!rawZone || typeof rawZone !== 'object') continue;
+    const z = rawZone as PitchZone & { etiqueta?: unknown; label?: unknown };
+    const forma: CompactBoardSnapshotZone['forma'] =
+      z.forma === 'ellipse' || z.forma === 'polygon' || z.forma === 'triangle'
+        ? z.forma
+        : 'rect';
+
+    const cleanPoints = Array.isArray(z.points)
+      ? z.points
+          .map((pt) => {
+            if (!pt || typeof pt !== 'object') return null;
+            const px = sanitizeOptionalCoord0To100(pt.x);
+            const py = sanitizeOptionalCoord0To100(pt.y);
+            return px !== undefined && py !== undefined ? { x: px, y: py } : null;
+          })
+          .filter((pt): pt is { x: number; y: number } => pt !== null)
+      : [];
+    const hasValidPolygon = cleanPoints.length >= 3;
+
+    let x = sanitizeOptionalCoord0To100(z.x);
+    let y = sanitizeOptionalCoord0To100(z.y);
+    let width = sanitizeOptionalCoord0To100(z.width);
+    let height = sanitizeOptionalCoord0To100(z.height);
+
+    if (hasValidPolygon && (x === undefined || y === undefined || width === undefined || height === undefined)) {
+      const xs = cleanPoints.map((pt) => pt.x);
+      const ys = cleanPoints.map((pt) => pt.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      x = x ?? minX;
+      y = y ?? minY;
+      width = width ?? Number(Math.max(0, maxX - minX).toFixed(2));
+      height = height ?? Number(Math.max(0, maxY - minY).toFixed(2));
+    }
+
+    if (x === undefined || y === undefined || width === undefined || height === undefined) {
+      continue;
+    }
+    if (!hasValidPolygon && (width <= 0 || height <= 0)) {
+      continue;
+    }
+
+    const color = sanitizeSafeColor(z.strokeColor || z.fillColor || z.color, '#facc15');
+    const fillOpacity =
+      typeof z.fillOpacity === 'number' && Number.isFinite(z.fillOpacity)
+        ? Number(Math.max(0.05, Math.min(0.85, z.fillOpacity)).toFixed(2))
+        : undefined;
+    const rawLabel =
+      typeof z.etiqueta === 'string'
+        ? z.etiqueta
+        : typeof z.label === 'string'
+          ? z.label
+          : '';
+    const etiqueta = sanitizeText(rawLabel, 60);
+
+    out.push({
+      forma,
+      x,
+      y,
+      width,
+      height,
+      ...(hasValidPolygon ? { points: cleanPoints } : {}),
+      color,
+      ...(fillOpacity !== undefined ? { fillOpacity } : {}),
+      ...(etiqueta ? { etiqueta } : {}),
+    });
+  }
+
+  return out;
+}
+
+function serializeSnapshotFrame(
+  fg: AnimationFrame,
+  fallbackIndex: number
+): CompactBoardSnapshotFrame {
+  const paso =
+    typeof fg.paso === 'number' && Number.isFinite(fg.paso) && fg.paso > 0
+      ? Math.round(fg.paso)
+      : fallbackIndex + 1;
+
+  const jugadores: CompactBoardSnapshotPlayer[] = (
+    Array.isArray(fg.jugadores) ? fg.jugadores : []
+  )
+    .map((rawPlayer, pIdx): CompactBoardSnapshotPlayer | null => {
+      if (!rawPlayer || typeof rawPlayer !== 'object') return null;
+      const j = rawPlayer as PitchPlayer & { isGK?: boolean };
+      const x = sanitizeOptionalCoord0To100(j.x);
+      const y = sanitizeOptionalCoord0To100(j.y);
+      if (x === undefined || y === undefined) return null;
+
+      const equipo = normalizeSnapshotTeamId(j.equipo, j);
+      const isStaff = j.rolEntidad === 'staff';
+      const rawDorsal = typeof j.dorsal === 'number' ? j.dorsal : Number(j.dorsal);
+      const dorsal =
+        Number.isFinite(rawDorsal) && (isStaff ? rawDorsal >= 0 : rawDorsal >= 1)
+          ? Math.max(isStaff ? 0 : 1, Math.min(99, Math.round(rawDorsal)))
+          : Math.min(99, pIdx + 1);
+      const id = sanitizeText(j.id, 40) || `${equipo}${dorsal}-${pIdx}`;
+      const nombre = sanitizeText(j.nombre, 60) || defaultSnapshotPlayerName(equipo, dorsal);
+      const sigla = typeof j.sigla === 'string' ? sanitizeText(j.sigla, 12) : '';
+      const isGK = isGoalkeeperSnapshotPlayer(j);
+      const customColor = sanitizeOptionalSafeColor(j.customColor);
+      const customTextColor = sanitizeOptionalSafeColor(j.customTextColor);
+
+      return {
+        id,
+        dorsal,
+        nombre,
+        equipo,
+        x,
+        y,
+        ...(sigla ? { sigla } : {}),
+        ...(isGK ? { isGK: true } : {}),
+        ...(customColor ? { customColor } : {}),
+        ...(customTextColor ? { customTextColor } : {}),
+      };
+    })
+    .filter((p): p is CompactBoardSnapshotPlayer => p !== null);
+
+  const pelotas: Array<{ x: number; y: number }> = (
+    Array.isArray(fg.pelotas) ? fg.pelotas : []
+  )
+    .map((b) => {
+      if (!b || typeof b !== 'object') return null;
+      const x = sanitizeOptionalCoord0To100(b.x);
+      const y = sanitizeOptionalCoord0To100(b.y);
+      return x !== undefined && y !== undefined ? { x, y } : null;
+    })
+    .filter((b): b is { x: number; y: number } => b !== null);
+
+  const flechas: CompactBoardSnapshotArrow[] = (
+    Array.isArray(fg.flechas) ? fg.flechas : []
+  )
+    .map((a): CompactBoardSnapshotArrow | null => {
+      if (!a || typeof a !== 'object') return null;
+      const x1 = sanitizeOptionalCoord0To100(a.x1);
+      const y1 = sanitizeOptionalCoord0To100(a.y1);
+      const x2 = sanitizeOptionalCoord0To100(a.x2);
+      const y2 = sanitizeOptionalCoord0To100(a.y2);
+      if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) {
+        return null;
+      }
+      const tipo = normalizeSnapshotArrowType(a.tipo);
+      const cx = sanitizeOptionalCoord0To100(a.cx);
+      const cy = sanitizeOptionalCoord0To100(a.cy);
+      const defaultColor = tipo === 'movimiento' || tipo === 'zigzag' ? '#facc15' : '#ffffff';
+      const color = sanitizeSafeColor(a.color, defaultColor);
+
+      return {
+        tipo,
+        x1,
+        y1,
+        x2,
+        y2,
+        ...(cx !== undefined ? { cx } : {}),
+        ...(cy !== undefined ? { cy } : {}),
+        color,
+      };
+    })
+    .filter((a): a is CompactBoardSnapshotArrow => a !== null);
+
+  const zonas = serializeSnapshotZones(fg.zonas);
+
+  const textos: CompactBoardSnapshotText[] = (
+    Array.isArray(fg.textos) ? fg.textos : []
+  )
+    .map((t): CompactBoardSnapshotText | null => {
+      if (!t || typeof t !== 'object') return null;
+      const text = sanitizeText(t.text, 80);
+      const x = sanitizeOptionalCoord0To100(t.x);
+      const y = sanitizeOptionalCoord0To100(t.y);
+      if (!text || x === undefined || y === undefined) return null;
+      const fontSize =
+        typeof t.fontSize === 'number' && Number.isFinite(t.fontSize)
+          ? Math.round(Math.max(10, Math.min(28, t.fontSize)))
+          : undefined;
+      return {
+        text,
+        x,
+        y,
+        color: sanitizeSafeColor(t.color, '#ffffff'),
+        ...(fontSize !== undefined ? { fontSize } : {}),
+      };
+    })
+    .filter((t): t is CompactBoardSnapshotText => t !== null);
+
   return {
-    pitchMode: boardState.pitchMode,
+    paso,
+    jugadores,
+    pelotas,
+    flechas,
+    ...(zonas.length > 0 ? { zonas } : {}),
+    ...(textos.length > 0 ? { textos } : {}),
+  };
+}
+
+export function buildCompactBoardSnapshot(
+  boardState: BoardState,
+  options?: CompactBoardSnapshotOptions
+): CompactBoardSnapshot {
+  const pitchMode: PitchMode = VALID_PITCH_MODES.has(boardState.pitchMode)
+    ? boardState.pitchMode
+    : 'f11';
+  const rawFrames = Array.isArray(boardState.frames) ? boardState.frames : [];
+  const rawActiveIdx =
+    typeof boardState.activeFrameIndex === 'number' &&
+    Number.isFinite(boardState.activeFrameIndex)
+      ? Math.trunc(boardState.activeFrameIndex)
+      : 0;
+  const activeFrameIndex =
+    rawFrames.length > 0 ? Math.min(Math.max(0, rawActiveIdx), rawFrames.length - 1) : 0;
+
+  const materialesEnCancha = (
+    Array.isArray(boardState.equipment) ? boardState.equipment : []
+  )
+    .map((eq) => {
+      if (!eq || typeof eq !== 'object') return null;
+      if (!VALID_NON_BALL_EQUIPMENT_TYPES.has(eq.tipo)) return null;
+      const x = sanitizeOptionalCoord0To100(eq.x);
+      const y = sanitizeOptionalCoord0To100(eq.y);
+      if (x === undefined || y === undefined) return null;
+      const rotation =
+        typeof eq.rotation === 'number' && Number.isFinite(eq.rotation)
+          ? Number((((eq.rotation % 360) + 360) % 360).toFixed(1))
+          : undefined;
+      const cleanScale =
+        typeof eq.scale === 'number' && Number.isFinite(eq.scale)
+          ? Number(Math.max(0.5, Math.min(2.2, eq.scale)).toFixed(2))
+          : undefined;
+
+      return {
+        tipo: eq.tipo,
+        x,
+        y,
+        color: sanitizeSafeColor(eq.color, '#f97316'),
+        ...(rotation !== undefined ? { rotation } : {}),
+        ...(cleanScale !== undefined && cleanScale !== 1 ? { scale: cleanScale } : {}),
+      };
+    })
+    .filter(
+      (
+        eq
+      ): eq is CompactBoardSnapshot['materialesEnCancha'][number] => eq !== null
+    );
+
+  const emptyFrame: CompactBoardSnapshotFrame = {
+    paso: 1,
+    jugadores: [],
+    pelotas: [],
+    flechas: [],
+  };
+
+  let serializedActiveFrame: CompactBoardSnapshotFrame = emptyFrame;
+  let fotogramas: CompactBoardSnapshotFrame[] = [emptyFrame];
+  let effectiveActiveIndex = 0;
+
+  if (rawFrames.length > 0) {
+    serializedActiveFrame = serializeSnapshotFrame(rawFrames[activeFrameIndex], activeFrameIndex);
+    if (options?.activeFrameOnly) {
+      fotogramas = [serializedActiveFrame];
+      effectiveActiveIndex = activeFrameIndex;
+    } else {
+      const sliced = rawFrames.slice(0, 30);
+      fotogramas = sliced.map((fg, idx) => serializeSnapshotFrame(fg, idx));
+      if (activeFrameIndex >= sliced.length) {
+        fotogramas[fotogramas.length - 1] = serializedActiveFrame;
+      }
+      effectiveActiveIndex = activeFrameIndex;
+    }
+  }
+
+  const activeZones = serializedActiveFrame.zonas ?? [];
+
+  const snapshot: CompactBoardSnapshot = {
+    tipoCancha: pitchMode,
+    pitchMode,
     isPitchFlipped: Boolean(boardState.isPitchFlipped),
     showThirdsZones: Boolean(boardState.showThirdsZones),
-    materialesEnCancha: boardState.equipment.map((eq) => ({
-      tipo: eq.tipo,
-      x: eq.x,
-      y: eq.y,
-      color: eq.color,
-      ...(typeof eq.rotation === 'number' ? { rotation: eq.rotation } : {}),
-    })),
-    fotogramas: boardState.frames.slice(0, 30).map((fg) => ({
-      paso: fg.paso,
-      jugadores: fg.jugadores.map((j) => ({
-        id: j.id,
-        dorsal: j.dorsal,
-        nombre: j.nombre,
-        equipo: j.equipo,
-        x: j.x,
-        y: j.y,
-      })),
-      pelotas: fg.pelotas.map((b) => ({ x: b.x, y: b.y })),
-      flechas: fg.flechas.map((a) => ({
-        tipo: a.tipo,
-        x1: a.x1,
-        y1: a.y1,
-        x2: a.x2,
-        y2: a.y2,
-        ...(typeof a.cx === 'number' && Number.isFinite(a.cx)
-          ? { cx: Number(Math.max(0, Math.min(100, a.cx)).toFixed(2)) }
-          : {}),
-        ...(typeof a.cy === 'number' && Number.isFinite(a.cy)
-          ? { cy: Number(Math.max(0, Math.min(100, a.cy)).toFixed(2)) }
-          : {}),
-        color: a.color,
-      })),
-    })),
+    activeFrameIndex: effectiveActiveIndex,
+    pasoActivo: serializedActiveFrame.paso,
+    materialesEnCancha,
+    ...(activeZones.length > 0 ? { zonasEnCancha: activeZones } : {}),
+    fotogramas,
   };
+
+  // Guarantee payload remains within backend's 14,000-character limit while always preserving the active step.
+  if (snapshot.fotogramas.length > 1 && JSON.stringify(snapshot).length > MAX_COMPACT_SNAPSHOT_CHARS) {
+    const activePos = Math.min(effectiveActiveIndex, snapshot.fotogramas.length - 1);
+    const prioritized: CompactBoardSnapshotFrame[] = [snapshot.fotogramas[activePos]];
+    snapshot.fotogramas = prioritized;
+  }
+
+  return snapshot;
+}
+
+export interface ResolveBaseBoardSnapshotParams {
+  analyzeBoard: boolean;
+  isEditingActiveVariant: boolean;
+  currentBoardState?: BoardState;
+  activeVariantAnchorBoard?: BoardState | null;
+  cleanPrompt: string;
+  fallbackPitchMode: PitchMode;
+  fallbackIsPitchFlipped: boolean;
+  fallbackTeamAppearance: TeamAppearance;
+}
+
+export function resolveBaseBoardSnapshotForAiRequest(
+  params: ResolveBaseBoardSnapshotParams
+): CompactBoardSnapshot | null {
+  if (params.analyzeBoard) {
+    const liveBoard: BoardState = params.currentBoardState ?? {
+      pitchMode: params.fallbackPitchMode,
+      isPitchFlipped: params.fallbackIsPitchFlipped,
+      showThirdsZones: false,
+      showPlayerNames: false,
+      boardMode: 'static',
+      equipment: [],
+      frames: [
+        {
+          id: 'frame-1',
+          paso: 1,
+          jugadores: [],
+          pelotas: [],
+          flechas: [],
+          zonas: [],
+        },
+      ],
+      activeFrameIndex: 0,
+      teamAppearance: params.fallbackTeamAppearance,
+    };
+
+    return params.isEditingActiveVariant
+      ? buildCompactBoardSnapshot(liveBoard)
+      : buildCompactBoardSnapshot(liveBoard, { activeFrameOnly: true });
+  }
+
+  if (params.isEditingActiveVariant && params.currentBoardState) {
+    return buildCompactBoardSnapshot(params.currentBoardState);
+  }
+
+  if (params.activeVariantAnchorBoard) {
+    return buildCompactBoardSnapshot(params.activeVariantAnchorBoard);
+  }
+
+  if (
+    params.currentBoardState &&
+    (params.currentBoardState.equipment.length > 0 ||
+      params.currentBoardState.frames.some((f) => f.jugadores.length > 0)) &&
+    (isIncrementalEditPrompt(params.cleanPrompt) || /mantener|base/i.test(params.cleanPrompt))
+  ) {
+    return buildCompactBoardSnapshot(params.currentBoardState);
+  }
+
+  return null;
 }
 
 export interface CoachAiPromptInput {
@@ -378,6 +860,14 @@ const VALID_EQUIPMENT_TYPES = new Set<EquipmentType>([
   'arco',
   'estaca',
 ]);
+const VALID_NON_BALL_EQUIPMENT_TYPES = new Set<Exclude<EquipmentType, 'pelota'>>([
+  'cono',
+  'plato',
+  'valla',
+  'escalera',
+  'arco',
+  'estaca',
+]);
 const VALID_ARROW_TYPES = new Set<ArrowStyleType>([
   'pase',
   'movimiento',
@@ -534,33 +1024,58 @@ function buildBaseInheritanceFromScenario(
 }
 
 function snapshotToBaseScenario(snapshot: CompactBoardSnapshot): GeminiScenario {
+  const mapZone = (z: CompactBoardSnapshotZone): GeminiZone => ({
+    forma: z.forma,
+    x: z.x,
+    y: z.y,
+    width: z.width,
+    height: z.height,
+    ...(z.points && z.points.length >= 3
+      ? { points: z.points.map((pt) => ({ x: pt.x, y: pt.y })) }
+      : {}),
+    color: z.color,
+    ...(z.fillOpacity !== undefined ? { fillOpacity: z.fillOpacity } : {}),
+  });
+
+  const activeZones = Array.isArray(snapshot.zonasEnCancha)
+    ? snapshot.zonasEnCancha.map(mapZone)
+    : [];
+
   return {
     nombre: 'Base',
     descripcion: 'Estado base del lienzo',
-    tipoCancha: snapshot.pitchMode,
+    tipoCancha: snapshot.tipoCancha ?? snapshot.pitchMode,
     dividirEnTercios: snapshot.showThirdsZones,
+    ...(activeZones.length > 0 ? { zonasEnCancha: activeZones } : {}),
     materialesEnCancha: snapshot.materialesEnCancha.map((m) => ({ ...m })),
     fotogramas: snapshot.fotogramas.map((fg) => ({
       paso: fg.paso,
       jugadores: fg.jugadores.map((j) => ({
         ...j,
-        ...(j.equipo === 'neutral' ? { sigla: `C${Math.max(1, Math.min(8, j.dorsal))}` } : {}),
+        ...(j.equipo === 'neutral' && !j.sigla
+          ? { sigla: `C${Math.max(1, Math.min(8, j.dorsal))}` }
+          : {}),
       })),
       pelotas: fg.pelotas.map((b) => ({ ...b })),
       flechas: fg.flechas.map((a) => {
-        const rawTipo = typeof a.tipo === 'string' ? (a.tipo.trim() as ArrowStyleType) : 'pase';
-        const tipo: ArrowStyleType = VALID_ARROW_TYPES.has(rawTipo) ? rawTipo : 'pase';
+        const tipo: ArrowStyleType = normalizeSnapshotArrowType(a.tipo);
+        const cx = sanitizeOptionalCoord0To100(a.cx);
+        const cy = sanitizeOptionalCoord0To100(a.cy);
         return {
           tipo,
-          x1: clampNormX(a.x1),
-          y1: clampNormY(a.y1),
-          x2: clampNormX(a.x2),
-          y2: clampNormY(a.y2),
-          ...(clampControlCoord(a.cx) !== undefined ? { cx: clampControlCoord(a.cx) } : {}),
-          ...(clampControlCoord(a.cy) !== undefined ? { cy: clampControlCoord(a.cy) } : {}),
+          x1: sanitizeCoord0To100(a.x1),
+          y1: sanitizeCoord0To100(a.y1),
+          x2: sanitizeCoord0To100(a.x2),
+          y2: sanitizeCoord0To100(a.y2),
+          ...(cx !== undefined ? { cx } : {}),
+          ...(cy !== undefined ? { cy } : {}),
           color: a.color,
         };
       }),
+      ...(fg.zonas && fg.zonas.length > 0 ? { zonas: fg.zonas.map(mapZone) } : {}),
+      ...(fg.textos && fg.textos.length > 0
+        ? { textos: fg.textos.map((t) => ({ ...t })) }
+        : {}),
     })),
   };
 }
@@ -771,13 +1286,25 @@ export function sanitizeExerciseResponse(
   const snapshotBase = context?.baseBoardSnapshot
     ? snapshotToBaseScenario(context.baseBoardSnapshot)
     : null;
+  const snapshotHasBaseEntities = Boolean(
+    snapshotBase &&
+      ((snapshotBase.materialesEnCancha && snapshotBase.materialesEnCancha.length > 0) ||
+        (snapshotBase.zonasEnCancha && snapshotBase.zonasEnCancha.length > 0) ||
+        snapshotBase.fotogramas.some(
+          (fg) =>
+            fg.jugadores.length > 0 ||
+            fg.pelotas.length > 0 ||
+            fg.flechas.length > 0 ||
+            (fg.zonas && fg.zonas.length > 0)
+        ))
+  );
   const cleanBasePrompt =
     typeof context?.prompt === 'string' && context.prompt.trim()
       ? context.prompt.trim()
       : undefined;
 
   const inheritedScenarios: GeminiScenario[] = sanitizedScenarios.map((esc, idx) => {
-    if (snapshotBase) {
+    if (snapshotBase && snapshotHasBaseEntities) {
       const inherited = enforceAdditiveScenarioInheritance(snapshotBase, esc, cleanBasePrompt);
       return {
         ...inherited,

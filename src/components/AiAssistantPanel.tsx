@@ -50,9 +50,8 @@ import {
   QuotaExceededError,
   UploadedVideoFrame,
   VideoTimelineMeta,
-  buildCompactBoardSnapshot,
   generateTacticalExercise,
-  isIncrementalEditPrompt,
+  resolveBaseBoardSnapshotForAiRequest,
   resolveClientAiModel,
 } from '../services/geminiService';
 import {
@@ -2263,21 +2262,43 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
                   : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
 
-      const variantBoardSnapshot = isEditingActiveVariant && currentBoardState
-        ? buildCompactBoardSnapshot(currentBoardState)
+      const activeVariantAnchorBoard: BoardState | null = activeVariantAnchor
+        ? {
+            pitchMode: activeVariantAnchor.pitchType,
+            isPitchFlipped: activeVariantAnchor.isPitchFlipped,
+            showThirdsZones: activeVariantAnchor.showThirdsZones,
+            showPlayerNames: false,
+            boardMode: 'animation',
+            equipment: activeVariantAnchor.equipment,
+            frames: activeVariantAnchor.baseSteps,
+            activeFrameIndex: 0,
+            teamAppearance,
+          }
+        : null;
+
+      const resolvedBoardSnapshot = resolveBaseBoardSnapshotForAiRequest({
+        analyzeBoard,
+        isEditingActiveVariant,
+        currentBoardState,
+        activeVariantAnchorBoard,
+        cleanPrompt,
+        fallbackPitchMode: pitchMode,
+        fallbackIsPitchFlipped: Boolean(isPitchFlipped),
+        fallbackTeamAppearance: teamAppearance,
+      });
+
+      const effectivePitchModeActual = analyzeBoard
+        ? currentBoardState?.pitchMode ?? pitchMode
         : activeVariantAnchor
-          ? buildCompactBoardSnapshot({
-              pitchMode: activeVariantAnchor.pitchType,
-              isPitchFlipped: activeVariantAnchor.isPitchFlipped,
-              showThirdsZones: activeVariantAnchor.showThirdsZones,
-              showPlayerNames: false,
-              boardMode: 'animation',
-              equipment: activeVariantAnchor.equipment,
-              frames: activeVariantAnchor.baseSteps,
-              activeFrameIndex: 0,
-              teamAppearance,
-            })
-          : null;
+          ? activeVariantAnchor.pitchType
+          : pitchMode;
+      const effectiveIsPitchFlipped = analyzeBoard
+        ? currentBoardState
+          ? Boolean(currentBoardState.isPitchFlipped)
+          : Boolean(isPitchFlipped)
+        : activeVariantAnchor
+          ? activeVariantAnchor.isPitchFlipped
+          : Boolean(isPitchFlipped);
 
       const data = await generateTacticalExercise(
         idToken,
@@ -2291,24 +2312,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           materialesDisponibles: selectedMaterials.join(', '),
           coachMethodologyRules: serializeCoachProfileForPrompt(coachProfile, cleanDtRules, {
             promptText: cleanPrompt,
-            activePitchMode: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
-            isPitchFlipped: activeVariantAnchor
-              ? activeVariantAnchor.isPitchFlipped
-              : Boolean(isPitchFlipped),
+            activePitchMode: effectivePitchModeActual,
+            isPitchFlipped: effectiveIsPitchFlipped,
           }),
           allowedEquipmentTypes,
-          pitchModeActual: activeVariantAnchor ? activeVariantAnchor.pitchType : pitchMode,
-          isPitchFlipped: activeVariantAnchor
-            ? activeVariantAnchor.isPitchFlipped
-            : Boolean(isPitchFlipped),
-          ...(variantBoardSnapshot
-            ? { baseBoardSnapshot: variantBoardSnapshot }
-            : currentBoardState &&
-                (currentBoardState.equipment.length > 0 ||
-                  currentBoardState.frames.some((f) => f.jugadores.length > 0)) &&
-                (isIncrementalEditPrompt(cleanPrompt) || /mantener|base/i.test(cleanPrompt))
-              ? { baseBoardSnapshot: buildCompactBoardSnapshot(currentBoardState) }
-              : {}),
+          pitchModeActual: effectivePitchModeActual,
+          isPitchFlipped: effectiveIsPitchFlipped,
+          ...(resolvedBoardSnapshot ? { baseBoardSnapshot: resolvedBoardSnapshot } : {}),
           ...(shouldSendGoalSide ? { goalSide } : {}),
           uploadedImage: uploadedImg
             ? { base64: uploadedImg.base64, mimeType: uploadedImg.mimeType }
