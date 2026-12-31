@@ -20,6 +20,7 @@ import {
   FlipHorizontal2,
   Crown,
   Compass,
+  Pencil,
 } from 'lucide-react';
 import {
   AnimationFrame,
@@ -113,6 +114,7 @@ import { buildPlayerPhotoMap } from './utils/imageCompression';
 import { useAuth } from './context/AuthContext';
 import { PitchSVG, clientToNormCoords, isClientInsideSvgPitch } from './components/PitchSVG';
 import type { Pitch3DViewHandle } from './components/Pitch3DView';
+import type { AiPanelSessionSummary } from './components/AiAssistantPanel';
 import { FieldSelectorPopover } from './components/FieldSelectorPopover';
 import { ExportMenuPopover } from './components/ExportMenuPopover';
 import {
@@ -575,6 +577,22 @@ export function TacticalWorkspace() {
   const [isAiOpen, setIsAiOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const [hasMountedAiPanel, setHasMountedAiPanel] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+  const [aiSessionSummary, setAiSessionSummary] = useState<AiPanelSessionSummary>({
+    hasSession: false,
+    scenarioCount: 0,
+    activeScenarioName: null,
+    editingVariantName: null,
+    isLoading: false,
+  });
+
+  useEffect(() => {
+    if (isAiOpen) {
+      setHasMountedAiPanel(true);
+    }
+  }, [isAiOpen]);
 
   // Modals
   const [squadModalOpen, setSquadModalOpen] = useState(false);
@@ -1307,7 +1325,18 @@ export function TacticalWorkspace() {
   const handleOpenSquadModal = useCallback(() => setSquadModalOpen(true), []);
   const handleOpenFormationsModal = useCallback(() => setFormationsModalOpen(true), []);
   const handleOpenSettingsModal = useCallback(() => setSettingsModalOpen(true), []);
+  const handleOpenAiPanel = useCallback(() => {
+    setHasMountedAiPanel(true);
+    setIsAiOpen(true);
+  }, []);
   const handleCloseAiPanel = useCallback(() => setIsAiOpen(false), []);
+  const handleToggleAiPanel = useCallback(() => {
+    setIsAiOpen((prev) => {
+      const next = !prev;
+      if (next) setHasMountedAiPanel(true);
+      return next;
+    });
+  }, []);
   const handleTogglePitchFlip = useCallback(() => {
     stopPlayback();
     setBoardState((prev) => flipBoardState180(prev));
@@ -2171,17 +2200,33 @@ export function TacticalWorkspace() {
           <button
             type="button"
             data-tour-fallback="5"
-            onClick={() => setIsAiOpen((v) => !v)}
+            onClick={handleToggleAiPanel}
             aria-label="Abrir o cerrar Asistente Metodológico IA"
-            title="Asistente Metodológico IA"
-            className={`shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2.5 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center justify-center gap-1 md:gap-1.5 border transition-all ${
+            title={
+              !isAiOpen && aiSessionSummary.editingVariantName
+                ? `Asistente IA (Editando: ${aiSessionSummary.editingVariantName})`
+                : !isAiOpen && aiSessionSummary.hasSession
+                  ? 'Asistente Metodológico IA (sesión activa)'
+                  : 'Asistente Metodológico IA'
+            }
+            className={`relative shrink-0 whitespace-nowrap touch-manipulation min-w-[36px] min-h-[36px] px-2.5 md:px-3 py-1 md:py-1.5 rounded-xl text-[11px] md:text-xs font-bold flex items-center justify-center gap-1 md:gap-1.5 border transition-all ${
               isAiOpen
                 ? 'bg-emerald-700 border-emerald-400 text-white shadow'
-                : 'bg-emerald-700/25 hover:bg-emerald-700/40 border-emerald-500/60 text-emerald-200'
+                : aiSessionSummary.editingVariantName
+                  ? 'bg-indigo-700/35 hover:bg-indigo-700/50 border-indigo-400/80 text-indigo-100'
+                  : 'bg-emerald-700/25 hover:bg-emerald-700/40 border-emerald-500/60 text-emerald-200'
             }`}
           >
             <Sparkles className="w-4 h-4 shrink-0" />
             <span className="hidden sm:inline">Asistente IA</span>
+            {!isAiOpen && aiSessionSummary.hasSession && (
+              <span
+                aria-hidden="true"
+                className={`absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full border border-slate-950 ${
+                  aiSessionSummary.editingVariantName ? 'bg-indigo-400' : 'bg-emerald-400'
+                }`}
+              />
+            )}
           </button>
         </div>
       </header>
@@ -2560,6 +2605,48 @@ export function TacticalWorkspace() {
               </div>
             )}
 
+            {/* Quick Return to AI Assistant Pill when inspecting pitch with an active session / variant */}
+            {!isAiOpen &&
+              !isCapturingClean &&
+              !isExportingVideo &&
+              (aiSessionSummary.editingVariantName || aiSessionSummary.hasSession) && (
+                <button
+                  type="button"
+                  onClick={handleOpenAiPanel}
+                  aria-label="Volver al Asistente Metodológico IA"
+                  className={`absolute right-2.5 sm:right-3 z-20 ${
+                    selectedItem && toolMode === 'mover' && !isPlaying
+                      ? 'top-2.5'
+                      : 'bottom-2.5 sm:bottom-3'
+                  } ${
+                    aiSessionSummary.editingVariantName ? 'flex' : 'flex lg:hidden'
+                  } items-center gap-1.5 max-w-[calc(100%-1.25rem)] min-h-[38px] px-3 py-1.5 rounded-full shadow-xl backdrop-blur-md border text-[11px] font-bold touch-manipulation transition-colors ${
+                    aiSessionSummary.editingVariantName
+                      ? 'bg-indigo-950/95 hover:bg-indigo-900 border-indigo-400/75 text-indigo-100'
+                      : 'bg-slate-900/95 hover:bg-slate-800 border-emerald-500/70 text-emerald-200'
+                  }`}
+                >
+                  {aiSessionSummary.editingVariantName ? (
+                    <>
+                      <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                      <span className="truncate max-w-[140px] sm:max-w-[200px]">
+                        Editando: {aiSessionSummary.editingVariantName}
+                      </span>
+                      <span className="shrink-0 px-2 py-0.5 rounded-full bg-indigo-500/30 border border-indigo-300/50 text-white text-[10px] font-extrabold whitespace-nowrap">
+                        Volver a IA
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span className="whitespace-nowrap">
+                        {aiSessionSummary.isLoading ? 'IA generando...' : 'Volver a IA'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              )}
+
             {/* Toast Notification */}
             {toast && (
               <div
@@ -2645,8 +2732,8 @@ export function TacticalWorkspace() {
           </div>
         </main>
 
-        {/* Right Collapsible Multimodal AI Assistant Panel */}
-        {isAiOpen && (
+        {/* Right Collapsible Multimodal AI Assistant Panel (lazy-mounted on first open, kept alive when hidden) */}
+        {hasMountedAiPanel && (
           <Suspense fallback={null}>
             <AiAssistantPanel
               isOpen={isAiOpen}
@@ -2666,6 +2753,7 @@ export function TacticalWorkspace() {
               onAnchoredScenarioChange={setCurrentAnchoredScenario}
               onModalityChange={setActiveModality}
               onEnterVariantEditMode={handleEnterVariantEditMode}
+              onSessionSummaryChange={setAiSessionSummary}
               projectResetKey={projectResetKey}
               externalProgression={restoredProgression}
               externalPromptDraft={tourSamplePrompt}
@@ -2861,11 +2949,11 @@ export function TacticalWorkspace() {
         onClose={() => setIsMissionsTourOpen(false)}
         onStepChange={(step) => {
           if (step === 5 || step === 6) {
-            setIsAiOpen(true);
+            handleOpenAiPanel();
           }
         }}
         onInsertSamplePrompt={(text) => {
-          setIsAiOpen(true);
+          handleOpenAiPanel();
           setTourSamplePrompt({ text, seq: Date.now() });
         }}
       />

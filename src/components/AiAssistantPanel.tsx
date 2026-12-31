@@ -32,6 +32,7 @@ import {
   Check,
   Trash2,
   Pencil,
+  Eye,
 } from 'lucide-react';
 import {
   BoardState,
@@ -1218,6 +1219,14 @@ export function resolveModalityFromPitchMode(
   return fallback;
 }
 
+export interface AiPanelSessionSummary {
+  hasSession: boolean;
+  scenarioCount: number;
+  activeScenarioName: string | null;
+  editingVariantName: string | null;
+  isLoading: boolean;
+}
+
 interface AiAssistantPanelProps {
   isOpen: boolean;
   onClose: () => void;
@@ -1239,6 +1248,7 @@ interface AiAssistantPanelProps {
   onAnchoredScenarioChange?: (anchored: AnchoredScenario | null) => void;
   onModalityChange?: (modality: CoachModalityOption) => void;
   onEnterVariantEditMode?: () => void;
+  onSessionSummaryChange?: (summary: AiPanelSessionSummary) => void;
   projectResetKey?: number;
   externalProgression?: {
     response: GeminiExerciseResponse | null;
@@ -1435,12 +1445,14 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   onAnchoredScenarioChange,
   onModalityChange,
   onEnterVariantEditMode,
+  onSessionSummaryChange,
   projectResetKey = 0,
   externalProgression,
   externalPromptDraft,
 }) => {
   const { account, getIdToken, canUseFeature, consumeFeature, openUpgradeModal } = useAuth();
   const [prompt, setPrompt] = useState('');
+  const [includeVariantInPrompt, setIncludeVariantInPrompt] = useState(false);
 
   useEffect(() => {
     if (!externalPromptDraft?.text) return;
@@ -1546,6 +1558,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
     setObjetivoTactico(DEFAULT_QUICK_TACTICAL_PARAMS.objetivoTactico);
     setSelectedMaterials([...DEFAULT_QUICK_TACTICAL_PARAMS.selectedMaterials]);
     setPrompt('');
+    setIncludeVariantInPrompt(false);
     setEditingVariantIndex(null);
     onModalityChange?.(syncedModality);
   }, [projectResetKey, pitchMode, onModalityChange]);
@@ -1919,6 +1932,45 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   }, [uploadedVideo]);
 
   useEffect(() => {
+    if (!isOpen && isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+    }
+  }, [isOpen, isListening]);
+
+  useEffect(() => {
+    if (!onSessionSummaryChange) return;
+    const scenarios = result?.escenarios ?? [];
+    const activeScenario = scenarios[activeScenarioIndex] ?? null;
+    const editingVariant =
+      editingVariantIndex !== null && editingVariantIndex >= 1
+        ? scenarios[editingVariantIndex] ?? null
+        : null;
+    const hasSession = Boolean(
+      scenarios.length > 0 ||
+        editingVariant !== null ||
+        prompt.trim().length > 0 ||
+        isVariantMode ||
+        loading
+    );
+    onSessionSummaryChange({
+      hasSession,
+      scenarioCount: scenarios.length,
+      activeScenarioName: activeScenario?.nombre ?? null,
+      editingVariantName: editingVariant?.nombre ?? null,
+      isLoading: loading,
+    });
+  }, [
+    onSessionSummaryChange,
+    result,
+    activeScenarioIndex,
+    editingVariantIndex,
+    prompt,
+    isVariantMode,
+    loading,
+  ]);
+
+  useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
       requestAbortRef.current?.abort();
@@ -2030,8 +2082,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         : 'Parámetros de voz aplicados directamente a la pizarra',
     );
   };
-
-  if (!isOpen) return null;
 
   const toggleMaterial = (mat: string) => {
     setSelectedMaterials((prev) =>
@@ -2356,6 +2406,16 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
             suppressedUnplacedMarkers: false,
           };
 
+      const baseTextPrompt =
+        cleanPrompt ||
+        (cleanObjetivo
+          ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
+          : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`);
+      const variantRequestClause =
+        includeVariantInPrompt && !/\bvariantes?\b/i.test(baseTextPrompt)
+          ? '\nIncluye además una variante progresiva coherente como segundo escenario.'
+          : '';
+
       const effectivePrompt = isEditingActiveVariant
         ? `[EDICIÓN INCREMENTAL DE VARIANTE — MANTENER LA BASE]: Aplica únicamente los cambios solicitados sobre el estado actual de esta variante (snapshot adjunto, incluyendo ajustes manuales previos), conservando intactos todos los pasos, jugadores, comodines y materiales no mencionados.\nInstrucción del entrenador: ${cleanPrompt || 'Optimiza los detalles tácticos de esta variante manteniendo la base actual.'}`
         : activeVariantAnchor
@@ -2363,10 +2423,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           : contextPrefix +
             (analyzeBoard
               ? buildAnalyzeBoardDefaultPrompt(resolvedBoardSnapshot, cleanPrompt)
-              : cleanPrompt ||
-                (cleanObjetivo
-                  ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
-                  : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
+              : `${baseTextPrompt}${variantRequestClause}`);
 
       const effectivePitchModeActual = analyzeBoard
         ? currentBoardState?.pitchMode ?? pitchMode
@@ -2677,17 +2734,20 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
   return (
     <aside
       data-tour-step="5"
-      className="fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex flex-col h-full shadow-2xl"
+      aria-hidden={!isOpen}
+      className={`fixed inset-y-0 right-0 lg:static z-40 w-full sm:w-[390px] lg:w-[370px] xl:w-[410px] shrink-0 bg-slate-900 border-l border-slate-800 flex-col h-full shadow-2xl ${
+        isOpen ? 'flex' : 'hidden'
+      }`}
     >
       {/* Header */}
-      <div className="shrink-0 px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow">
+      <div className="shrink-0 px-3 sm:px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2 bg-slate-950/70">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="w-8 h-8 shrink-0 rounded-lg bg-gradient-to-br from-emerald-500 to-teal-600 flex items-center justify-center shadow">
             <Sparkles className="w-4 h-4 text-white" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <h2 className="text-sm font-bold text-white leading-tight">
+              <h2 className="text-sm font-bold text-white leading-tight truncate">
                 Asistente Metodológico
               </h2>
               {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
@@ -2715,7 +2775,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {isPro ? (
             <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[11px] font-black">
               <Crown className="w-3.5 h-3.5" /> PRO
@@ -2733,27 +2793,63 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Cerrar panel de Asistente Metodológico IA"
+            aria-label="Ocultar panel de Asistente Metodológico IA (conserva la sesión)"
             className="min-w-[36px] min-h-[36px] p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center touch-manipulation"
-            title="Cerrar panel"
+            title="Ocultar panel (conserva la sesión)"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
+      {/* Compact Mobile/Tablet Pitch Inspection Bar */}
+      <div className="lg:hidden shrink-0 px-3 py-1.5 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2">
+        <span className="min-w-0 flex-1 text-[11px] truncate text-slate-300">
+          {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] ? (
+            <span className="font-bold text-indigo-300">
+              Variante activa: {result.escenarios[editingVariantIndex].nombre}
+            </span>
+          ) : result?.escenarios[activeScenarioIndex] ? (
+            <span className="font-semibold text-emerald-300">
+              Escenario: {result.escenarios[activeScenarioIndex].nombre}
+            </span>
+          ) : (
+            <span className="text-slate-400">Tu sesión se conserva al volver a la cancha</span>
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Ver cancha sin perder la sesión del Asistente IA"
+          className={`shrink-0 whitespace-nowrap min-h-[36px] px-3 py-1 rounded-lg border text-xs font-bold flex items-center gap-1.5 touch-manipulation transition-colors ${
+            editingVariantIndex !== null
+              ? 'bg-indigo-600/30 hover:bg-indigo-600/45 border-indigo-400/70 text-indigo-100'
+              : 'bg-sky-600/25 hover:bg-sky-600/40 border-sky-400/60 text-sky-200'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5 shrink-0" />
+          <span>Ver cancha</span>
+        </button>
+      </div>
+
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
         {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
-          <div className="sticky top-0 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-950/95 backdrop-blur-md border border-indigo-400/70 text-indigo-100 shadow-lg shadow-slate-950/70">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="sticky top-0 z-20 flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-indigo-950/95 backdrop-blur-md border border-indigo-400/70 text-indigo-100 shadow-lg shadow-slate-950/70">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
               <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-              <div className="min-w-0">
-                <span className="block text-[11px] font-extrabold text-indigo-100 truncate">
+              <div className="min-w-0 flex-1">
+                <span
+                  className="block text-[11px] font-extrabold text-indigo-100 truncate"
+                  title={`Editando variante: ${result.escenarios[editingVariantIndex].nombre}`}
+                >
                   Editando variante: {result.escenarios[editingVariantIndex].nombre}
                 </span>
-                <span className="block text-[10px] text-indigo-200/90 leading-tight">
-                  Cambios manuales y pedidos IA solo modifican esta variante (Base intacta).
+                <span className="block text-[10px] text-indigo-200/90 leading-tight truncate sm:whitespace-normal">
+                  <span className="sm:hidden">Solo modifica esta variante (Base intacta)</span>
+                  <span className="hidden sm:inline">
+                    Cambios manuales y pedidos IA solo modifican esta variante (Base intacta).
+                  </span>
                 </span>
               </div>
             </div>
@@ -2763,7 +2859,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 setEditingVariantIndex(null);
                 showTimedToast('Edición de variante finalizada');
               }}
-              className="shrink-0 min-h-[40px] px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 border border-emerald-300 text-slate-950 text-[11px] font-extrabold touch-manipulation transition-colors"
+              className="shrink-0 whitespace-nowrap min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 border border-emerald-300 text-slate-950 text-[11px] font-extrabold touch-manipulation transition-colors"
             >
               Finalizar
             </button>
@@ -3419,7 +3515,7 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                 ? 'Indica qué ajustar sobre esta variante (ej: agrega un remate al arco en el último paso, mueve a C1 más arriba...) y pulsa Aplicar...'
                 : isVariantMode
                   ? 'Describe la variante sobre esta base (puedes crear Variante 1, 2, 3... manteniendo la estructura fija en cancha)...'
-                  : 'Describe el ejercicio que buscas, reglas especiales, o añade instrucciones sobre la imagen/boceto...'
+                  : 'Describe el ejercicio que buscas (ej: "Rondo 4vs2 con un comodín por dentro"), reglas especiales o instrucciones sobre imagen/boceto...'
             }
             className={`w-full bg-slate-950 border focus:outline-none rounded-xl p-2.5 text-xs text-slate-100 placeholder:text-slate-400 resize-none ${
               editingVariantIndex !== null
@@ -3429,6 +3525,38 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                   : 'border-slate-700 focus:border-emerald-500'
             }`}
           />
+
+          {/* Optional Variant Toggle (cleanly appends variant intent to prompt without touching tactical engines) */}
+          {editingVariantIndex === null && !isVariantMode && (
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/75 border border-slate-800">
+              <div className="min-w-0 flex-1">
+                <span className="block text-[11px] font-semibold text-slate-200 truncate">
+                  Incluir variante
+                </span>
+                <span className="block text-[10px] text-slate-400 truncate">
+                  Anexa pedido de variante progresiva al generar
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={includeVariantInPrompt}
+                aria-label="Incluir variante progresiva al generar"
+                onClick={() => setIncludeVariantInPrompt((v) => !v)}
+                className={`shrink-0 relative inline-flex h-6 w-11 items-center rounded-full border transition-colors touch-manipulation ${
+                  includeVariantInPrompt
+                    ? 'bg-emerald-600 border-emerald-400'
+                    : 'bg-slate-800 border-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    includeVariantInPrompt ? 'translate-x-5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+          )}
 
           {/* Anchored Base Exercise Lock Switch (Tablet & Desktop Touch-Friendly) */}
           <div data-tour-step="6">
