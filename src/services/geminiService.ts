@@ -633,6 +633,149 @@ export function buildCompactBoardSnapshot(
   return snapshot;
 }
 
+const MOVEMENT_ARROW_TYPES: ReadonlySet<ArrowStyleType> = new Set([
+  'movimiento',
+  'linea_discontinua',
+  'curva_flecha',
+  'zigzag',
+]);
+
+export function getActiveSnapshotFrame(
+  snapshot?: CompactBoardSnapshot | null
+): CompactBoardSnapshotFrame | null {
+  if (!snapshot || !Array.isArray(snapshot.fotogramas) || snapshot.fotogramas.length === 0) {
+    return null;
+  }
+  if (snapshot.fotogramas.length === 1) {
+    return snapshot.fotogramas[0];
+  }
+  const byPaso = snapshot.fotogramas.find((f) => f.paso === snapshot.pasoActivo);
+  if (byPaso) return byPaso;
+  const idx = Math.min(Math.max(0, snapshot.activeFrameIndex), snapshot.fotogramas.length - 1);
+  return snapshot.fotogramas[idx] ?? snapshot.fotogramas[0] ?? null;
+}
+
+export function isMinimalAnalyzeBoardPrompt(promptText?: string): boolean {
+  const clean = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!clean) return true;
+  if (clean.length > 28) return false;
+  return !/\b(?:rondo|1-?\d-\d|conos?|platos?|setas?|chinos?|tortuguitas?|arco|porteria|comodin|variante|sistema|salida|presion)\b/i.test(
+    clean
+  );
+}
+
+export function buildAnalyzeBoardDefaultPrompt(
+  snapshot?: CompactBoardSnapshot | null,
+  userPrompt?: string
+): string {
+  const clean = typeof userPrompt === 'string' ? userPrompt.trim() : '';
+  const activeFrame = getActiveSnapshotFrame(snapshot);
+  const players = activeFrame?.jugadores ?? [];
+  const movementArrows = (activeFrame?.flechas ?? []).filter((a) =>
+    MOVEMENT_ARROW_TYPES.has(a.tipo)
+  );
+  const boardHasConesOrPlates = Boolean(
+    snapshot?.materialesEnCancha?.some((m) => m.tipo === 'cono' || m.tipo === 'plato')
+  );
+
+  if (players.length > 0 && movementArrows.length > 0 && isMinimalAnalyzeBoardPrompt(clean)) {
+    const arrowsSummary = movementArrows
+      .slice(0, 6)
+      .map((a) => `(${a.x1},${a.y1})→(${a.x2},${a.y2}) [${a.tipo}]`)
+      .join(', ');
+    const minimalPrefix = clean ? `Indicación breve del entrenador: "${clean}". ` : '';
+    const noMarkersClause = boardHasConesOrPlates
+      ? ''
+      : ' El dibujo original NO tiene conos ni platos en cancha: mantén materialesEnCancha vacío ([]) y NO agregues conos ni platos.';
+    return `${minimalPrefix}Analiza fielmente el dibujo actual de mi pizarra (${players.length} jugadores y ${movementArrows.length} flechas de desmarque/movimiento: ${arrowsSummary}). En el Escenario 1, ANIMA el desplazamiento real y progresivo de esos jugadores en múltiples fotogramas siguiendo EXACTAMENTE las flechas de desmarque/movimiento trazadas en el tablero (desde cada origen hasta su destino), conservando los mismos jugadores y tipo de cancha. PROHIBIDO reemplazar los desmarques dibujados por conos nuevos, platos o circuitos estáticos inventados.${noMarkersClause} En el Escenario 2 propón una variante progresiva coherente a partir de esos mismos desmarques.`;
+  }
+
+  if (!clean) {
+    if (snapshot && !boardHasConesOrPlates) {
+      return 'Digitaliza y ordena este boceto táctico de mi pizarra actual respetando exactamente los jugadores, flechas y zonas dibujadas (sin agregar conos ni platos que no existan en el lienzo) y propón una variante progresiva.';
+    }
+    return 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.';
+  }
+
+  return clean;
+}
+
+export function resolveAnalyzeBoardEquipmentFilter(input: {
+  snapshot?: CompactBoardSnapshot | null;
+  allowedEquipmentTypes?: ReadonlyArray<EquipmentType>;
+  materialesDisponibles?: string;
+  userPrompt?: string;
+}): {
+  allowedEquipmentTypes?: EquipmentType[];
+  materialesDisponibles?: string;
+  suppressedUnplacedMarkers: boolean;
+} {
+  const { snapshot, allowedEquipmentTypes, materialesDisponibles, userPrompt } = input;
+  if (!snapshot) {
+    return {
+      allowedEquipmentTypes: allowedEquipmentTypes ? [...allowedEquipmentTypes] : undefined,
+      materialesDisponibles,
+      suppressedUnplacedMarkers: false,
+    };
+  }
+
+  const cleanPrompt = typeof userPrompt === 'string' ? userPrompt.trim() : '';
+  const boardEqTypes = new Set<EquipmentType>(
+    (snapshot.materialesEnCancha ?? []).map((m) => m.tipo)
+  );
+  const boardHasConesOrPlates = boardEqTypes.has('cono') || boardEqTypes.has('plato');
+  const promptForbidsConesOrPlates =
+    /\b(?:prohibido\b[^.\n]{0,90}\b(?:conos?|platos?)|sin\s+(?:agregar\s+)?(?:conos?|platos?)|no\s+(?:tiene|agregues?|agregar|poner|usar|incluir)\s+(?:conos?|platos?))\b/i.test(
+      cleanPrompt
+    );
+  const promptRequestsConesOrPlates =
+    !promptForbidsConesOrPlates &&
+    /\b(?:conos?|platos?|setas?|chinos?|tortuguitas?|circuito\s+de\s+conos?|delimitar\s+con\s+(?:conos?|platos?))\b/i.test(
+      cleanPrompt
+    );
+
+  if (boardHasConesOrPlates || promptRequestsConesOrPlates) {
+    return {
+      allowedEquipmentTypes: allowedEquipmentTypes ? [...allowedEquipmentTypes] : undefined,
+      materialesDisponibles,
+      suppressedUnplacedMarkers: false,
+    };
+  }
+
+  const isMinimal = isMinimalAnalyzeBoardPrompt(cleanPrompt) || promptForbidsConesOrPlates;
+  const filteredAllowed: EquipmentType[] | undefined =
+    allowedEquipmentTypes !== undefined
+      ? isMinimal && boardEqTypes.size === 0
+        ? allowedEquipmentTypes.filter((t) => t === 'pelota')
+        : allowedEquipmentTypes.filter((t) => t !== 'cono' && t !== 'plato')
+      : undefined;
+
+  let filteredMaterials = materialesDisponibles;
+  if (typeof materialesDisponibles === 'string' && materialesDisponibles.trim()) {
+    const keptLabels = materialesDisponibles
+      .split(',')
+      .map((s) => s.trim())
+      .filter((label) => {
+        if (!label) return false;
+        const lower = label.toLowerCase();
+        if (isMinimal && boardEqTypes.size === 0) {
+          return /pelota|bal[oó]n/.test(lower);
+        }
+        return !/cono|plato|seta|chino|tortuguita/.test(lower);
+      });
+    filteredMaterials =
+      keptLabels.length > 0
+        ? keptLabels.join(', ')
+        : 'Ninguno (respetar dibujo original sin conos ni platos)';
+  }
+
+  return {
+    allowedEquipmentTypes: filteredAllowed,
+    materialesDisponibles: filteredMaterials,
+    suppressedUnplacedMarkers: true,
+  };
+}
+
 export interface ResolveBaseBoardSnapshotParams {
   analyzeBoard: boolean;
   isEditingActiveVariant: boolean;
@@ -1354,27 +1497,64 @@ export function buildAiGeneratePayload(
   input: CoachAiPromptInput
 ): Record<string, unknown> {
   const cleanRules = sanitizeMultilineText(input.coachMethodologyRules, 2900);
+  const isAnalyzeBoardRun = Boolean(input.boardCapture) && Boolean(input.baseBoardSnapshot);
+  const resolvedPromptInput = isAnalyzeBoardRun
+    ? isMinimalAnalyzeBoardPrompt(input.prompt)
+      ? buildAnalyzeBoardDefaultPrompt(input.baseBoardSnapshot, input.prompt)
+      : input.prompt
+    : input.prompt;
+
+  const analyzeEquipFilter = isAnalyzeBoardRun
+    ? resolveAnalyzeBoardEquipmentFilter({
+        snapshot: input.baseBoardSnapshot,
+        allowedEquipmentTypes: input.allowedEquipmentTypes,
+        materialesDisponibles: input.materialesDisponibles,
+        userPrompt: resolvedPromptInput,
+      })
+    : {
+        allowedEquipmentTypes: input.allowedEquipmentTypes,
+        materialesDisponibles: input.materialesDisponibles,
+        suppressedUnplacedMarkers: false,
+      };
+
   const forbidsJokers =
     /\b(?:sin\s+comodines?|0\s+comodines?|cero\s+comodines?|ning[uú]n\s+comod[ií]n|no\s+(?:usar|poner|colocar)\s+comodines?)\b/i.test(
-      input.prompt
+      resolvedPromptInput
     );
   const mentionsJokers =
     !forbidsJokers &&
-    /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(input.prompt);
+    /\b(?:comodin(?:es)?|comodín|apoyos?\s+neutral(?:es)?|jokers?)\b/i.test(resolvedPromptInput);
   let promptWithConstraints = forbidsJokers
-    ? `${input.prompt}\n\n[RESTRICCIÓN COMODINES]: El entrenador pidió explícitamente SIN COMODINES (0 comodines). PROHIBIDO crear jugadores con equipo="neutral" o sigla C1..C8.`
+    ? `${resolvedPromptInput}\n\n[RESTRICCIÓN COMODINES]: El entrenador pidió explícitamente SIN COMODINES (0 comodines). PROHIBIDO crear jugadores con equipo="neutral" o sigla C1..C8.`
     : mentionsJokers
-      ? `${input.prompt}\n\n[ESQUEMA CANÓNICO COMODINES]: Representa cada comodín o apoyo neutral exactamente con equipo="neutral", id="neutral-c1".."neutral-c8", dorsal=1..8, sigla="C1".."C8", nombre="Comodín 1".."Comodín 8", customColor="#fb923c" (salvo otro color pedido explícitamente) y customTextColor="#0F172A".`
-      : input.prompt;
-  if (/\brect[aá]ngul/i.test(input.prompt)) {
+      ? `${resolvedPromptInput}\n\n[ESQUEMA CANÓNICO COMODINES]: Representa cada comodín o apoyo neutral exactamente con equipo="neutral", id="neutral-c1".."neutral-c8", dorsal=1..8, sigla="C1".."C8", nombre="Comodín 1".."Comodín 8", customColor="#fb923c" (salvo otro color pedido explícitamente) y customTextColor="#0F172A".`
+      : resolvedPromptInput;
+
+  if (isAnalyzeBoardRun && input.baseBoardSnapshot) {
+    const activeFrame = getActiveSnapshotFrame(input.baseBoardSnapshot);
+    const hasPlayersAndMovementArrows = Boolean(
+      activeFrame &&
+        activeFrame.jugadores.length > 0 &&
+        activeFrame.flechas.some((a) => MOVEMENT_ARROW_TYPES.has(a.tipo))
+    );
+    if (
+      hasPlayersAndMovementArrows &&
+      !/\[FIDELIDAD DIBUJO \/ DESMARQUES\]/i.test(promptWithConstraints)
+    ) {
+      promptWithConstraints +=
+        '\n\n[FIDELIDAD DIBUJO / DESMARQUES]: Anima los desplazamientos reales de los jugadores dibujados siguiendo exactamente las flechas de desmarque/movimiento del lienzo. PROHIBIDO sustituir esas trayectorias por conos nuevos o circuitos estáticos inventados.';
+    }
+  }
+
+  if (/\brect[aá]ngul/i.test(resolvedPromptInput)) {
     promptWithConstraints +=
       '\n\n[FIDELIDAD RECTÁNGULO]: El entrenador pidió explícitamente un RECTÁNGULO: usa proporción rectangular clara (ancho ≈ 1.6x alto, nunca cuadrado 1:1).';
   }
-  if (/(?<!\d)[2-6]\s*[x×]\s*[2-6](?!\d)|\bgrilla\b|\bcuadr[ií]cula\b/i.test(input.prompt)) {
+  if (/(?<!\d)[2-6]\s*[x×]\s*[2-6](?!\d)|\bgrilla\b|\bcuadr[ií]cula\b/i.test(resolvedPromptInput)) {
     promptWithConstraints +=
       '\n\n[FIDELIDAD GRILLA NxM]: Respeta exactamente las N×M sub-zonas solicitadas y la cantidad de jugadores pedida por celda/zona sin colapsar en un único rondo.';
   }
-  if (requiresFinishingShot(input.prompt)) {
+  if (requiresFinishingShot(resolvedPromptInput)) {
     promptWithConstraints +=
       '\n\n[FINALIZACIÓN AL ARCO]: El entrenador pidió explícitamente finalización/disparo al arco. El último paso DEBE terminar con un vector del balón (flecha de pase/remate) cruzando la línea de gol hacia dentro de la boca del arco, nunca frenado delante del defensor ni en sentido contrario.';
   }
@@ -1385,10 +1565,10 @@ export function buildAiGeneratePayload(
     espacio: input.espacio,
     objetivoTactico: input.objetivoTactico,
     lineasTrabajo: input.lineasTrabajo,
-    materialesDisponibles: input.materialesDisponibles,
+    materialesDisponibles: analyzeEquipFilter.materialesDisponibles,
     ...(cleanRules ? { coachMethodologyRules: cleanRules } : {}),
-    ...(input.allowedEquipmentTypes !== undefined
-      ? { allowedEquipmentTypes: input.allowedEquipmentTypes }
+    ...(analyzeEquipFilter.allowedEquipmentTypes !== undefined
+      ? { allowedEquipmentTypes: analyzeEquipFilter.allowedEquipmentTypes }
       : {}),
     pitchModeActual: input.pitchModeActual,
     isPitchFlipped: Boolean(input.isPitchFlipped),
@@ -1490,8 +1670,12 @@ export async function generateTacticalExercise(
       input.onRetry
     );
 
-    return sanitizeExerciseResponse(exercise, input.allowedEquipmentTypes, {
-      prompt: input.prompt,
+    const effectiveAllowedEquipment = Array.isArray(payload.allowedEquipmentTypes)
+      ? (payload.allowedEquipmentTypes as EquipmentType[])
+      : input.allowedEquipmentTypes;
+
+    return sanitizeExerciseResponse(exercise, effectiveAllowedEquipment, {
+      prompt: typeof payload.prompt === 'string' ? payload.prompt : input.prompt,
       baseBoardSnapshot: input.baseBoardSnapshot,
       hasVisualInput: Boolean(
         input.uploadedImage || input.uploadedVideo || input.uploadedVideoFrames?.length

@@ -50,7 +50,9 @@ import {
   QuotaExceededError,
   UploadedVideoFrame,
   VideoTimelineMeta,
+  buildAnalyzeBoardDefaultPrompt,
   generateTacticalExercise,
+  resolveAnalyzeBoardEquipmentFilter,
   resolveBaseBoardSnapshotForAiRequest,
   resolveClientAiModel,
 } from '../services/geminiService';
@@ -76,6 +78,8 @@ import {
   computeParallelExteriorSlide,
   enforceExteriorClearanceFromConesAndGoals,
   extractReferencePolygon,
+  isPointInPolygon,
+  promptExplicitlyAddsExtraJokers,
   sanitizeLinearDuelDefenders,
 } from '../engine/tacticalValidationLayer';
 import {
@@ -339,7 +343,7 @@ export function buildProgressedUnlockedVariantBoard(
   const cycle = Math.max(0, methodologyContext?.variantCycleIndex ?? 0);
 
   const wantsInteriorJoker =
-    /\b(\+\s*1|comod[ií]n\s+interior|por\s+dentro|apoyo\s+interno|tercer\s+hombre|pivote\s+interior|dentro\s+del\s+rondo|central\s+libre)\b/i.test(
+    /\b(\+\s*1|comod[ií]n\s+(?:interior|central|en\s+el\s+medio|en\s+el\s+centro)|por\s+dentro|apoyo\s+interno|tercer\s+hombre|pivote\s+interior|dentro\s+del\s+rondo|central\s+libre)\b/i.test(
       cue
     );
   const wantsMiniGoals =
@@ -347,13 +351,68 @@ export function buildProgressedUnlockedVariantBoard(
       cue
     );
   const wantsExteriorJokers =
-    /\b(comod[ií]n|comodines|apoyos?\s+exterior|por\s+fuera|bandas?|extremos?|superioridad|neutro)\b/i.test(
+    /\b(comodines\s+exterior(?:es)?|apoyos?\s+exterior(?:es)?|por\s+fuera|bandas?\s+opuestas|amplitud\s+con\s+comodines?)\b/i.test(
       cue
     );
+  const existingBaseJokers = firstFrame.jugadores.filter((p) => p.equipo === 'neutral');
+  const explicitlyAddsExtraJoker = promptExplicitlyAddsExtraJokers(
+    `${variantTitle} ${variantDescription}`
+  );
+  const refPolyForVariant = extractReferencePolygon(cloned.equipment, firstFrame.zonas);
 
-  // Helper: Inject 1 real interior Joker (+1 / tercer hombre) inside the active zone
+  // Helper: Inject 1 real interior Joker (+1 / tercer hombre) inside the active zone,
+  // OR relocate an existing exterior C1 inside if Base already has a joker and no extra joker was requested.
   const applyInteriorJokerProgression = (): boolean => {
     if (constraints.forbidJokers) return false;
+    if (existingBaseJokers.length > 0 && !explicitlyAddsExtraJoker) {
+      const outsideExisting =
+        refPolyForVariant.length >= 3
+          ? existingBaseJokers.find((j) => !isPointInPolygon(j, refPolyForVariant))
+          : undefined;
+      if (!wantsInteriorJoker || !outsideExisting) {
+        return false;
+      }
+      // Relocate the existing C1 inside the polygon (reconciling id/dorsal — zero C2 duplication!)
+      const targetId = outsideExisting.id;
+      const targetColor = outsideExisting.customColor || resolveHighContrastJokerColor(firstFrame.jugadores);
+      cloned.frames = cloned.frames.map((frame, fi) => {
+        const dxShift = fi % 2 === 0 ? 3.2 : -3.2;
+        const dyShift = fi % 3 === 0 ? -2.8 : 2.8;
+        let jx = clampVariantCoord(centerX + dxShift, Math.max(12, minX + 4), Math.min(88, maxX - 4));
+        let jy = clampVariantCoord(centerY + dyShift, Math.max(14, minY + 4), Math.min(86, maxY - 4));
+        for (const p of frame.jugadores) {
+          if (p.id === targetId) continue;
+          if (Math.hypot(p.x - jx, p.y - jy) < 6.5) {
+            jx = clampVariantCoord(jx + (jx >= centerX ? 5.5 : -5.5), 14, 86);
+            jy = clampVariantCoord(jy + (jy >= centerY ? 4.5 : -4.5), 14, 86);
+          }
+        }
+        const nextPlayers = frame.jugadores.map((p) =>
+          p.id === targetId ? { ...p, x: jx, y: jy } : p
+        );
+        const teamAPlayers = nextPlayers.filter((p) => p.equipo === 'A');
+        const passer = teamAPlayers[fi % Math.max(1, teamAPlayers.length)] ?? nextPlayers[0];
+        const originX = frame.pelotas[0]?.x ?? passer?.x ?? centerX;
+        const originY = frame.pelotas[0]?.y ?? passer?.y ?? centerY;
+        const passIn: PitchArrow = {
+          id: `arr-var-int-reloc-${fi + 1}`,
+          tipo: 'pase',
+          x1: originX,
+          y1: originY,
+          x2: jx,
+          y2: jy,
+          color: targetColor,
+          trajectory: 'raso',
+        };
+        return {
+          ...frame,
+          jugadores: nextPlayers,
+          flechas: [...frame.flechas, passIn],
+        };
+      });
+      return true;
+    }
+
     const freeNums = getNextFreeJokerNumbers(firstFrame.jugadores, 1);
     if (freeNums.length === 0) return false;
     const jNum = freeNums[0];
@@ -506,6 +565,9 @@ export function buildProgressedUnlockedVariantBoard(
   // and realistic parallel lateral sliding along their polygon cone edges
   const applyExteriorJokersProgression = (): boolean => {
     if (constraints.forbidJokers) return false;
+    if (existingBaseJokers.length > 0 && !explicitlyAddsExtraJoker && !wantsExteriorJokers) {
+      return false;
+    }
     const freeNums = getNextFreeJokerNumbers(firstFrame.jugadores, 2);
     if (freeNums.length < 2) return false;
     const jokerColor = resolveHighContrastJokerColor(firstFrame.jugadores);
@@ -910,11 +972,14 @@ export function buildProgressedUnlockedVariantBoard(
 
   if (!applied) {
     if (domain === 'rondo') {
-      const rondoSteps = [
-        applyInteriorJokerProgression,
-        applyExteriorJokersProgression,
-        applyMiniGoalsProgression,
-      ];
+      const rondoSteps =
+        existingBaseJokers.length > 0 && !explicitlyAddsExtraJoker
+          ? [applyMiniGoalsProgression]
+          : [
+              applyInteriorJokerProgression,
+              applyExteriorJokersProgression,
+              applyMiniGoalsProgression,
+            ];
       for (let attempt = 0; attempt < rondoSteps.length && !applied; attempt++) {
         applied = rondoSteps[(cycle + attempt) % rondoSteps.length]();
       }
@@ -1037,17 +1102,20 @@ export function ensureDistinctUnlockedVariant(
   );
 
   const cue = variantOwnPrompt.toLowerCase();
-  const promisesJoker = /\b(\+\s*1|comod[ií]n|comodines|apoyo\s+interno|tercer\s+hombre)\b/i.test(cue);
-  const promisesPluralExteriorJokers =
-    /\b(comodines\s+exteriores|2\s+comodines|dos\s+comodines|comodines\b.*\b(?:amplitud|bandas?\s+opuestas|exterior(?:es)?))\b/i.test(
-      cue
-    );
   const baseJokerCount = (baseCompiled.frames[0]?.jugadores ?? []).filter(
     (p) => p.equipo === 'neutral'
   ).length;
   const candJokerCount = (candidateCompiled.frames[0]?.jugadores ?? []).filter(
     (p) => p.equipo === 'neutral'
   ).length;
+  const explicitlyAddsJoker = promptExplicitlyAddsExtraJokers(variantOwnPrompt);
+  const promisesPluralExteriorJokers =
+    /\b(comodines\s+exteriores|2\s+comodines|dos\s+comodines|comodines\b.*\b(?:amplitud|bandas?\s+opuestas|exterior(?:es)?))\b/i.test(
+      cue
+    );
+  const promisesJoker =
+    (explicitlyAddsJoker || baseJokerCount === 0) &&
+    /\b(\+\s*1|comod[ií]n|comodines|apoyo\s+interno|tercer\s+hombre)\b/i.test(cue);
   const constraints = extractVariantConstraints(compileOptions.methodologyContext);
   const requiredJokerCount = promisesPluralExteriorJokers
     ? Math.max(2, baseJokerCount + 2)
@@ -2250,18 +2318,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
       const targetVariantNumber = isEditingExistingVariant
         ? activeScenarioIndex
         : variantCount + 1;
-      const effectivePrompt = isEditingActiveVariant
-        ? `[EDICIÓN INCREMENTAL DE VARIANTE — MANTENER LA BASE]: Aplica únicamente los cambios solicitados sobre el estado actual de esta variante (snapshot adjunto, incluyendo ajustes manuales previos), conservando intactos todos los pasos, jugadores, comodines y materiales no mencionados.\nInstrucción del entrenador: ${cleanPrompt || 'Optimiza los detalles tácticos de esta variante manteniendo la base actual.'}`
-        : activeVariantAnchor
-          ? buildAnchoredVariantPrompt(activeVariantAnchor, targetVariantNumber, cleanPrompt)
-          : contextPrefix +
-            (cleanPrompt ||
-              (analyzeBoard
-                ? 'Digitaliza y ordena este boceto táctico de mi pizarra actual y propón una variante progresiva.'
-                : cleanObjetivo
-                  ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
-                  : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
-
       const activeVariantAnchorBoard: BoardState | null = activeVariantAnchor
         ? {
             pitchMode: activeVariantAnchor.pitchType,
@@ -2287,6 +2343,31 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
         fallbackTeamAppearance: teamAppearance,
       });
 
+      const analyzeEquipFilter = analyzeBoard
+        ? resolveAnalyzeBoardEquipmentFilter({
+            snapshot: resolvedBoardSnapshot,
+            allowedEquipmentTypes,
+            materialesDisponibles: selectedMaterials.join(', '),
+            userPrompt: cleanPrompt,
+          })
+        : {
+            allowedEquipmentTypes,
+            materialesDisponibles: selectedMaterials.join(', '),
+            suppressedUnplacedMarkers: false,
+          };
+
+      const effectivePrompt = isEditingActiveVariant
+        ? `[EDICIÓN INCREMENTAL DE VARIANTE — MANTENER LA BASE]: Aplica únicamente los cambios solicitados sobre el estado actual de esta variante (snapshot adjunto, incluyendo ajustes manuales previos), conservando intactos todos los pasos, jugadores, comodines y materiales no mencionados.\nInstrucción del entrenador: ${cleanPrompt || 'Optimiza los detalles tácticos de esta variante manteniendo la base actual.'}`
+        : activeVariantAnchor
+          ? buildAnchoredVariantPrompt(activeVariantAnchor, targetVariantNumber, cleanPrompt)
+          : contextPrefix +
+            (analyzeBoard
+              ? buildAnalyzeBoardDefaultPrompt(resolvedBoardSnapshot, cleanPrompt)
+              : cleanPrompt ||
+                (cleanObjetivo
+                  ? `Diseña un ejercicio de ${cleanObjetivo} para ${promptOverrides.modalidad}.`
+                  : `Diseña un ejercicio táctico para ${promptOverrides.modalidad}.`));
+
       const effectivePitchModeActual = analyzeBoard
         ? currentBoardState?.pitchMode ?? pitchMode
         : activeVariantAnchor
@@ -2309,13 +2390,13 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
           espacio: promptOverrides.espacio,
           objetivoTactico: cleanObjetivo,
           lineasTrabajo,
-          materialesDisponibles: selectedMaterials.join(', '),
+          materialesDisponibles: analyzeEquipFilter.materialesDisponibles,
           coachMethodologyRules: serializeCoachProfileForPrompt(coachProfile, cleanDtRules, {
             promptText: cleanPrompt,
             activePitchMode: effectivePitchModeActual,
             isPitchFlipped: effectiveIsPitchFlipped,
           }),
-          allowedEquipmentTypes,
+          allowedEquipmentTypes: analyzeEquipFilter.allowedEquipmentTypes,
           pitchModeActual: effectivePitchModeActual,
           isPitchFlipped: effectiveIsPitchFlipped,
           ...(resolvedBoardSnapshot ? { baseBoardSnapshot: resolvedBoardSnapshot } : {}),
@@ -2663,6 +2744,31 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+        {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
+          <div className="sticky top-0 z-20 flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-950/95 backdrop-blur-md border border-indigo-400/70 text-indigo-100 shadow-lg shadow-slate-950/70">
+            <div className="flex items-center gap-2 min-w-0">
+              <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+              <div className="min-w-0">
+                <span className="block text-[11px] font-extrabold text-indigo-100 truncate">
+                  Editando variante: {result.escenarios[editingVariantIndex].nombre}
+                </span>
+                <span className="block text-[10px] text-indigo-200/90 leading-tight">
+                  Cambios manuales y pedidos IA solo modifican esta variante (Base intacta).
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVariantIndex(null);
+                showTimedToast('Edición de variante finalizada');
+              }}
+              className="shrink-0 min-h-[40px] px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 border border-emerald-300 text-slate-950 text-[11px] font-extrabold touch-manipulation transition-colors"
+            >
+              Finalizar
+            </button>
+          </div>
+        )}
 
         {/* Intelligent Voice Command Module (Directive 7) */}
         <div className="bg-slate-950/75 border border-slate-800 rounded-xl p-2.5 space-y-2">
@@ -3304,32 +3410,6 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
 
         {/* Prompt Input & Multimodal Attachments */}
         <div data-tour-step="5-prompt" className="space-y-2">
-          {editingVariantIndex !== null && result?.escenarios[editingVariantIndex] && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-950/65 border border-indigo-500/60 text-indigo-100">
-              <div className="flex items-center gap-2 min-w-0">
-                <Pencil className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-                <div className="min-w-0">
-                  <span className="block text-[11px] font-extrabold text-indigo-200 truncate">
-                    Editando variante: {result.escenarios[editingVariantIndex].nombre}
-                  </span>
-                  <span className="block text-[10px] text-indigo-300/80 leading-tight">
-                    Cambios manuales y pedidos IA solo modifican esta variante (Base intacta).
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingVariantIndex(null);
-                  showTimedToast('Edición de variante finalizada');
-                }}
-                className="shrink-0 min-h-[34px] px-2.5 py-1 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/50 text-indigo-100 text-[11px] font-bold touch-manipulation"
-              >
-                Finalizar
-              </button>
-            </div>
-          )}
-
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -3744,16 +3824,20 @@ const AiAssistantPanelInner: React.FC<AiAssistantPanelProps> = ({
                       type="button"
                       onClick={() => handleToggleEditVariant(esc, idx)}
                       aria-pressed={isBeingEdited}
-                      className={`w-full min-h-[44px] px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
+                      className={`w-full min-h-[44px] px-3 py-2 rounded-lg border text-xs flex items-center justify-center gap-1.5 touch-manipulation transition-colors ${
                         isBeingEdited
-                          ? 'bg-indigo-600/35 hover:bg-indigo-600/50 border-indigo-400 text-indigo-100'
-                          : 'bg-indigo-600/15 hover:bg-indigo-600/30 border-indigo-500/50 text-indigo-200'
+                          ? 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-slate-950 font-extrabold shadow-md shadow-emerald-950/50'
+                          : 'bg-indigo-600/15 hover:bg-indigo-600/30 border-indigo-500/50 text-indigo-200 font-bold'
                       }`}
                     >
-                      <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      {isBeingEdited ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Pencil className="w-3.5 h-3.5 shrink-0" />
+                      )}
                       <span>
                         {isBeingEdited
-                          ? 'Editando variante (clic para finalizar)'
+                          ? 'Guardar y finalizar edición'
                           : 'Editar esta variante'}
                       </span>
                     </button>

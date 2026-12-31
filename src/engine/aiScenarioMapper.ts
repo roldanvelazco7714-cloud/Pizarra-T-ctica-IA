@@ -1367,11 +1367,12 @@ export function compileAiScenarioToBoardState(
       : variantRondoSpec;
 
   // If a variant inherits from a rondo base without repeating "rondo" in its own title/description,
-  // merge the base prompt + variant prompt so the variant stays strictly additive over the base rondo.
+  // parse the variant's own directives in rondo context and merge onto baseRondoSpec so base
+  // interior/exterior qualifiers never leak into the variant prompt and duplicate jokers.
   if (!isVisionBaseScenario && !rondoSpec && baseRondoSpec && primaryUserPrompt) {
-    const combinedParsed = parseRondoRequest(`${cleanScenarioBasePrompt} ${primaryUserPrompt}`);
-    if (combinedParsed) {
-      rondoSpec = mergeVariantRondoSpecWithBase(baseRondoSpec, combinedParsed);
+    const variantInRondoContext = parseRondoRequest(`rondo ${primaryUserPrompt}`);
+    if (variantInRondoContext) {
+      rondoSpec = mergeVariantRondoSpecWithBase(baseRondoSpec, variantInRondoContext);
     }
   }
 
@@ -1418,12 +1419,35 @@ export function compileAiScenarioToBoardState(
           : 0;
       const baseOutNeutrals = baseNeutrals.length - baseInNeutrals;
 
+      // Preserve total neutral count from Base without duplicating inside+outside when
+      // rondoSpec already accounts for all Base neutrals (e.g. interior C1 corrected vs raw outside C1).
+      let resolvedInsideJokers = rondoSpec.insideJokers;
+      let resolvedOutJokers = rondoSpec.jokers;
+      if (rondoSpec.explicitlyAddsJokers) {
+        resolvedInsideJokers = Math.max(baseInNeutrals, rondoSpec.insideJokers);
+        resolvedOutJokers = Math.max(baseOutNeutrals, rondoSpec.jokers);
+      } else {
+        const specNeutralTotal = rondoSpec.insideJokers + rondoSpec.jokers;
+        if (specNeutralTotal < baseNeutrals.length) {
+          let deficit = baseNeutrals.length - specNeutralTotal;
+          const addIn = Math.min(deficit, Math.max(0, baseInNeutrals - resolvedInsideJokers));
+          resolvedInsideJokers += addIn;
+          deficit -= addIn;
+          if (deficit > 0) {
+            resolvedOutJokers += Math.min(
+              deficit,
+              Math.max(0, baseOutNeutrals - resolvedOutJokers)
+            );
+          }
+        }
+      }
+
       rondoSpec = {
         ...rondoSpec,
         outer: rondoSpec.explicitVsCount ? Math.max(baseA || rondoSpec.outer, rondoSpec.outer) : Math.max(baseA, rondoSpec.outer),
         inner: rondoSpec.explicitVsCount ? Math.max(baseB || rondoSpec.inner, rondoSpec.inner) : Math.max(baseB, rondoSpec.inner),
-        insideJokers: Math.max(baseInNeutrals, rondoSpec.insideJokers),
-        jokers: Math.max(baseOutNeutrals, rondoSpec.jokers),
+        insideJokers: resolvedInsideJokers,
+        jokers: resolvedOutJokers,
       };
     }
   }

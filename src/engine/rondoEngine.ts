@@ -22,6 +22,7 @@ import {
   getPolygonEdges,
   isPointInPolygon,
   projectPointStrictlyInsidePolygon,
+  promptExplicitlyAddsExtraJokers,
   requiresFinishingShot,
   resolveInteriorPolygonPositions,
   sanitizeAiPlayerName,
@@ -130,6 +131,8 @@ export interface RondoSpec {
   explicitVsCount?: boolean;
   explicitShape?: boolean;
   explicitVertexRule?: boolean;
+  explicitlyAddsJokers?: boolean;
+  explicitJokerPlacement?: 'inside' | 'outside' | 'both';
   threeRectSpec?: ThreeRectanglesExplicitSpec;
   gridSpec?: GridQuadrantsSpec;
   horizontalZonesSpec?: HorizontalZonesSpec;
@@ -589,13 +592,14 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
       raw
     );
 
-  // Neutral jokers placed INSIDE ("+ 1 por dentro", "con 1 comodin dentro del rondo", "1 comodin interno",
-  // "1 comodin adentro", "dentro del espacio/cuadrado/triangulo/rectangulo/rombo/circulo") vs OUTSIDE
-  // ("por fuera", "afuera", "externo", "exterior", "comodines exteriores en amplitud").
-  // Do NOT misread "rondo 4 afuera y 2 adentro" (where "2 adentro" already defined inner defenders) as inside jokers.
+  // Neutral jokers placed INSIDE ("+ 1 por dentro", "con 1 comodin dentro del rondo", "en el medio",
+  // "1 comodin interior/central", "en el centro", "adentro") vs OUTSIDE ("por fuera", "afuera",
+  // "externo", "exterior", "comodines exteriores en amplitud").
+  // Do NOT misread "rondo 4 afuera y 2 adentro" (where "2 adentro" already defined inner defenders) as inside jokers,
+  // and do NOT misread "en el medio de cada lado" (edge midpoint) as interior!
   const consumedExplicitInsideOutside = !countMatch && Boolean(explicitOutMatch && explicitInMatch);
   const insideQualifierRe =
-    /\b(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|intern[oa]s?|interior(?:es)?|en\s+el\s+centro)\b/;
+    /\b(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|intern[oa]s?|interior(?:es)?|central(?:es)?|(?:en|al|por)\s+el\s+medio(?!\s+de\s+(?:cada|los|las|un|una)\s+(?:lados?|aristas?|bordes?|bandas?))|del\s+medio(?!\s+de\s+(?:cada|los|las)\s+(?:lados?|aristas?))|(?:(?:en|al|del?)\s+(?:el\s+)?)?centro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?)\b/;
   const outsideQualifierRe =
     /\b(?:por\s+fuera|afuera|fuera(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|extern[oa]s?|exterior(?:es)?|en\s+amplitud|en\s+(?:las\s+)?bandas?|bandas?\s+opuest[oa]s?|laterales?\s+opuest[oa]s?|arriba|abajo|izquierda|derecha)\b/;
   const jokerAmplitude =
@@ -606,6 +610,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
 
   let insideJokers = 0;
   let jokers = 0;
+  let sawExplicitInsideJoker = false;
+  let sawExplicitOutsideJoker = false;
 
   if (!noJokersExplicit) {
     const jokerMentionRe =
@@ -637,21 +643,36 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
 
       if (isInsideLocal && !isOutsideLocal && !hasInteriorVsWithExterior) {
         insideJokers = clampInt(Math.max(insideJokers, count), 0, 11);
+        sawExplicitInsideJoker = true;
       } else {
         jokers = clampInt(Math.max(jokers, count, jokerSides.length), 0, 11);
+        if (isOutsideLocal || jokerSides.length > 0) {
+          sawExplicitOutsideJoker = true;
+        }
       }
     }
 
-    // Also support shorthand "+ 1 por dentro" / "con 1 adentro" without repeating the word "comodin"
+    // Also support shorthand "+ 1 por dentro" / "con 1 en el medio" / "con 1 adentro" without repeating "comodin"
     if (!sawExplicitMention && !hasInteriorVsWithExterior && !consumedExplicitInsideOutside) {
       const shorthandInsideMatch = stripped.match(
-        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|en\s+el\s+centro|intern[oa]s?|interior(?:es)?)\b/
+        /(?:\+|con)\s*(un|una|uno|dos|tres|cuatro|cinco|seis|\d{1,2})\s+(?:por\s+dentro|adentro|dentro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|(?:en|al|por)\s+el\s+medio(?!\s+de\s+(?:cada|los|las|un|una)\s+(?:lados?|aristas?|bordes?|bandas?))|(?:en|al)\s+el\s+centro|central(?:es)?|intern[oa]s?|interior(?:es)?)\b/
       );
       if (shorthandInsideMatch) {
         insideJokers = clampInt(wordToNumber(shorthandInsideMatch[1]), 0, 11);
+        sawExplicitInsideJoker = true;
       }
     }
   }
+
+  const explicitlyAddsJokers = !noJokersExplicit && promptExplicitlyAddsExtraJokers(raw);
+  const explicitJokerPlacement: 'inside' | 'outside' | 'both' | undefined =
+    sawExplicitInsideJoker && sawExplicitOutsideJoker
+      ? 'both'
+      : sawExplicitInsideJoker
+        ? 'inside'
+        : sawExplicitOutsideJoker
+          ? 'outside'
+          : undefined;
 
   const jokerColor: string | undefined =
     !noJokersExplicit && /\bcomodin/.test(raw)
@@ -999,6 +1020,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
     ...(Boolean(countMatch || hasExplicitInsideOutside) ? { explicitVsCount: true } : {}),
     ...(explicitShape ? { explicitShape: true } : {}),
     ...(explicitVertexRule ? { explicitVertexRule: true } : {}),
+    ...(explicitlyAddsJokers ? { explicitlyAddsJokers: true } : {}),
+    ...(explicitJokerPlacement ? { explicitJokerPlacement } : {}),
     ...(threeRectSpec ? { threeRectSpec } : {}),
     ...(gridSpec ? { gridSpec } : {}),
     ...(horizontalZonesSpec ? { horizontalZonesSpec } : {}),
@@ -1009,6 +1032,8 @@ export function parseRondoRequest(prompt?: string): RondoSpec | null {
  * Merges a Variant's RondoSpec onto its Base RondoSpec with strict additive inheritance:
  * - Never drops attackers (`outer`), defenders (`inner`), or interior/exterior jokers from Base
  *   unless explicitly removed.
+ * - Never duplicates an existing Base joker (`C1` outside + `C2` inside) when the Variant merely
+ *   references or relocates the existing joker without explicitly requesting additional jokers.
  * - Preserves Base `shape` and `onVertices` unless explicitly overridden by the Variant prompt.
  */
 export function mergeVariantRondoSpecWithBase(
@@ -1017,12 +1042,47 @@ export function mergeVariantRondoSpecWithBase(
 ): RondoSpec {
   const outer = variant.explicitVsCount ? Math.max(base.outer, variant.outer) : base.outer;
   const inner = variant.explicitVsCount ? Math.max(base.inner, variant.inner) : base.inner;
-  const insideJokers = variant.noJokersExplicit
-    ? 0
-    : Math.max(base.insideJokers, variant.insideJokers);
-  const jokers = variant.noJokersExplicit
-    ? 0
-    : Math.max(base.jokers, variant.jokers);
+  const baseTotalJokers = base.insideJokers + base.jokers;
+  const variantTotalJokers = variant.insideJokers + variant.jokers;
+
+  let insideJokers = 0;
+  let jokers = 0;
+  if (variant.noJokersExplicit) {
+    insideJokers = 0;
+    jokers = 0;
+  } else if (baseTotalJokers > 0) {
+    if (variant.explicitlyAddsJokers || variant.explicitJokerPlacement === 'both') {
+      insideJokers = Math.max(base.insideJokers, variant.insideJokers);
+      jokers = Math.max(base.jokers, variant.jokers);
+    } else if (
+      variant.explicitJokerPlacement === 'inside' &&
+      variantTotalJokers <= baseTotalJokers
+    ) {
+      // Relocate existing joker(s) inside without duplicating
+      insideJokers = Math.max(baseTotalJokers, variant.insideJokers);
+      jokers = 0;
+    } else if (
+      variant.explicitJokerPlacement === 'outside' &&
+      variantTotalJokers <= baseTotalJokers
+    ) {
+      // Relocate existing joker(s) outside without duplicating
+      insideJokers = 0;
+      jokers = Math.max(baseTotalJokers, variant.jokers);
+    } else if (variantTotalJokers > baseTotalJokers) {
+      // Variant explicitly specified a larger total joker count (e.g. Base 1 -> Variant 2)
+      insideJokers = Math.max(base.insideJokers, variant.insideJokers);
+      jokers = Math.max(base.jokers, variant.jokers);
+    } else {
+      // Variant either didn't mention jokers or referred to the existing Base joker without
+      // an explicit placement change -> preserve Base's exact interior/exterior split!
+      insideJokers = base.insideJokers;
+      jokers = base.jokers;
+    }
+  } else {
+    insideJokers = variant.insideJokers;
+    jokers = variant.jokers;
+  }
+
   const mergedSides =
     variant.jokerSides && variant.jokerSides.length > 0
       ? variant.jokerSides
@@ -1042,7 +1102,8 @@ export function mergeVariantRondoSpecWithBase(
     inner,
     insideJokers,
     jokers,
-    hasExplicitExterior: base.hasExplicitExterior || variant.hasExplicitExterior || jokers > 0,
+    hasExplicitExterior:
+      jokers > 0 || (insideJokers === 0 && (base.hasExplicitExterior || variant.hasExplicitExterior)),
     allInsideBox: Boolean(base.allInsideBox || variant.allInsideBox),
     jokerAmplitude: Boolean(base.jokerAmplitude || variant.jokerAmplitude),
     jokersOnEdgeMidpoints: Boolean(base.jokersOnEdgeMidpoints || variant.jokersOnEdgeMidpoints),

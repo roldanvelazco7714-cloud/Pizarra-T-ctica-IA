@@ -1358,8 +1358,28 @@ export function validateTacticalFrames(
     }
   }
 
-  reanchorBallsAndPassesOnFrames(frames, workingFrames);
-  return workingFrames;
+  // Separate any neutral jokers overlapping with team players (A/B/C/D) across all frames
+  const neutralSafeFrames = resolveNeutralPlayerCollisionsOnFrames(
+    workingFrames,
+    [],
+    options.halfSurface
+      ? {
+          minX: options.halfSurface.minX,
+          maxX: options.halfSurface.maxX,
+          minY: options.halfSurface.minY,
+          maxY: options.halfSurface.maxY,
+        }
+      : {
+          minX: 4,
+          maxX: 96,
+          minY: 4,
+          maxY: 96,
+        },
+    MIN_PLAYER_SEPARATION
+  );
+
+  reanchorBallsAndPassesOnFrames(frames, neutralSafeFrames);
+  return neutralSafeFrames;
 }
 
 export interface DuelTeamIntents {
@@ -3447,20 +3467,214 @@ export function computeParallelExteriorSlide(
 }
 
 /**
+ * Guarantees every `neutral` player maintains at least `minSep` clearance from all other
+ * players (`A`/`B`/`C`/`D`/other `neutral`) on every frame:
+ * - Interior neutrals (inside the rondo polygon) stay STRICTLY INSIDE the polygon while
+ *   separating from interior defenders and perimeter players.
+ * - Exterior neutrals stay STRICTLY OUTSIDE the polygon (when present), clear of cones/goals,
+ *   and separated from perimeter/team players (e.g. preventing C1 overlapping with #2).
+ */
+export function resolveNeutralPlayerCollisionsOnFrames(
+  frames: ReadonlyArray<AnimationFrame>,
+  equipment: ReadonlyArray<PitchEquipment>,
+  surface: SpatialBounds,
+  minSep = MIN_PLAYER_SEPARATION
+): AnimationFrame[] {
+  if (frames.length === 0) return frames as AnimationFrame[];
+  const hasAnyNeutral = frames.some((fg) =>
+    fg.jugadores.some((p) => p.equipo === 'neutral')
+  );
+  if (!hasAnyNeutral) return frames as AnimationFrame[];
+
+  const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
+  const edges = poly.length >= 3 ? getPolygonEdges(poly) : [];
+  const clampSurf = (pt: PolygonPoint): PolygonPoint => ({
+    x: clampCoordinate(pt.x, surface.minX + 2.0, surface.maxX - 2.0),
+    y: clampCoordinate(pt.y, surface.minY + 2.0, surface.maxY - 2.0),
+  });
+
+  return frames.map((fg) => {
+    const neutrals = fg.jugadores.filter((p) => p.equipo === 'neutral');
+    if (neutrals.length === 0) return fg;
+
+    const hasNeutralCollision = neutrals.some((n) =>
+      fg.jugadores.some(
+        (other) =>
+          other.id !== n.id &&
+          other.rolEntidad !== 'staff' &&
+          Math.hypot(n.x - other.x, n.y - other.y) < minSep
+      )
+    );
+    if (!hasNeutralCollision) return fg;
+
+    const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
+    const nextBalls = fg.pelotas.map((b) => ({ ...b }));
+    const syncHeldBall = (oldX: number, oldY: number, newX: number, newY: number) => {
+      for (const b of nextBalls) {
+        if (Math.hypot(b.x - oldX, b.y - oldY) <= 1.8) {
+          b.x = newX;
+          b.y = newY;
+        }
+      }
+    };
+
+    // 1. Interior neutrals: resolve strictly INSIDE polygon alongside interior defenders/players
+    if (poly.length >= 3) {
+      const interiorNeutrals = nextPlayers.filter(
+        (p) => p.equipo === 'neutral' && isPointInPolygon(p, poly)
+      );
+      if (interiorNeutrals.length > 0) {
+        const interiorOthers = nextPlayers.filter(
+          (p) =>
+            p.equipo !== 'neutral' &&
+            p.rolEntidad !== 'staff' &&
+            isPointInPolygon(p, poly)
+        );
+        const interiorGroup = [...interiorNeutrals, ...interiorOthers];
+        const prevPos = new Map(interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }]));
+        const posMap = new Map<string, PolygonPoint>(
+          interiorGroup.map((p) => [p.id, { x: p.x, y: p.y }])
+        );
+        const fixedExterior = nextPlayers
+          .filter((p) => !posMap.has(p.id) && p.rolEntidad !== 'staff')
+          .map((p) => ({ x: p.x, y: p.y }));
+
+        resolveInteriorPolygonPositions(
+          interiorGroup.map((p) => p.id),
+          posMap,
+          poly,
+          fixedExterior,
+          minSep,
+          2.4
+        );
+
+        for (const p of interiorGroup) {
+          const resolved = posMap.get(p.id);
+          const old = prevPos.get(p.id);
+          if (resolved && old) {
+            p.x = Number(resolved.x.toFixed(2));
+            p.y = Number(resolved.y.toFixed(2));
+            if (p.x !== old.x || p.y !== old.y) {
+              syncHeldBall(old.x, old.y, p.x, p.y);
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Exterior neutrals (or free-canvas neutrals without a polygon): separate from all players
+    for (let i = 0; i < nextPlayers.length; i++) {
+      const n = nextPlayers[i];
+      if (n.equipo !== 'neutral') continue;
+      if (poly.length >= 3 && isPointInPolygon(n, poly)) continue;
+
+      const others = nextPlayers.filter(
+        (o, idx) => idx !== i && o.rolEntidad !== 'staff'
+      );
+      const collides = (pt: PolygonPoint): boolean =>
+        others.some((o) => Math.hypot(pt.x - o.x, pt.y - o.y) < minSep);
+
+      if (!collides(n)) continue;
+
+      let resolved: PolygonPoint | null = null;
+
+      if (edges.length > 0) {
+        const nearest = findNearestPolygonEdge(n, poly);
+        const edgeOrder: number[] = [];
+        if (nearest) edgeOrder.push(nearest.edgeIndex);
+        for (let ei = 0; ei < edges.length; ei++) {
+          if (!edgeOrder.includes(ei)) edgeOrder.push(ei);
+        }
+        const baseOutward = Math.max(
+          3.8,
+          Math.min(6.4, nearest ? Math.max(3.8, nearest.outwardDist) : 4.6)
+        );
+        let bestCand: PolygonPoint | null = null;
+        let bestCost = Infinity;
+
+        for (const ei of edgeOrder) {
+          const edge = edges[ei];
+          for (let step = 0; step <= 24; step++) {
+            const t = 0.12 + (step / 24) * 0.76;
+            for (const outDist of [baseOutward, baseOutward + 2.0, baseOutward + 4.0]) {
+              const cand = clampSurf({
+                x: edge.a.x + (edge.b.x - edge.a.x) * t + edge.outwardNormal.x * outDist,
+                y: edge.a.y + (edge.b.y - edge.a.y) * t + edge.outwardNormal.y * outDist,
+              });
+              if (isPointInPolygon(cand, poly)) continue;
+              if (!isPointClearOfConesAndGoals(cand, equipment, poly)) continue;
+              if (collides(cand)) continue;
+              const cost = Math.hypot(cand.x - n.x, cand.y - n.y) + (ei === nearest?.edgeIndex ? 0 : 10);
+              if (cost < bestCost) {
+                bestCost = cost;
+                bestCand = cand;
+              }
+            }
+          }
+          if (bestCand && ei === nearest?.edgeIndex) break;
+        }
+        resolved = bestCand;
+      }
+
+      if (!resolved) {
+        let bestCand: PolygonPoint | null = null;
+        let bestCost = Infinity;
+        for (const radius of [minSep + 0.6, minSep + 3.0, minSep + 6.0, minSep + 9.5]) {
+          for (let deg = 0; deg < 360; deg += 30) {
+            const rad = (deg * Math.PI) / 180;
+            const cand = clampSurf({
+              x: n.x + Math.cos(rad) * radius,
+              y: n.y + Math.sin(rad) * radius,
+            });
+            if (poly.length >= 3 && isPointInPolygon(cand, poly)) continue;
+            if (equipment.length > 0 && !isPointClearOfConesAndGoals(cand, equipment, poly.length >= 3 ? poly : undefined)) {
+              continue;
+            }
+            if (collides(cand)) continue;
+            const cost = Math.hypot(cand.x - n.x, cand.y - n.y);
+            if (cost < bestCost) {
+              bestCost = cost;
+              bestCand = cand;
+            }
+          }
+          if (bestCand) break;
+        }
+        resolved = bestCand;
+      }
+
+      if (resolved) {
+        const oldX = n.x;
+        const oldY = n.y;
+        n.x = Number(resolved.x.toFixed(2));
+        n.y = Number(resolved.y.toFixed(2));
+        syncHeldBall(oldX, oldY, n.x, n.y);
+      }
+    }
+
+    return {
+      ...fg,
+      jugadores: nextPlayers,
+      pelotas: nextBalls,
+    };
+  });
+}
+
+/**
  * Ensures NO exterior support or exterior joker overlaps a cone/plato or blocks the mouth of a
- * movable goal (`arco`). Shifts offending exterior players parallel along their polygon edge (or
- * along a safe exterior margin) while keeping them strictly outside the polygon.
+ * movable goal (`arco`), and guarantees neutral jokers never collide with team players.
  */
 export function enforceExteriorClearanceFromConesAndGoals(
   frames: ReadonlyArray<AnimationFrame>,
   equipment: ReadonlyArray<PitchEquipment>,
   surface: SpatialBounds
 ): AnimationFrame[] {
-  if (frames.length === 0 || equipment.length === 0) return frames as AnimationFrame[];
+  if (frames.length === 0) return frames as AnimationFrame[];
   const hasConesOrGoals = equipment.some(
     (e) => e.tipo === 'cono' || e.tipo === 'plato' || e.tipo === 'arco'
   );
-  if (!hasConesOrGoals) return frames as AnimationFrame[];
+  if (!hasConesOrGoals) {
+    return resolveNeutralPlayerCollisionsOnFrames(frames, equipment, surface);
+  }
 
   const poly = extractReferencePolygon(equipment, frames[0]?.zonas);
   const edges = poly.length >= 3 ? getPolygonEdges(poly) : [];
@@ -3470,7 +3684,7 @@ export function enforceExteriorClearanceFromConesAndGoals(
     y: clampCoordinate(pt.y, surface.minY + 2.0, surface.maxY - 2.0),
   });
 
-  return frames.map((fg) => {
+  const clearedByConesAndGoals = frames.map((fg) => {
     let anyChanged = false;
     const nextPlayers = fg.jugadores.map((p) => ({ ...p }));
 
@@ -3574,6 +3788,12 @@ export function enforceExteriorClearanceFromConesAndGoals(
 
     return anyChanged ? { ...fg, jugadores: nextPlayers } : fg;
   });
+
+  return resolveNeutralPlayerCollisionsOnFrames(
+    clearedByConesAndGoals,
+    equipment,
+    surface
+  );
 }
 
 /**
@@ -3826,6 +4046,16 @@ export function computeCleanExteriorAmplitudeSlots(
         : ['left', 'right', 'top', 'bottom'];
 
   const chosen: PolygonPoint[] = [];
+  const isClearOfAllPlayers = (cand: PolygonPoint): boolean =>
+    existingPlayers.every(
+      (ep) => Math.hypot(ep.x - cand.x, ep.y - cand.y) >= MIN_PLAYER_SEPARATION
+    ) &&
+    chosen.every(
+      (c) =>
+        Math.hypot(c.x - cand.x, c.y - cand.y) >= MIN_PLAYER_SEPARATION &&
+        distanceViewPx(c, cand) >= EXTERIOR_PLAYER_CLEARANCE_PX
+    );
+
   for (let i = 0; i < count; i++) {
     const side = defaultSideOrder[i % defaultSideOrder.length];
     let raw: PolygonPoint;
@@ -3834,22 +4064,35 @@ export function computeCleanExteriorAmplitudeSlots(
     else if (side === 'top') raw = { x: centroid.x, y: pMinY - outMarginY };
     else raw = { x: centroid.x, y: pMaxY + outMarginY };
     let pt = clampSurf(raw);
-    if (isPointInPolygon(pt, poly) || !isPointClearOfConesAndGoals(pt, equipment, poly)) {
+    if (
+      isPointInPolygon(pt, poly) ||
+      !isPointClearOfConesAndGoals(pt, equipment, poly) ||
+      !isClearOfAllPlayers(pt)
+    ) {
       const edges = getPolygonEdges(poly);
-      const edge = edges[i % edges.length];
-      for (const frac of [0.5, 0.35, 0.65, 0.25, 0.75]) {
-        const cand = clampSurf({
-          x: edge.a.x + (edge.b.x - edge.a.x) * frac + edge.outwardNormal.x * 5.0,
-          y: edge.a.y + (edge.b.y - edge.a.y) * frac + edge.outwardNormal.y * 5.0,
-        });
-        if (
-          !isPointInPolygon(cand, poly) &&
-          isPointClearOfConesAndGoals(cand, equipment, poly) &&
-          chosen.every((c) => distanceViewPx(c, cand) >= EXTERIOR_PLAYER_CLEARANCE_PX)
-        ) {
-          pt = cand;
-          break;
+      let found: PolygonPoint | null = null;
+      for (let edgeOffset = 0; edgeOffset < edges.length && !found; edgeOffset++) {
+        const edge = edges[(i + edgeOffset) % edges.length];
+        for (const outDist of [5.0, 7.0, 9.2]) {
+          for (const frac of [0.5, 0.28, 0.72, 0.2, 0.8]) {
+            const cand = clampSurf({
+              x: edge.a.x + (edge.b.x - edge.a.x) * frac + edge.outwardNormal.x * outDist,
+              y: edge.a.y + (edge.b.y - edge.a.y) * frac + edge.outwardNormal.y * outDist,
+            });
+            if (
+              !isPointInPolygon(cand, poly) &&
+              isPointClearOfConesAndGoals(cand, equipment, poly) &&
+              isClearOfAllPlayers(cand)
+            ) {
+              found = cand;
+              break;
+            }
+          }
+          if (found) break;
         }
+      }
+      if (found) {
+        pt = found;
       }
     }
     chosen.push({ x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) });
@@ -4106,7 +4349,7 @@ export function parseSpatialPlacementDirectives(promptText?: string): SpatialPla
     );
   const wantsInside =
     wantsAllPlayersInside ||
-    /\b(?:adentro|por\s+dentro|intern[oa]s?|interior(?:es)?|dentro\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))\b/.test(
+    /\b(?:adentro|por\s+dentro|intern[oa]s?|interior(?:es)?|central(?:es)?|(?:en|al|por)\s+el\s+medio(?!\s+de\s+(?:cada|los|las|un|una)\s+(?:lados?|aristas?|bordes?|bandas?))|del\s+medio(?!\s+de\s+(?:cada|los|las)\s+(?:lados?|aristas?))|(?:(?:en|al|del?)\s+(?:el\s+)?)?centro(?:\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))?|dentro\s+del?\s+(?:rondo|espacio|cuadrado|cuadro|rectangulo|triangulo|rombo|circulo|poligono|zona))\b/.test(
       raw
     );
   const wantsOutside =
@@ -4413,6 +4656,31 @@ export function promptExplicitlyRequestsRemoval(promptText?: string): boolean {
 }
 
 /**
+ * Returns true only when the variant text explicitly requests ADDING additional neutral jokers
+ * (e.g. "sumar 2 comodines exteriores", "agregar otro comodín", "+1 comodín", "2 comodines"),
+ * distinguishing genuine additions from variants that merely reference or relocate an existing C1.
+ */
+export function promptExplicitlyAddsExtraJokers(promptText?: string): boolean {
+  const raw = (promptText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!raw) return false;
+  return (
+    /\b(?:agregar|agrega|sumar|suma|anadir|anade|incorporar|incorpora|meter|mete|incluir|incluye)\s+(?:un|una|uno|dos|tres|cuatro|\d{1,2}|otro|otra|nuevo|nueva|segundo|segunda|mas)?\s*(?:comodin(?:es)?|apoyos?\s+(?:neutral(?:es)?|exterior(?:es)?|interior(?:es)?)|jokers?)\b/.test(
+      raw
+    ) ||
+    /(?:\b(?:otro|otra|segundo|segunda|un\s+nuevo|una\s+nueva)\s+|\+\s*[1-8]\s*)(?:comodin(?:es)?|apoyo\s+(?:neutral|interno|interior|exterior)|tercer\s+hombre|joker)\b/.test(
+      raw
+    ) ||
+    /\b(?:[2-8]|dos|tres|cuatro|cinco|seis)\s+(?:comodines|apoyos?\s+neutrales|jokers)\b/.test(raw) ||
+    /\bcomodines\s+(?:exterior(?:es)?|interior(?:es)?|en\s+amplitud|en\s+(?:las\s+)?bandas?)\b/.test(
+      raw
+    )
+  );
+}
+
+/**
  * Guarantees strict additive inheritance from a Base `GeminiScenario` into a Variant `GeminiScenario`:
  * - Never drops attackers, defenders, jokers (C1..), cones, goals, or zones from Base.
  * - Restores any omitted Base token from the corresponding Base frame and separates overlaps.
@@ -4504,6 +4772,7 @@ export function enforceAdditiveScenarioInheritance(
 
     const matchedVariantIndices = new Set<number>();
     const missingBasePlayers: typeof bPlayers = [];
+    const preserveSideSplit = promptExplicitlyAddsExtraJokers(promptText);
 
     for (const bp of bPlayers) {
       const baseNeutralInside =
@@ -4545,6 +4814,23 @@ export function enforceAdditiveScenarioInheritance(
         matchIdx = vPlayers.findIndex(
           (vp, idx) => !matchedVariantIndices.has(idx) && vp.equipo === 'neutral' && spatialOk(vp)
         );
+      }
+      // If variant relocated or corrected an existing neutral joker without explicitly asking
+      // to ADD another joker, reconcile it by id/sigla/dorsal instead of duplicating C1 + C2.
+      if (matchIdx < 0 && bp.equipo === 'neutral' && !preserveSideSplit) {
+        matchIdx = vPlayers.findIndex(
+          (vp, idx) =>
+            !matchedVariantIndices.has(idx) &&
+            vp.equipo === 'neutral' &&
+            (vp.id === bp.id ||
+              (Boolean(bp.sigla) && vp.sigla?.toUpperCase() === bp.sigla?.toUpperCase()) ||
+              vp.dorsal === bp.dorsal)
+        );
+        if (matchIdx < 0) {
+          matchIdx = vPlayers.findIndex(
+            (vp, idx) => !matchedVariantIndices.has(idx) && vp.equipo === 'neutral'
+          );
+        }
       }
 
       if (matchIdx >= 0) {
@@ -4676,6 +4962,7 @@ export function enforceAdditiveBoardInheritance(
 
   const refPoly = extractReferencePolygon(nextEquipment, board.frames[0]?.zonas);
   const basePlayers = Array.isArray(base.jugadores) ? base.jugadores : [];
+  const preserveSideSplit = promptExplicitlyAddsExtraJokers(promptText);
 
   const nextFrames: AnimationFrame[] = board.frames.map((frame) => {
     const players = frame.jugadores.map((p) => ({ ...p }));
@@ -4716,6 +5003,23 @@ export function enforceAdditiveBoardInheritance(
         matchIdx = players.findIndex(
           (vp, idx) => !matched.has(idx) && vp.equipo === 'neutral' && spatialOk(vp)
         );
+      }
+      // If variant relocated or corrected an existing neutral joker without explicitly asking
+      // to ADD another joker, reconcile it by id/sigla/dorsal instead of cloning a phantom joker.
+      if (matchIdx < 0 && bp.equipo === 'neutral' && !preserveSideSplit) {
+        matchIdx = players.findIndex(
+          (vp, idx) =>
+            !matched.has(idx) &&
+            vp.equipo === 'neutral' &&
+            (vp.id === bp.id ||
+              (Boolean(bp.sigla) && vp.sigla?.toUpperCase() === bp.sigla?.toUpperCase()) ||
+              vp.dorsal === bp.dorsal)
+        );
+        if (matchIdx < 0) {
+          matchIdx = players.findIndex(
+            (vp, idx) => !matched.has(idx) && vp.equipo === 'neutral'
+          );
+        }
       }
 
       if (matchIdx >= 0) {
